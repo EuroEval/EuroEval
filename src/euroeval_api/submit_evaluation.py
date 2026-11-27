@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
+import time
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
+from upstash_ratelimit import SlidingWindow
+from upstash_ratelimit.asyncio import Ratelimit
 
-from .dependencies import fetch_with_retry, get_http, get_redis, read_json
+from .dependencies import (
+    fetch_with_retry,
+    get_evaluated_models,
+    get_http,
+    get_redis,
+    read_json,
+)
 
 router = APIRouter()
 REPOSITORY = "EuroEval/EuroEval"
@@ -49,23 +59,19 @@ async def submit_evaluation(request: Request) -> JSONResponse:
     token = os.environ.get("GITHUB_TOKEN")
     if not token:
         return _json(500, {"error": "Server is missing GITHUB_TOKEN"})
-    try:
-        redis = await get_redis(request)
-        ip = request.headers.get("x-forwarded-for", "unknown").split(",", 1)[0].strip()
-        result = await redis.eval(
-            "local n=redis.call('INCR', KEYS[1]); "
-            "if n==1 then redis.call('EXPIRE', KEYS[1], 3600) end; return n",
-            1,
-            f"euroeval:submit:{ip}",
+    redis = await get_redis(request=request)
+    ip = request.client.host if request.client else "unknown"
+    result = await Ratelimit(
+        redis=redis,
+        limiter=SlidingWindow(max_requests=60, window=1, unit="h"),
+        prefix="euroeval:submit",
+    ).limit(identifier=ip)
+    if not result.allowed:
+        return _json(
+            429,
+            {"error": "Too many submissions. Try again later."},
+            {"retry-after": str(max(1, math.ceil(result.reset - time.time())))},
         )
-        if int(result) > 60:
-            return _json(
-                429,
-                {"error": "Too many submissions. Try again later."},
-                {"retry-after": "3600"},
-            )
-    except Exception:
-        pass
 
     try:
         payload = await read_json(request, limit=8192)
@@ -119,8 +125,9 @@ async def submit_evaluation(request: Request) -> JSONResponse:
             },
         )
 
-    evaluated = request.app.state.evaluated_models
-    if evaluated is None:
+    try:
+        evaluated = get_evaluated_models(request=request)
+    except HTTPException:
         return _json(
             503, {"error": "The evaluated-model index is unavailable. Try again later."}
         )

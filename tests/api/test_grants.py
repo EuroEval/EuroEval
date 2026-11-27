@@ -1,4 +1,4 @@
-"""Grant confidentiality, legacy ciphertext, revocation fences and POST ambiguity."""
+"""Grant confidentiality, deployed ciphertext and retryable revocation fences."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi import HTTPException
 from upstash_redis.asyncio import Redis
 
-from euroeval_api.grants import InvalidGrant, UserGrants, WorkerIdentity
+from euroeval_api.grants import UserGrants, WorkerIdentity
 
 _USER = {"id": 4, "login": "volunteer"}
 _HASH = hashlib.sha256(b"credential").hexdigest()
@@ -250,40 +250,35 @@ async def grants(github: GitHub, upstash_client: Redis) -> c.AsyncIterator[UserG
         yield UserGrants(http=client, redis=upstash_client)
 
 
-async def owned() -> None:
-    """Supply an issue fence for grant-only outcome tests."""
-
-
 @pytest.mark.anyio
-async def test_ambiguous_comment_response_never_repeats_post(
-    grants: UserGrants, github: GitHub, upstash_client: Redis
+async def test_config_loss_still_revokes_local_authority(
+    grants: UserGrants,
+    github: GitHub,
+    upstash_client: Redis,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Reconcile a committed-but-lost response and refuse revoked user authority.
+    """Retain encrypted cleanup when configuration disappears during revocation.
 
     Args:
         grants:
             Public grant manager.
         github:
-            Provider with an ambiguous comment response.
+            Provider's observable revocation state.
         upstash_client:
             Real Redis SDK.
+        monkeypatch:
+            Simulated partial configuration loss.
     """
     identity = await retain(grants=grants, redis=upstash_client)
-    github.lost_comment = True
-    with pytest.raises(httpx.ReadError):
-        await grants.ensure_volunteer_comment(
-            identity=identity, issue_number=7, assert_owned=owned
-        )
-    await grants.ensure_volunteer_comment(
-        identity=identity, issue_number=7, assert_owned=owned
-    )
-    assert len(github.comments) == 1
+    monkeypatch.delenv("VOLUNTEER_GITHUB_APP_ID")
     await grants.revoke_user_grant(identity=identity)
-    with pytest.raises(InvalidGrant):
-        await grants.ensure_volunteer_comment(
-            identity=identity, issue_number=7, assert_owned=owned
-        )
-    assert len(github.comments) == 1
+    assert await upstash_client.get(_CREDENTIAL_KEY) is None
+    assert await upstash_client.get(_GRANT_KEY) is None
+    assert isinstance(await upstash_client.get(f"{_GRANT_KEY}:revocation"), str)
+    assert not github.revoked
+    monkeypatch.setenv("VOLUNTEER_GITHUB_APP_ID", "1")
+    await grants.revoke_user_grant(identity=identity)
+    assert github.revoked
 
 
 async def retain(
@@ -320,41 +315,10 @@ async def retain(
 
 
 @pytest.mark.anyio
-async def test_config_loss_still_revokes_local_authority(
-    grants: UserGrants,
-    github: GitHub,
-    upstash_client: Redis,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Retain encrypted cleanup when configuration disappears during revocation.
-
-    Args:
-        grants:
-            Public grant manager.
-        github:
-            Provider's observable revocation state.
-        upstash_client:
-            Real Redis SDK.
-        monkeypatch:
-            Simulated partial configuration loss.
-    """
-    identity = await retain(grants=grants, redis=upstash_client)
-    monkeypatch.delenv("VOLUNTEER_GITHUB_APP_ID")
-    await grants.revoke_user_grant(identity=identity)
-    assert await upstash_client.get(_CREDENTIAL_KEY) is None
-    assert await upstash_client.get(_GRANT_KEY) is None
-    assert isinstance(await upstash_client.get(f"{_GRANT_KEY}:revocation"), str)
-    assert not github.revoked
-    monkeypatch.setenv("VOLUNTEER_GITHUB_APP_ID", "1")
-    await grants.revoke_user_grant(identity=identity)
-    assert github.revoked
-
-
-@pytest.mark.anyio
-async def test_deployed_typescript_envelope_remains_usable(
+async def test_deployed_typescript_envelope_remains_revocable(
     grants: UserGrants, github: GitHub, upstash_client: Redis
 ) -> None:
-    """Read an independently generated WebCrypto envelope and post as its user.
+    """Revoke independently generated WebCrypto ciphertext without exposing its token.
 
     Args:
         grants:
@@ -376,11 +340,10 @@ async def test_deployed_typescript_envelope_remains_usable(
     await upstash_client.set(
         key=_GRANT_KEY, value=json.dumps(vector["envelope"]), ex=3600
     )
-    await grants.ensure_volunteer_comment(
-        identity=identity, issue_number=7, assert_owned=owned
-    )
-    assert len(github.comments) == 1
-    assert github.comments[0]["user"] == _USER
+    await grants.revoke_user_grant(identity=identity)
+    assert github.revoked
+    assert await upstash_client.get(_CREDENTIAL_KEY) is None
+    assert await upstash_client.get(_GRANT_KEY) is None
 
 
 @pytest.mark.anyio
@@ -435,34 +398,3 @@ async def test_invalid_repository_still_revokes_temporary_token(
     assert failure.value.status_code == 503
     assert await upstash_client.get(_GRANT_KEY) is None
     assert not github.installation_tokens
-
-
-@pytest.mark.anyio
-async def test_rotation_cannot_restore_revoked_authority(
-    grants: UserGrants, github: GitHub, upstash_client: Redis
-) -> None:
-    """A credential expiring during OAuth rotation prevents the new envelope commit.
-
-    Args:
-        grants:
-            Public grant manager.
-        github:
-            Provider with a controllable in-flight rotation.
-        upstash_client:
-            Real Redis SDK.
-    """
-    identity = await retain(grants=grants, redis=upstash_client, access_seconds=30)
-    encrypted = await upstash_client.get(_GRANT_KEY)
-
-    async def expire_credential() -> None:
-        """Expire authority while the remote rotation is in flight."""
-        await upstash_client.delete(_CREDENTIAL_KEY)
-
-    github.on_refresh = expire_credential
-    with pytest.raises(InvalidGrant):
-        await grants.ensure_volunteer_comment(
-            identity=identity, issue_number=7, assert_owned=owned
-        )
-    assert await upstash_client.get(_CREDENTIAL_KEY) is None
-    assert await upstash_client.get(_GRANT_KEY) == encrypted
-    assert not github.comments

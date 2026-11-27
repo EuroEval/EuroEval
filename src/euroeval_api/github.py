@@ -172,38 +172,6 @@ class GitHub:
                 },
             ) from error
 
-    async def comment_issue(self, number: int, body: str) -> None:
-        """Post once after the caller establishes ownership and deduplication.
-
-        Args:
-            number:
-                Issue number.
-            body:
-                Comment body.
-        """
-        await self.request(
-            path=f"/repos/{REPOSITORY}/issues/{number}/comments",
-            method="POST",
-            body={"body": body},
-        )
-
-    async def issue_comments(self, number: int) -> list[dict[str, object]]:
-        """Read the existing bounded comment projection.
-
-        Args:
-            number:
-                Issue number.
-
-        Returns:
-            First comment page.
-        """
-        return t.cast(
-            list[dict[str, object]],
-            await self.request(
-                path=f"/repos/{REPOSITORY}/issues/{number}/comments?per_page=100"
-            ),
-        )
-
     async def list_open_issues(self) -> list[GithubIssue]:
         """List the bounded evaluation queue without treating pull requests as work.
 

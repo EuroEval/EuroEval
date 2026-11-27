@@ -59,10 +59,11 @@ async def narrow_coverage(
     covered: set[str] = set()
 
     async def check(suffix: str) -> bool:
-        key = _result_path(model_id, _identity(suffix))
+        identity = _identity(suffix)
+        key = _result_path(model_id, identity)
         if key not in cache:
             cache[key] = asyncio.create_task(
-                _lookup(http, key, model_id, revision, requested_version)
+                _lookup(http, key, model_id, revision, requested_version, identity)
             )
         return await cache[key]
 
@@ -116,30 +117,20 @@ def _identity(suffix: str) -> tuple[str, bool | None, bool | None]:
     Raises:
         _CoverageError: If the suffix is malformed.
     """
-    parts = suffix.split("__")
-    if len(parts) != 3:
+    parts = json.loads(suffix)
+    if (
+        not isinstance(parts, list)
+        or len(parts) != 3
+        or not isinstance(parts[0], str)
+        or not parts[0]
+        or any(item is not None and not isinstance(item, bool) for item in parts[1:])
+    ):
         raise _CoverageError("Malformed identity")
-    return parts[0], _bool_or_null(parts[1]), _bool_or_null(parts[2])
+    return parts[0], parts[1], parts[2]
 
 
 class _CoverageError(Exception):
     """A canonical coverage check cannot produce a trustworthy answer."""
-
-
-def _bool_or_null(value: object) -> bool | None:
-    """Convert the accepted persisted boolean representations.
-
-    Returns:
-        The boolean value or ``None``.
-
-    Raises:
-        _CoverageError: If the value is not an accepted representation.
-    """
-    if value is None or isinstance(value, bool):
-        return value
-    if isinstance(value, str) and value.lower() in {"true", "false", "null"}:
-        return {"true": True, "false": False, "null": None}[value.lower()]
-    raise _CoverageError("Malformed identity")
 
 
 async def _lookup(
@@ -148,6 +139,7 @@ async def _lookup(
     model_id: str,
     revision: str,
     requested_version: str,
+    identity: tuple[str, bool | None, bool | None],
 ) -> bool:
     """Check one canonical result object and its persisted identity.
 
@@ -216,18 +208,34 @@ async def _lookup(
         model.get("name"),
         *(model.get("aliases") if isinstance(model.get("aliases"), list) else []),
     ]
-    dataset, path_split, path_shot = _identity(key.rsplit("/", 1)[1][:-5])
+    dataset, path_split, path_shot = identity
     if model_id not in aliases or model.get("revision") != revision:
         return False
-    if details["dataset"].replace("/", "_") != dataset or (split, shot) != (
-        path_split,
-        path_shot,
-    ):
+    if details["dataset"].replace("/", "_") != dataset.replace("/", "_") or (
+        split,
+        shot,
+    ) != (path_split, path_shot):
         return False
     compared = _compare_version(library["version"], requested_version)
     if compared is None:
         raise _CoverageError("Canonical result version is malformed")
     return compared >= 0
+
+
+def _bool_or_null(value: object) -> bool | None:
+    """Convert the accepted persisted boolean representations.
+
+    Returns:
+        The boolean value or ``None``.
+
+    Raises:
+        _CoverageError: If the value is not an accepted representation.
+    """
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.lower() in {"true", "false", "null"}:
+        return {"true": True, "false": False, "null": None}[value.lower()]
+    raise _CoverageError("Malformed identity")
 
 
 def _compare_version(left: str, right: str) -> int | None:
@@ -294,8 +302,8 @@ def _result_path(model_id: str, identity: tuple[str, bool | None, bool | None]) 
     """
     dataset, split, shot = identity
 
-    def label(value: bool | None) -> str:
-        return "null" if value is None else str(value).lower()
-
     model = model_id.replace("/", "_")
-    return f"results/{model}/{dataset}__{label(split)}__{label(shot)}.json"
+    dataset = dataset.replace("/", "_")
+    split_label = "val" if split is True else "test" if split is False else "none"
+    shot_label = "fewshot" if shot is True else "zeroshot" if shot is False else "none"
+    return f"{model}/{dataset}__{split_label}__{shot_label}.json"

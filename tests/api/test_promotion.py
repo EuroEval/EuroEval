@@ -16,7 +16,9 @@ async def test_promotion_secret_is_required_for_worker_auth_routes(
 ) -> None:
     """Worker promotion endpoints reject missing and incorrect bearer authority."""
     monkeypatch.setenv("VOLUNTEER_PROMOTION_SECRET", "promotion-secret")
-    application: FastAPI = create_app(http_client=httpx.AsyncClient(), evaluated_models={})
+    application: FastAPI = create_app(
+        http_client=httpx.AsyncClient(), evaluated_models={}
+    )
     application.state.redis = upstash_client
     transport = httpx.ASGITransport(app=application)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

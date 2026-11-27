@@ -135,10 +135,26 @@ async def _backfill_labels(
                         if isinstance(metadata, dict)
                         else []
                     )
-                    if any(
-                        isinstance(item, dict)
-                        and item.get("rfilename", "").lower().endswith(".gguf")
+                    filenames = [
+                        str(item.get("rfilename", "")).lower()
                         for item in files
+                        if isinstance(item, dict)
+                    ]
+                    tags = (
+                        metadata.get("tags", []) if isinstance(metadata, dict) else []
+                    )
+                    library = (
+                        metadata.get("library_name", "")
+                        if isinstance(metadata, dict)
+                        else ""
+                    )
+                    gguf = (
+                        "gguf" in [str(tag).lower() for tag in tags]
+                        or str(library).lower() == "gguf"
+                        or any(name.endswith(".gguf") for name in filenames)
+                    )
+                    if gguf and not any(
+                        name.endswith(".safetensors") for name in filenames
                     ):
                         label = "gguf"
                 number = issue.get("number")

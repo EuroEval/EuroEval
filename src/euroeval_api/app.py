@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import os
 import typing as t
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
@@ -20,16 +18,23 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from .auth import router as auth_router
 from .claim import router as claim_router
 from .coordinator import router as coordinator_router
+from .corpus import router as corpus_router
 from .dependencies import PROTOCOL_VERSION
+from .dependencies import get_evaluated_models as get_evaluated_models
 from .dependencies import get_http as get_http
 from .dependencies import get_redis as get_redis
 from .dependencies import read_json as read_json
 from .dependencies import require_env as require_env
 from .dependencies import require_protocol as require_protocol
+from .finalise import router as finalise_router
+from .hall_of_fame import router as hall_router
 from .heartbeat import router as heartbeat_router
+from .issues import router as issues_router
+from .promotion import router as promotion_router
 from .release import router as release_router
 from .release_lease import router as release_lease_router
 from .result import router as result_router
+from .submit_evaluation import router as submit_router
 
 
 class _Transport:
@@ -170,37 +175,6 @@ async def _evaluated_index(request: Request) -> JSONResponse:
     return JSONResponse(index, headers={"cache-control": "public, max-age=300"})
 
 
-def get_evaluated_models(request: Request) -> dict[str, list[str]]:
-    """Load and validate the packaged index before any issue-creation decision.
-
-    Args:
-        request: Incoming request.
-
-    Returns:
-        Model IDs mapped to their evaluated language groups.
-
-    Raises:
-        HTTPException: If the index is missing or malformed.
-    """
-    index = request.app.state.evaluated_models
-    try:
-        if index is None:
-            index = json.loads(Path("dist/evaluated-models.json").read_text())
-    except (OSError, ValueError) as error:
-        raise HTTPException(
-            status_code=503, detail="Evaluated model index unavailable"
-        ) from error
-    if not isinstance(index, dict) or any(
-        not isinstance(key, str)
-        or not isinstance(groups, list)
-        or any(not isinstance(group, str) for group in groups)
-        for key, groups in index.items()
-    ):
-        raise HTTPException(status_code=503, detail="Evaluated model index unavailable")
-    request.app.state.evaluated_models = index
-    return t.cast(dict[str, list[str]], index)
-
-
 async def _invalid_request(request: Request, error: Exception) -> JSONResponse:
     """Reject invalid JSON/parameters with the existing API's 400 status.
 
@@ -302,6 +276,15 @@ def create_app(
         release_lease_router,
     )
     for router in routers:
+        application.include_router(router)
+    for router in (
+        corpus_router,
+        finalise_router,
+        promotion_router,
+        issues_router,
+        hall_router,
+        submit_router,
+    ):
         application.include_router(router)
     return application
 

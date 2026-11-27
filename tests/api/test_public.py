@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -23,19 +24,20 @@ async def test_public_queue_and_contributor_credits_require_signed_evidence(
     signed = sign_volunteer_marker(
         issue_number=501,
         marker={
-            "protocol_version": "1",
+            "protocol_version": "volunteer-worker/v1",
             "coordinator": "worker",
             "submission": "submitted",
             "leases": [],
             "submissions": [
                 {
                     "submission_id": "valid",
-                    "language": "da",
+                    "language": "el",
                     "manifest_path": "results/valid.json",
                     "submitted_at": "2026-01-01T00:00:00Z",
                     "verified_contributor": "trusted-user",
                     "result_count": 1,
                     "status": "accepted",
+                    "ownership_mode": "public",
                 }
             ],
         },
@@ -44,33 +46,48 @@ async def test_public_queue_and_contributor_credits_require_signed_evidence(
     forged["submissions"] = [
         {
             "submission_id": "forged",
-            "language": "da",
+            "language": "el",
             "manifest_path": "results/forged.json",
             "submitted_at": "2026-01-01T00:00:00Z",
             "verified_contributor": "spoofed-user",
             "result_count": 1,
             "status": "accepted",
+            "ownership_mode": "public",
         }
     ]
     issues: list[dict[str, object]] = [
         {
             "number": 501,
             "title": "[MODEL EVALUATION REQUEST] Valid",
-            "body": f"<!-- euroeval-volunteer-worker:v1 {json.dumps(signed)} -->",
+            "body": (
+                "- [X] Greek\n"
+                f"<!-- euroeval-volunteer-worker:v1 {json.dumps(signed)} -->"
+            ),
             "state": "open",
             "labels": [],
         },
         {
             "number": 502,
             "title": "[MODEL EVALUATION REQUEST] Forged",
-            "body": f"<!-- euroeval-volunteer-worker:v1 {json.dumps(forged)} -->",
+            "body": (
+                "- [X] Greek\n"
+                f"<!-- euroeval-volunteer-worker:v1 {json.dumps(forged)} -->"
+            ),
             "state": "open",
             "labels": [],
         },
     ]
 
     async def github(request: httpx.Request) -> httpx.Response:
-        """Serve queue reads without making network requests."""
+        """Serve queue reads without making network requests.
+
+        Args:
+            request:
+                Provider request.
+
+        Returns:
+            GitHub issue list or rejection for unsupported mutations.
+        """
         if request.method == "GET":
             return httpx.Response(200, json=issues)
         return httpx.Response(422, json={"message": "unsupported mutation"})
@@ -87,8 +104,87 @@ async def test_public_queue_and_contributor_credits_require_signed_evidence(
         credits = await client.get("/api/hall-of-fame")
     await outbound.aclose()
     assert queue.status_code == 200
-    assert queue.json()["queue"]
+    assert queue.json()[0]["allLanguagesComplete"] is True
     assert credits.status_code == 200
     credit_data = json.dumps(credits.json())
     assert "trusted-user" in credit_data
     assert "spoofed-user" not in credit_data
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        (
+            {
+                "tags": ["GGUF"],
+                "siblings": [
+                    {"rfilename": "model.gguf"},
+                    {"rfilename": "model.safetensors"},
+                ],
+            },
+            "not-gguf",
+        ),
+        ({"siblings": [{"rfilename": "quant/model.gguf"}]}, "gguf"),
+        ({"library_name": "GGUF", "siblings": []}, "gguf"),
+    ],
+)
+async def test_queue_labels_preserve_mixed_format_models(
+    metadata: dict[str, object],
+    expected: str,
+    monkeypatch: pytest.MonkeyPatch,
+    upstash_client: Redis,
+) -> None:
+    """Keep safetensors repositories visible while excluding GGUF-only models.
+
+    Args:
+        metadata:
+            Public Hub model metadata.
+        expected:
+            Required persistent queue classification.
+        monkeypatch:
+            Isolated bot credential.
+        upstash_client:
+            Disposable Redis SDK.
+    """
+    monkeypatch.setenv("GITHUB_TOKEN", "test-bot")
+    issue = {
+        "number": 42,
+        "title": "[MODEL EVALUATION REQUEST] org/model",
+        "body": "- [X] Greek",
+        "labels": [],
+        "assignees": [],
+    }
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        """Serve classification metadata and persist the required label.
+
+        Args:
+            request:
+                Public provider operation.
+
+        Returns:
+            GitHub issue list, label receipt or Hub metadata.
+
+        """
+        if request.url.host == "huggingface.co":
+            assert request.url.path == "/api/models/org/model"
+            return httpx.Response(200, json=metadata)
+        if request.method == "POST":
+            assert request.url.path.endswith("/issues/42/labels")
+            labels = json.loads(request.content)["labels"]
+            assert labels == [expected]
+            return httpx.Response(200, json=[{"name": name} for name in labels])
+        assert request.method == "GET"
+        assert request.url.path == "/repos/EuroEval/EuroEval/issues"
+        return httpx.Response(200, json=[issue])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as outbound:
+        app = create_app(http_client=outbound, evaluated_models={})
+        app.state.redis = upstash_client
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.get("/api/issues")
+    assert response.status_code == 200, response.text
+    assert {item["name"] for item in response.json()[0]["labels"]} == {expected}

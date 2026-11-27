@@ -1,8 +1,10 @@
 """Shared request and client dependencies for the native API."""
 
 import asyncio
+import json
 import os
 import typing as t
+from pathlib import Path
 
 import httpx
 from fastapi import HTTPException, Request
@@ -75,6 +77,37 @@ async def fetch_with_retry(
         )
         await asyncio.sleep(max(0.1 * (attempt + 1), seconds))
     return t.cast(httpx.Response, response)
+
+
+def get_evaluated_models(request: Request) -> dict[str, list[str]]:
+    """Load and validate the packaged index before any issue-creation decision.
+
+    Args:
+        request: Incoming request.
+
+    Returns:
+        Model IDs mapped to their evaluated language groups.
+
+    Raises:
+        HTTPException: If the index is missing or malformed.
+    """
+    index = request.app.state.evaluated_models
+    try:
+        if index is None:
+            index = json.loads(Path("dist/evaluated-models.json").read_text())
+    except (OSError, ValueError) as error:
+        raise HTTPException(
+            status_code=503, detail="Evaluated model index unavailable"
+        ) from error
+    if not isinstance(index, dict) or any(
+        not isinstance(key, str)
+        or not isinstance(groups, list)
+        or any(not isinstance(group, str) for group in groups)
+        for key, groups in index.items()
+    ):
+        raise HTTPException(status_code=503, detail="Evaluated model index unavailable")
+    request.app.state.evaluated_models = index
+    return t.cast(dict[str, list[str]], index)
 
 
 def get_http(request: Request) -> httpx.AsyncClient:
