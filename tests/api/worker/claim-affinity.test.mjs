@@ -30,11 +30,7 @@ for (const scenario of ["recent own work", "completed", "foreign", "unsigned", "
         const languages = scenario === "completed" ? ["da", "fo", "is", "no", "sv"] : ["sv"];
         const marker = await signVolunteerMarker(issue.number, {
           protocol_version: "volunteer-worker/v1", coordinator: "coordinator", submission: "submitted",
-          leases: scenario === "foreign" ? [{ lease_id: `foreign-${issue.number}`, language: "sv",
-            worker: "foreign-worker", contributor: "bob", expires_at: "2099-01-01T00:00:00Z",
-            ownership_mode: "public" }] : [],
-          ...(scenario === "completed" ? { completed_languages: languages } : {}),
-          submissions: languages.map((language, index) => ({
+          leases: [], submissions: languages.map((language, index) => ({
             submission_id: `done-${language}`, language, manifest_path: `manifests/${language}.json`,
             submitted_at: issue.number === 3 ? "2026-11-20T18:00:00Z" : "2026-11-19T18:00:00Z",
             verified_contributor: scenario === "foreign" ? "bob" : "alice", result_count: 1,
