@@ -1,0 +1,215 @@
+"""Public HTTP outcomes for worker claim affinity."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+import httpx
+import pytest
+from upstash_redis.asyncio import Redis
+
+from euroeval_api.app import create_app
+from euroeval_api.dependencies import PROTOCOL_VERSION
+from euroeval_api.markers import render_volunteer_marker, sign_volunteer_marker
+
+_HARDWARE = {
+    "architecture": "amd64",
+    "free_disk_bytes": 0,
+    "gpu_memory_utilisation": 0.8,
+    "selected_gpu_index": 0,
+    "selected_gpu_uuid": "gpu",
+    "gpus": [
+        {
+            "index": 0,
+            "name": "GPU",
+            "uuid": "gpu",
+            "free_memory_bytes": 1_000_000,
+            "total_memory_bytes": 1_000_000,
+        }
+    ],
+}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("scenario", "expected_order"),
+    [
+        ("recent own work", ["org/model-3", "org/model-2", "org/model-1"]),
+        ("unsigned", ["org/model-1", "org/model-2", "org/model-3"]),
+        ("forged", ["org/model-1", "org/model-2", "org/model-3"]),
+        ("foreign", ["org/model-1", "org/model-2", "org/model-3"]),
+        ("no history", ["org/model-1", "org/model-2", "org/model-3"]),
+    ],
+)
+async def test_claim_preserves_no_work_and_affinity_priority(
+    scenario: str,
+    expected_order: list[str],
+    upstash_client: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Inspect candidates in signed own-work order without claiming diskless work."""
+    monkeypatch.setenv("VOLUNTEER_MARKER_SECRET", "marker-secret")
+    monkeypatch.setenv("VOLUNTEER_WORKER_IMAGE_DIGEST", "sha256:image")
+    monkeypatch.setenv("EUROEVAL_VERSION", "1.0.0")
+    monkeypatch.setenv("VOLUNTEER_WORKER_VERSION", "1.0.0")
+    monkeypatch.setenv("GITHUB_TOKEN", "github-token")
+    monkeypatch.setenv(
+        "VOLUNTEER_SCOPE_POLICY_JSON",
+        json.dumps(
+            {
+                "policy_version": "test-policy",
+                "policies": [
+                    {
+                        "euroeval_version": "1.0.0",
+                        "model_type": "encoder",
+                        "language": "da",
+                        "language_group": "Danish",
+                        "allowed_identity_suffix_sets": [["test"]],
+                        "task_groups": ["classification"],
+                        "warnings": [],
+                    }
+                ],
+            }
+        ),
+    )
+    issues = [
+        {
+            "number": number,
+            "title": f"[MODEL EVALUATION REQUEST] org/model-{number}",
+            "body": (
+                "### Model ID\n\n"
+                f"org/model-{number}\n\n"
+                "- [x] Scandinavian languages (Danish, Faroese, Icelandic, "
+                "Norwegian, Swedish)"
+            ),
+            "state": "open",
+            "assignees": [],
+        }
+        for number in (1, 2, 3)
+    ]
+    for issue_number, issue in enumerate(issues[1:], start=2):
+        if scenario == "no history" or (
+            issue_number == 2 and scenario != "recent own work"
+        ):
+            continue
+        marker = sign_volunteer_marker(
+            issue_number=issue_number,
+            marker={
+                "protocol_version": "volunteer-worker/v1",
+                "coordinator": "coordinator",
+                "submission": "submitted",
+                "leases": [],
+                "submissions": [
+                    {
+                        "submission_id": "done",
+                        "language": "sv",
+                        "manifest_path": "manifests/sv.json",
+                        "submitted_at": "2026-11-20T18:00:00Z",
+                        "verified_contributor": (
+                            "bob" if scenario == "foreign" else "alice"
+                        ),
+                        "result_count": 1,
+                        "status": "accepted",
+                        "ownership_mode": "public",
+                    }
+                ],
+            },
+        )
+        if scenario == "unsigned":
+            marker.pop("signature", None)
+        elif scenario == "forged":
+            marker["signature"] = "forged"
+        issue["body"] += "\n" + render_volunteer_marker(marker)
+
+    inspected: list[str] = []
+
+    async def provider(request: httpx.Request) -> httpx.Response:
+        """Serve the bounded GitHub and Hub reads used by claim discovery.
+
+        Args:
+            request: Outbound provider request.
+
+        Returns:
+            Mock provider response.
+
+        Raises:
+            AssertionError: If claim discovery makes an unexpected request.
+        """
+        if "/repos/EuroEval/EuroEval/issues?" in str(request.url):
+            return httpx.Response(200, json=issues)
+        if "huggingface.co/api/models/" in str(request.url):
+            model_id = request.url.path.split("/api/models/")[1]
+            inspected.append(model_id)
+            return httpx.Response(
+                200,
+                json={
+                    "id": model_id,
+                    "private": False,
+                    "gated": False,
+                    "siblings": [
+                        {"rfilename": "model.safetensors", "size": 100},
+                        {"rfilename": "config.json", "size": 10},
+                    ],
+                },
+            )
+        raise AssertionError(f"Unexpected provider request: {request.url}")
+
+    outbound = httpx.AsyncClient(transport=httpx.MockTransport(provider))
+    app = create_app(http_client=outbound)
+    app.state.redis = upstash_client
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://euroeval.test"
+    ) as client:
+        response = await client.post(
+            "/api/worker/claim",
+            headers={"Authorization": "Bearer credential"},
+            json={
+                "protocol_version": PROTOCOL_VERSION,
+                "worker_version": "1.0.0",
+                "hardware": _HARDWARE,
+            },
+        )
+    await outbound.aclose()
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "protocol_version": PROTOCOL_VERSION,
+        "status": "no_work",
+    }
+    assert inspected == expected_order
+
+
+@pytest.mark.anyio
+async def test_partial_github_app_configuration_stops_claim_before_provider_mutation(
+    upstash_client: Redis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject partial App authority before making any outbound provider request."""
+    monkeypatch.setenv("VOLUNTEER_GITHUB_APP_ID", "12345")
+    digest = hashlib.sha256(b"credential").hexdigest()
+    await upstash_client.set(
+        f"euroeval:worker:credential:{digest}", json.dumps({"contributor": "alice"})
+    )
+    requests: list[httpx.Request] = []
+
+    async def provider(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(500)
+
+    outbound = httpx.AsyncClient(transport=httpx.MockTransport(provider))
+    app = create_app(http_client=outbound)
+    app.state.redis = upstash_client
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://euroeval.test"
+    ) as client:
+        response = await client.post(
+            "/api/worker/claim",
+            headers={"Authorization": "Bearer credential"},
+            json={
+                "protocol_version": PROTOCOL_VERSION,
+                "worker_version": "1.0.0",
+                "hardware": _HARDWARE,
+            },
+        )
+    await outbound.aclose()
+    assert response.status_code == 503
+    assert requests == []
