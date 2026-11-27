@@ -23,6 +23,7 @@ const scenarios = [
   { name: "unknown managed architecture", architecture: "riscv64", status: 426 },
   { name: "ARM cannot claim with AMD digest", architecture: "arm64", status: 426 },
   { name: "bad configured digest", env: { VOLUNTEER_WORKER_IMAGE_DIGEST: "sha256:image" }, status: 503 },
+  { name: "partial scope policy configuration", env: { VOLUNTEER_SCOPE_POLICY_JSON: "" }, status: 503 },
   { name: "bad configured version", env: { EUROEVAL_VERSION: "latest" }, status: 503 },
   { name: "missing configured version", env: { EUROEVAL_VERSION: "" }, status: 503 },
   { name: "managed AMD", status: 200 },
