@@ -292,7 +292,7 @@ def create_app(
     application.add_api_route(
         "/evaluated-models.json", _evaluated_index, methods=["GET"]
     )
-    for router in (
+    routers = (
         release_router,
         auth_router,
         coordinator_router,
@@ -300,7 +300,8 @@ def create_app(
         claim_router,
         result_router,
         release_lease_router,
-    ):
+    )
+    for router in routers:
         application.include_router(router)
     return application
 
