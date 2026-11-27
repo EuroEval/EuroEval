@@ -65,7 +65,7 @@ async def test_claim_preserves_no_work_and_affinity_priority(
                         "model_type": "encoder",
                         "language": "da",
                         "language_group": "Danish",
-                        "allowed_identity_suffix_sets": [["test"]],
+                        "allowed_identity_suffix_sets": [['["test",false,false]']],
                         "task_groups": ["classification"],
                         "warnings": [],
                     }
@@ -105,7 +105,11 @@ async def test_claim_preserves_no_work_and_affinity_priority(
                         "submission_id": "done",
                         "language": "sv",
                         "manifest_path": "manifests/sv.json",
-                        "submitted_at": "2026-11-20T18:00:00Z",
+                        "submitted_at": (
+                            "2026-11-20T18:00:00Z"
+                            if issue_number == 3
+                            else "2026-11-19T18:00:00Z"
+                        ),
                         "verified_contributor": (
                             "bob" if scenario == "foreign" else "alice"
                         ),
@@ -122,6 +126,11 @@ async def test_claim_preserves_no_work_and_affinity_priority(
             marker["signature"] = "forged"
         issue["body"] += "\n" + render_volunteer_marker(marker)
 
+    digest = hashlib.sha256(b"credential").hexdigest()
+    await upstash_client.set(
+        key=f"euroeval:worker:credential:{digest}",
+        value=json.dumps({"contributor": "alice"}),
+    )
     inspected: list[str] = []
 
     async def provider(request: httpx.Request) -> httpx.Response:

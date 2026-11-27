@@ -80,7 +80,12 @@ def _issue_number(
     """
     issue = body.get("issue_number")
     token = body.get("token")
-    if type(issue) is not int or issue < 1:
+    if (
+        isinstance(issue, bool)
+        or not isinstance(issue, int | float)
+        or not 1 <= issue <= 2**53 - 1
+        or int(issue) != issue
+    ):
         raise HTTPException(
             status_code=400, detail="issue_number must be a positive integer."
         )
@@ -88,7 +93,7 @@ def _issue_number(
         raise HTTPException(
             status_code=400, detail="issue_number and token are required."
         )
-    return issue, token if isinstance(token, str) else None
+    return int(issue), token if isinstance(token, str) else None
 
 
 @router.post("/api/worker/coordinator-release")

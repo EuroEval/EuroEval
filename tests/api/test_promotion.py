@@ -107,5 +107,6 @@ async def test_promotion_status_is_authenticated_read_only_lookup(
         assert terminal.json()["status"] == "terminal"
         assert "token" not in terminal.json()
         stored = await upstash_client.get(key)
+        assert stored is not None
         assert json.loads(stored)["status"] == "terminal"
         assert await upstash_client.ttl(key) <= ttl_before

@@ -81,3 +81,40 @@ async def test_coordinator_lock_ownership_lifecycle(
             "/api/worker/coordinator-release",
             {"issue_number": 987654, "token": t.cast(str, reacquired.json()["token"])},
         )
+
+
+@pytest.mark.anyio
+async def test_coordinator_rejects_unauthorised_and_unsafe_issue_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject invalid authority and JS-unsafe identities before Redis mutation.
+
+    Args:
+        monkeypatch:
+            Isolated coordinator credential.
+    """
+    monkeypatch.setenv("WORKER_COORDINATOR_SECRET", "coordinator-secret")
+    app = create_app(evaluated_models={})
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        for operation in ("lock", "renew", "release"):
+            path = f"/api/worker/coordinator-{operation}"
+            denied = await client.post(
+                path,
+                json={"protocol_version": PROTOCOL_VERSION, "issue_number": 1},
+                headers={"x-coordinator-secret": "wrong"},
+            )
+            assert denied.status_code == 401
+            assert (await client.get(path)).status_code == 405
+            for issue in (True, 0, 2**53, 1.5):
+                invalid = await client.post(
+                    path,
+                    json={
+                        "protocol_version": PROTOCOL_VERSION,
+                        "issue_number": issue,
+                        "token": "owner",
+                    },
+                    headers={"x-coordinator-secret": "coordinator-secret"},
+                )
+                assert invalid.status_code == 400, invalid.text
