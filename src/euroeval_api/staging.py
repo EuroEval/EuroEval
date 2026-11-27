@@ -22,7 +22,7 @@ async def upload_staging(http: httpx.AsyncClient, path: str, content: str) -> No
         http:
             Shared HTTP client used to verify bucket privacy.
         path:
-            Server-owned path below volunteer/submissions/.
+            Server-owned submission record or finalisation manifest path.
         content:
             Text content uploaded without transformation.
 
@@ -41,11 +41,12 @@ async def upload_staging(http: httpx.AsyncClient, path: str, content: str) -> No
     parts = path.split("/")
     if (
         len(parts) < 3
-        or parts[:2] != ["volunteer", "submissions"]
+        or parts[:2] not in (["volunteer", "submissions"], ["volunteer", "manifests"])
+        or (parts[1] == "manifests" and (len(parts) != 3 or not path.endswith(".json")))
         or any(part in {"", ".", ".."} for part in parts)
         or "\\" in path
     ):
-        raise HTTPException(400, "Staging path must be under volunteer/submissions/.")
+        raise HTTPException(400, "Invalid volunteer submission or manifest path.")
 
     cached = _bucket_cache.get(bucket)
     if cached is None or time.monotonic() - cached[1] > _CACHE_SECONDS:
