@@ -104,8 +104,7 @@ def validate_record(
         or not details["task"]
     ):
         _fail("record has no canonical dataset/task identity.")
-    dataset_value = details["dataset"]
-    dataset = t.cast(str, dataset_value)
+    dataset = t.cast(str, details["dataset"])
     if dataset == CANARY_RESULT_DATASET or dataset.startswith(
         CANARY_RESULT_DATASET + "-"
     ):
