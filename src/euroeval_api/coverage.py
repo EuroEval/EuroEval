@@ -61,7 +61,14 @@ async def narrow_coverage(
 
     async def check(suffix: str) -> bool:
         identity = _identity(suffix)
-        key = _result_path(model_id, identity)
+        dataset, split, shot = identity
+        model = model_id.replace("/", "_")
+        dataset = dataset.replace("/", "_")
+        split_label = "val" if split is True else "test" if split is False else "none"
+        shot_label = (
+            "fewshot" if shot is True else "zeroshot" if shot is False else "none"
+        )
+        key = f"{model}/{dataset}__{split_label}__{shot_label}.json"
         if key not in cache:
             cache[key] = asyncio.create_task(
                 _lookup(http, key, model_id, revision, requested_version, identity)
@@ -281,18 +288,3 @@ async def _read_bounded(response: httpx.Response) -> bytes:
         if len(data) > OBJECT_LIMIT_BYTES:
             raise _CoverageError("Canonical result exceeds coverage limit")
     return bytes(data)
-
-
-def _result_path(model_id: str, identity: tuple[str, bool | None, bool | None]) -> str:
-    """Build the canonical bucket-relative result path.
-
-    Returns:
-        Bucket-relative result path.
-    """
-    dataset, split, shot = identity
-
-    model = model_id.replace("/", "_")
-    dataset = dataset.replace("/", "_")
-    split_label = "val" if split is True else "test" if split is False else "none"
-    shot_label = "fewshot" if shot is True else "zeroshot" if shot is False else "none"
-    return f"{model}/{dataset}__{split_label}__{shot_label}.json"
