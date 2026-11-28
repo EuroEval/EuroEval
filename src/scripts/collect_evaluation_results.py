@@ -1144,10 +1144,7 @@ def _load_existing_results(
                 candidate_bytes=content,
             )
             decisions.append(decision)
-        if decision.selected.value == "incoming":
-            existing[identity] = record
-            winning_sources[identity] = content
-        elif (
+        if decision.selected.value == "incoming" or (
             decision.reason is ConflictReason.IDENTICAL
             and json_file == RESULTS_DIR / identity_to_path(identity)
         ):
