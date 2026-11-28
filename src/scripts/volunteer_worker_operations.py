@@ -46,13 +46,6 @@ REQUIRED_ENVIRONMENT = (
     "WORKER_COORDINATOR_SECRET",
     "VOLUNTEER_PROMOTION_SECRET",
 )
-PUBLIC_CONFIG = {
-    "EUROEVAL_VERSION",
-    "VOLUNTEER_WORKER_VERSION",
-    "VOLUNTEER_WORKER_IMAGE_DIGEST",
-    "HF_STAGING_BUCKET",
-}
-OPTIONAL_PRODUCTION_CONFIG: tuple[str, ...] = ()
 VERCEL_KV_SOURCE_VARIABLES = ("KV_REST_API_URL", "KV_REST_API_TOKEN")
 VERCEL_KV_OUTPUT_MARKER = "__EUROEVAL_VERCEL_KV_PAYLOAD__:"
 VERCEL_KV_ALIASES = {
@@ -219,9 +212,9 @@ def apply(
         diagnostics = apply_reuse_vercel_kv(environment=environment)
         print_diagnostics(diagnostics)
         return int(any(item.failed for item in diagnostics))
-    if not components or not components <= {"github", "hf", "vercel"}:
+    if not components or not components <= {"github", "hf"}:
         print(
-            "apply requires explicit --github, --hf, or --vercel, or "
+            "apply requires explicit --github or --hf, or "
             "--reuse-vercel-kv (no default/all path)."
         )
         return 2
@@ -233,8 +226,6 @@ def apply(
         diagnostics.extend(apply_github())
     if "hf" in components:
         diagnostics.extend(apply_hf(environment=environment, region=hf_region))
-    if "vercel" in components:
-        diagnostics.extend(apply_vercel(environment=environment))
     print_diagnostics(diagnostics)
     return int(any(item.failed for item in diagnostics))
 
@@ -1089,26 +1080,6 @@ def _vercel_kv_values(output: str) -> dict[str, str]:
     }
 
 
-def apply_vercel(*, environment: dict[str, str]) -> list[Diagnostic]:
-    """Add or update Production variables atomically using stdin.
-
-    Args:
-        environment:
-            Environment values available to the operation.
-
-    Returns:
-        Vercel diagnostics.
-    """
-    return [
-        Diagnostic(
-            "vercel",
-            "unsupported",
-            "Backend configuration is managed by the standalone API deployment.",
-            True,
-        )
-    ]
-
-
 def check(
     *, environment: dict[str, str], components: set[str], route_probes: bool = False
 ) -> list[Diagnostic]:
@@ -1688,11 +1659,7 @@ def check_vercel(*, environment: dict[str, str]) -> list[Diagnostic]:
         target = item.get("target", item.get("targets")) if item else None
         variable_type = str(item.get("type", "")) if item else ""
         target_ok = isinstance(target, list) and "production" in target
-        type_ok = (
-            variable_type == "plain"
-            if name in PUBLIC_CONFIG
-            else variable_type in {"sensitive", "secret"}
-        )
+        type_ok = variable_type == "plain"
         valid = item is not None and target_ok and type_ok
         variable_state = "present" if valid else "missing or wrong type/target"
         result.append(
@@ -1852,7 +1819,6 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         help="Limit check/apply to a component; may be repeated.",
     )
     parser.add_argument("--github", action="store_true", help="Apply GitHub labels.")
-    parser.add_argument("--vercel", action="store_true", help="Apply Vercel variables.")
     parser.add_argument(
         "--hf", action="store_true", help="Apply the HF staging bucket."
     )
@@ -1964,10 +1930,12 @@ def selected_components(
     Returns:
         The selected component names.
     """
-    flags = {
-        name for name in ("github", "vercel", "hf") if getattr(arguments, name, False)
-    }
+    flags = {name for name in ("github", "hf") if getattr(arguments, name, False)}
     requested = set(arguments.component or ()) | flags
     if explicit:
         return requested
     return requested or {"tools", "policy", "github", "vercel", "hf", "redis", "ghcr"}
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
