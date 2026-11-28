@@ -7,6 +7,7 @@ import json
 import math
 import time
 import typing as t
+from dataclasses import dataclass
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -49,6 +50,46 @@ class StoredIdentity(t.TypedDict, total=False):
     language: str
     path: str
     warnings: list[str]
+
+
+def _receipt(
+    status: str,
+    digest: str,
+    identity: str,
+    path: str,
+    warnings: list[str],
+    status_code: int = 200,
+) -> JSONResponse:
+    """Build a protocol-compatible receipt.
+
+    Args:
+        status:
+            Upload or duplicate outcome.
+        digest:
+            Exact content digest.
+        identity:
+            Canonical record identity.
+        path:
+            Private staging location.
+        warnings:
+            Validation findings.
+        status_code (optional):
+            HTTP outcome, defaulting to 200.
+
+    Returns:
+        Worker-facing receipt.
+    """
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "protocol_version": PROTOCOL_VERSION,
+            "status": status,
+            "digest": digest,
+            "identity": identity,
+            "path": path,
+            "warnings": warnings,
+        },
+    )
 
 
 @router.post("/api/worker/result")
@@ -148,22 +189,28 @@ async def result(request: Request) -> JSONResponse:
         warnings = existing.get("warnings")
         if not isinstance(warnings, list):
             warnings = checked["warnings"]
-        await _track(
+        context = UploadContext(
             redis=redis,
             lease=lease,
+            github=github,
             digest=digest,
             identity=checked["identity"],
             path=t.cast(str, existing.get("path") or path),
             failed=checked["failed"],
             warnings=warnings,
         )
-        return _receipt(
-            status="duplicate",
-            digest=digest,
-            identity=checked["identity"],
-            path=t.cast(str, existing.get("path") or path),
-            warnings=warnings,
-        )
+        await context.track()
+        return context.receipt(status="duplicate")
+    context = UploadContext(
+        redis=redis,
+        lease=lease,
+        github=github,
+        digest=digest,
+        identity=checked["identity"],
+        path=path,
+        failed=checked["failed"],
+        warnings=checked["warnings"],
+    )
     reservation: StoredIdentity = {
         "digest": digest,
         "lease_id": lease_id,
@@ -253,16 +300,7 @@ async def result(request: Request) -> JSONResponse:
             require_lease_ownership(
                 issue=await github.get_issue(number=lease["issue_number"]), lease=lease
             )
-            await _track(
-                redis=redis,
-                lease=lease,
-                digest=digest,
-                identity=checked["identity"],
-                path=path,
-                failed=checked["failed"],
-                warnings=checked["warnings"],
-                expiry=True,
-            )
+            await context.track(expiry=True)
         finally:
             await completion.release()
     except BaseException as error:
@@ -280,72 +318,52 @@ async def result(request: Request) -> JSONResponse:
                 redis=redis, key=identity_key, digest=digest, lease_id=lease_id
             )
         raise
-    return _receipt(
-        status="uploaded",
-        digest=digest,
-        identity=checked["identity"],
-        path=path,
-        warnings=checked["warnings"],
-        status_code=201,
-    )
+    return context.receipt(status="uploaded", status_code=201)
 
 
-def _check_expiry(lease: Lease) -> None:
-    """Reject uploads whose original lease expired during staging.
+@dataclass
+class UploadContext:
+    """Immutable evidence and clients for one validated result upload."""
 
-    Args:
-        lease:
-            Original authorised lease.
+    redis: Redis
+    lease: Lease
+    github: GitHub
+    digest: str
+    identity: str
+    path: str
+    failed: int
+    warnings: list[str]
 
-    Raises:
-        HTTPException:
-            If staging outlived its authorisation.
-    """
-    if timestamp(value=lease["expires_at"]) <= time.time() * 1000:
-        raise HTTPException(
-            status_code=409,
-            detail="Lease is absent, expired, or belongs to another contributor.",
+    def receipt(self, *, status: str, status_code: int = 200) -> JSONResponse:
+        """Build the protocol receipt from captured upload evidence.
+
+        Returns:
+            Worker-facing receipt.
+        """
+        return JSONResponse(
+            status_code=status_code,
+            content={
+                "protocol_version": PROTOCOL_VERSION,
+                "status": status,
+                "digest": self.digest,
+                "identity": self.identity,
+                "path": self.path,
+                "warnings": self.warnings,
+            },
         )
 
-
-def _receipt(
-    status: str,
-    digest: str,
-    identity: str,
-    path: str,
-    warnings: list[str],
-    status_code: int = 200,
-) -> JSONResponse:
-    """Build a protocol-compatible receipt.
-
-    Args:
-        status:
-            Upload or duplicate outcome.
-        digest:
-            Exact content digest.
-        identity:
-            Canonical record identity.
-        path:
-            Private staging location.
-        warnings:
-            Validation findings.
-        status_code (optional):
-            HTTP outcome, defaulting to 200.
-
-    Returns:
-        Worker-facing receipt.
-    """
-    return JSONResponse(
-        status_code=status_code,
-        content={
-            "protocol_version": PROTOCOL_VERSION,
-            "status": status,
-            "digest": digest,
-            "identity": identity,
-            "path": path,
-            "warnings": warnings,
-        },
-    )
+    async def track(self, *, expiry: bool = False) -> None:
+        """Record the result and reservation using captured evidence."""
+        await _track(
+            redis=self.redis,
+            lease=self.lease,
+            digest=self.digest,
+            identity=self.identity,
+            path=self.path,
+            failed=self.failed,
+            warnings=self.warnings,
+            expiry=expiry,
+        )
 
 
 async def _track(
@@ -420,6 +438,24 @@ async def _track(
                 f"euroeval:worker:reservations:{lease['lease_id']}",
                 "2592000",
             ]
+        )
+
+
+def _check_expiry(lease: Lease) -> None:
+    """Reject uploads whose original lease expired during staging.
+
+    Args:
+        lease:
+            Original authorised lease.
+
+    Raises:
+        HTTPException:
+            If staging outlived its authorisation.
+    """
+    if timestamp(value=lease["expires_at"]) <= time.time() * 1000:
+        raise HTTPException(
+            status_code=409,
+            detail="Lease is absent, expired, or belongs to another contributor.",
         )
 
 
