@@ -730,7 +730,7 @@ def _validate_result_entry(
         canonical_path=identity_to_path(identity).as_posix(),
         content=content,
         scores=scores,
-        warnings=tuple(sorted(set(warnings) | set(listed_warnings))),
+        warnings=tuple(sorted({*warnings, *listed_warnings})),
     )
 
 
