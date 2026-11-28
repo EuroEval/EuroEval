@@ -1,5 +1,6 @@
 """Canonical result coverage behavior using mocked bucket HTTP responses."""
 
+import asyncio
 import typing as t
 
 import httpx
@@ -15,6 +16,26 @@ SUFFIX = '["dataset",true,true]'
 SCOPE = t.cast(
     TrustedScope, {"allowed_identity_suffix_sets": [[SUFFIX, '["other",true,true]']]}
 )
+
+
+@pytest.mark.anyio
+async def test_cancellation_propagates_from_canonical_lookup() -> None:
+    """Do not turn cancellation during a canonical read into an unavailable error."""
+
+    async def cancel(_: httpx.Request) -> httpx.Response:
+        raise asyncio.CancelledError
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(cancel)) as client:
+        with pytest.raises(asyncio.CancelledError):
+            await narrow_coverage(
+                http=client,
+                scope=t.cast(
+                    TrustedScope, {"allowed_identity_suffix_sets": [[SUFFIX]]}
+                ),
+                model_id=MODEL,
+                revision=REVISION,
+                requested_version="1.0.0",
+            )
 
 
 @pytest.mark.anyio

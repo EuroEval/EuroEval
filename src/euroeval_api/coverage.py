@@ -85,8 +85,6 @@ async def narrow_coverage(
                     for suffix, exists in zip(batch, results, strict=True)
                     if exists
                 )
-    except asyncio.CancelledError:
-        raise
     except Exception as error:
         raise HTTPException(
             status_code=503, detail="Canonical coverage unavailable"
@@ -167,8 +165,6 @@ async def _lookup(
             if length is not None and int(length) > OBJECT_LIMIT_BYTES:
                 raise _CoverageError("Canonical result exceeds coverage limit")
             raw = await _read_bounded(response)
-    except asyncio.CancelledError:
-        raise
     except Exception as error:
         raise _CoverageError("Canonical coverage lookup failed") from error
     try:
