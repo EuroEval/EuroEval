@@ -7,7 +7,6 @@ import json
 
 import httpx
 import pytest
-from support import seed_worker_credential
 from upstash_redis.asyncio import Redis
 
 from euroeval_api.app import create_app
@@ -127,8 +126,10 @@ async def test_claim_preserves_no_work_and_affinity_priority(
             marker["signature"] = "forged"
         issue["body"] += "\n" + render_volunteer_marker(marker)
 
-    await seed_worker_credential(
-        upstash_client, credential="credential", contributor="alice"
+    digest = hashlib.sha256(b"credential").hexdigest()
+    await upstash_client.set(
+        key=f"euroeval:worker:credential:{digest}",
+        value=json.dumps({"contributor": "alice"}),
     )
     inspected: list[str] = []
 
