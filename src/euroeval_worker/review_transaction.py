@@ -1214,28 +1214,21 @@ class VolunteerReviewer:
         return pending
 
     def _has_terminal_decision(
-        self,
-        submission_id: str,
-        issue_number: int,
-        decision_paths: list[str] | None = None,
+        self, submission_id: str, issue_number: int, decision_paths: list[str]
     ) -> bool:
         """Return whether decision objects resolve to one terminal outcome.
 
         Args:
             submission_id: Submission whose durable decision objects are checked.
             issue_number: Issue number expected in its validated manifest.
-            decision_paths (optional): Inventory paths already listed for this call.
+            decision_paths: Inventory paths already listed for this call.
 
         Returns:
             ``True`` if validation succeeds and at least one consistent decision
             exists; ``False`` for missing or invalid terminal state.
         """
         try:
-            if not (
-                decision_paths
-                if decision_paths is not None
-                else self.store.list_decisions(submission_id)
-            ):
+            if not decision_paths:
                 return False
             report = self._show(
                 submission_id=submission_id, decision_paths=decision_paths
