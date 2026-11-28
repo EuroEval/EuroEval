@@ -63,8 +63,6 @@ async def list_issues(
     )
     try:
         response = await get_http(request).get(url, headers=headers)
-    except asyncio.CancelledError:
-        raise
     except httpx.HTTPError as error:
         raise HTTPException(status_code=502, detail="GitHub request failed") from error
     if response.status_code >= 400:
@@ -173,8 +171,6 @@ async def _backfill_labels(
                         if isinstance(labels, list)
                         else [{"name": label}]
                     )
-            except asyncio.CancelledError:
-                raise
             except Exception:
                 return
 
@@ -213,7 +209,5 @@ async def _recover_ownership(request: Request, issues: list[dict[str, object]]) 
                 issue["assignees"] = recovered.issue.get("assignees", [])
                 assignees = issue["assignees"]
                 issue["assignee"] = assignees[0] if assignees else None
-    except asyncio.CancelledError:
-        raise
     except Exception:
         return
