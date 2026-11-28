@@ -571,7 +571,7 @@ class PublicationSession:
             PublicationError: If any supplied proof is stale or non-manual.
         """
         candidates_by_identity = {
-            identity: (content, record) for _, identity, content, record in candidates
+            identity: content for _, identity, content, _ in candidates
         }
         proofs: dict[ResultIdentity, tuple[str, str, str, str]] = {}
         for decision in decisions:
@@ -586,7 +586,7 @@ class PublicationSession:
                 or decision.selected
                 not in (ConflictChoice.STORED, ConflictChoice.INCOMING)
                 or evidence.policy_version != POLICY_VERSION
-                or hashlib.sha256(candidate[0]).hexdigest() != evidence.candidate_sha256
+                or hashlib.sha256(candidate).hexdigest() != evidence.candidate_sha256
                 or hashlib.sha256(source).hexdigest() != evidence.current_sha256
                 or evidence.choice != decision.selected
                 or identity_from_eee_record(_decode_record(source, "decision source"))
