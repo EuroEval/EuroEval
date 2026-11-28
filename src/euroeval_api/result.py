@@ -344,20 +344,14 @@ class UploadContext:
             ]
         )
         if expiry:
-            await self.redis.execute(
-                command=[
-                    "EXPIRE",
-                    f"euroeval:worker:results:{self.lease['lease_id']}",
-                    "2592000",
-                ]
-            )
-            await self.redis.execute(
-                command=[
-                    "EXPIRE",
-                    f"euroeval:worker:reservations:{self.lease['lease_id']}",
-                    "2592000",
-                ]
-            )
+            for kind in ("results", "reservations"):
+                await self.redis.execute(
+                    command=[
+                        "EXPIRE",
+                        f"euroeval:worker:{kind}:{self.lease['lease_id']}",
+                        "2592000",
+                    ]
+                )
 
 
 def _check_expiry(lease: Lease) -> None:

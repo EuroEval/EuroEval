@@ -356,6 +356,9 @@ async def test_upload_finalise_and_review(
             assert response.status_code == 201, response.text
             receipt = response.json()
             assert uploads[receipt["path"]] == record_json.encode()
+            for kind in ("results", "reservations"):
+                key = f"euroeval:worker:{kind}:{lease['lease_id']}"
+                assert 29 * 86400 < await upstash_client.ttl(key=key) <= 30 * 86400
             duplicate = await client.post(
                 "/api/worker/result", json=payload, headers=worker
             )
