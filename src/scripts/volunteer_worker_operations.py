@@ -2036,11 +2036,11 @@ def selected_components(
 def sync_production_version(
     *, version: str, environment: dict[str, str]
 ) -> list[Diagnostic]:
-    """Set only Vercel Production EUROEVAL_VERSION after validating both policies.
+    """Set only Vercel Production EUROEVAL_VERSION after validating the JSON policy.
 
     Args:
         version:
-            Canonical stable or development version represented by both policies.
+            Canonical stable or development version represented by the JSON policy.
         environment:
             Environment values available to the Vercel CLI.
 
@@ -2055,29 +2055,17 @@ def sync_production_version(
             Diagnostic("vercel", "invalid config", "version is not canonical", True)
         ]
     policy_path = Path("api/worker/scope-policy.json")
-    typescript_path = Path("api/worker/_lib/scope-policy.generated.ts")
     try:
         policy = json.loads(policy_path.read_text(encoding="utf-8"))
         recorded = {str(entry["euroeval_version"]) for entry in policy["policies"]}
         recorded.add(str(policy["policy_version"]).removeprefix("volunteer-scope/"))
-        typescript = typescript_path.read_text(encoding="utf-8")
-        generated_document = typescript.split(
-            "const generatedScopePolicy = ", maxsplit=1
-        )[1].split(" as const satisfies ScopePolicy;", maxsplit=1)[0]
-        typescript_policy = json.loads(generated_document)
-        typescript_versions = {
-            str(entry["euroeval_version"]) for entry in typescript_policy["policies"]
-        }
-        typescript_versions.add(
-            str(typescript_policy["policy_version"]).removeprefix("volunteer-scope/")
-        )
     except (OSError, KeyError, TypeError, IndexError, json.JSONDecodeError):
         return [
             Diagnostic(
                 "policy", "missing config", "generated policies are invalid", True
             )
         ]
-    if recorded != {version} or typescript_versions != {version}:
+    if recorded != {version}:
         return [
             Diagnostic(
                 "policy",

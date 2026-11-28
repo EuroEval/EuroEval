@@ -1654,15 +1654,6 @@ def test_sync_production_version_changes_only_the_selected_public_variable(
         ),
         encoding="utf-8",
     )
-    ts_path = policy_dir / "_lib/scope-policy.generated.ts"
-    ts_path.parent.mkdir()
-    ts_path.write_text(
-        "const generatedScopePolicy = "
-        '{"policy_version":"volunteer-scope/18.4.0.dev0",'
-        '"policies":[{"euroeval_version":"18.4.0.dev0"}]}'
-        " as const satisfies ScopePolicy;",
-        encoding="utf-8",
-    )
     environment = {
         "VERCEL_PROJECT_ID": "project-id",
         "VERCEL_ORG_ID": "team-id",

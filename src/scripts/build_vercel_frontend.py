@@ -13,10 +13,7 @@ from euroeval_api.frontend_deployment import (
     verify_vercel_routing,
 )
 
-POLICY_PATHS = (
-    Path("api/worker/scope-policy.json"),
-    Path("api/worker/_lib/scope-policy.generated.ts"),
-)
+POLICY_PATHS = (Path("api/worker/scope-policy.json"),)
 
 
 def main() -> int:
