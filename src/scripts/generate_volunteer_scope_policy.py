@@ -45,31 +45,25 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     version = args.version or importlib.metadata.version("euroeval")
     policy = build_policy(euroeval_version=version, pairs=official_pairs())
-    outputs = [(args.output, encode_policy(policy))]
-    states = [
-        (output, output.read_bytes() if output.is_file() else None, encoded)
-        for output, encoded in outputs
-    ]
-    changed = any(current != encoded for _, current, encoded in states)
+    encoded = encode_policy(policy)
+    current = args.output.read_bytes() if args.output.is_file() else None
+    changed = current != encoded
 
     if args.check:
-        for output, current, encoded in states:
-            if current is None:
-                print(f"Missing generated policy: {output}")
-            elif current != encoded:
-                print(f"Stale generated policy: {output}")
+        if current is None:
+            print(f"Missing generated policy: {args.output}")
+        elif changed:
+            print(f"Stale generated policy: {args.output}")
         if changed:
             return 1
         print("Generated scope policies are current.")
         return 0
     if args.dry_run:
         state = "would change" if changed else "would not change"
-        for output, _, _ in states:
-            print(f"{output}: {state}")
+        print(f"{args.output}: {state}")
         return 0
-    write_policies(outputs)
-    for output, _, _ in states:
-        print(f"Wrote generated policy: {output}")
+    write_policy(output=args.output, encoded=encoded)
+    print(f"Wrote generated policy: {args.output}")
     return 0
 
 
@@ -241,31 +235,28 @@ def official_pairs() -> set[tuple[str, str]]:
     return official_dataset_language_pairs()
 
 
-def write_policies(outputs: list[tuple[Path, bytes]]) -> None:
-    """Atomically stage and replace all generated policy outputs.
+def write_policy(output: Path, encoded: bytes) -> None:
+    """Atomically write the generated policy.
 
     Args:
-        outputs:
-            Destination paths and their encoded policy contents.
+        output:
+            Destination path for the policy.
+        encoded:
+            Encoded policy contents.
     """
-    temporary_paths: list[Path] = []
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Path | None = None
     try:
-        for output, encoded in outputs:
-            output.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                dir=output.parent,
-                prefix=f".{output.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as temporary:
-                temporary.write(encoded)
-                temporary.flush()
-                temporary_paths.append(Path(temporary.name))
-        for (output, _), temporary in zip(outputs, temporary_paths, strict=True):
-            temporary.replace(output)
+        with tempfile.NamedTemporaryFile(
+            dir=output.parent, prefix=f".{output.name}.", suffix=".tmp", delete=False
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            temporary.write(encoded)
+            temporary.flush()
+        temporary_path.replace(output)
     finally:
-        for temporary in temporary_paths:
-            temporary.unlink(missing_ok=True)
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
