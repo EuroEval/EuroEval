@@ -129,12 +129,6 @@ class _Torch(t.Protocol):
         ...
 
 
-class _Vllm(t.Protocol):
-    """Expose vLLM version details required by health checks."""
-
-    __version__: str
-
-
 @dataclasses.dataclass(frozen=True)
 class GpuHealthReport:
     """Safe metadata emitted after a successful GPU health check."""
@@ -183,14 +177,13 @@ def run_gpu_health_check(
         torch = _import_stack_module(importer=importer, name="torch")
         vllm = _import_stack_module(importer=importer, name="vllm")
         torch_module = t.cast(_Torch, torch)
-        vllm_module = t.cast(_Vllm, vllm)
         _check_cuda(torch_module=torch_module, selected=selected)
         return GpuHealthReport(
             gpu_name=selected.name,
             gpu_index=selected.index,
             gpu_uuid=selected.uuid,
             torch_version=torch_module.__version__,
-            vllm_version=getattr(vllm_module, "__version__", "unknown"),
+            vllm_version=getattr(vllm, "__version__", "unknown"),
         )
     finally:
         if original is None:
