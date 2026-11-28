@@ -79,7 +79,7 @@ test:  ## Run tests
 	@uv run pytest && uv run readme-cov && rm .coverage*
 
 frontend:  ## Build and deploy the frontend
-	@uv run python src/scripts/prepare_vercel_worktree.py && uv run python src/scripts/build_vercel_frontend.py && uv run python src/scripts/deploy_vercel_frontend.py
+	@uv run python src/scripts/build_vercel_frontend.py && uv run python src/scripts/deploy_vercel_frontend.py
 
 leaderboards:  ## Collect finished evaluation results and regenerate leaderboards
 	@uv run python src/scripts/collect_evaluation_results.py

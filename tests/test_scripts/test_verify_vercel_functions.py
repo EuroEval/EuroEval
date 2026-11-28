@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from src.scripts.verify_vercel_functions import VerificationError, verify_vercel_routing
+from euroeval_api.frontend_deployment import VerificationError, verify_vercel_routing
 
 
 @pytest.mark.parametrize(

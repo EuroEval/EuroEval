@@ -1,72 +1,8 @@
-"""Build the frontend with its verified backend proxy origin."""
+"""Build the frontend with verified production backend routing."""
 
-import json
-import subprocess
-import sys
-from pathlib import Path
+from euroeval_api.frontend_deployment import build_frontend
 
-from dotenv import dotenv_values
-
-from euroeval_api.frontend_deployment import (
-    validate_backend_origin,
-    verify_vercel_routing,
-)
-
-
-def main() -> int:
-    """Build the frontend using the configured production API origin.
-
-    Returns:
-        Exit status from the Vercel build, or one when configuration is invalid.
-    """
-    environment_file = Path(".vercel/.env.production.local")
-    try:
-        subprocess.run(
-            [
-                "vercel",
-                "env",
-                "pull",
-                str(environment_file),
-                "--environment=production",
-                "--yes",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        values = dotenv_values(environment_file)
-        backend_origin = values.get("EUROEVAL_API_ORIGIN")
-        validate_backend_origin(origin=backend_origin)
-        assert backend_origin is not None
-    except (OSError, subprocess.CalledProcessError, ValueError) as error:
-        print(
-            f"Vercel production configuration refresh failed: {error}", file=sys.stderr
-        )
-        return 1
-
-    vercel_config = Path("vercel.json")
-    original_vercel_config = vercel_config.read_bytes()
-    try:
-        config = json.loads(vercel_config.read_text(encoding="utf-8"))
-        rewrites = config["rewrites"]
-        config["rewrites"] = [
-            {"source": "/api/:path*", "destination": f"{backend_origin}/api/:path*"},
-            *rewrites,
-        ]
-        vercel_config.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-        build = subprocess.run(["vercel", "build", "--prod", "--yes"], check=False)
-        if build.returncode:
-            return build.returncode
-        verify_vercel_routing(
-            config_path=Path(".vercel/output/config.json"), origin=backend_origin
-        )
-        return 0
-    except (OSError, subprocess.CalledProcessError, ValueError) as error:
-        print(f"Vercel frontend build preparation failed: {error}", file=sys.stderr)
-        return 1
-    finally:
-        vercel_config.write_bytes(original_vercel_config)
-
+main = build_frontend
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(build_frontend())
