@@ -385,8 +385,10 @@ class Worker:
             if response.lease is None:
                 if launcher_managed:
                     return 10
-                if self._wait_for_work(once=once):
+                logger.info("No volunteer evaluation work is currently available")
+                if once:
                     return None
+                time.sleep(30)
                 continue
             selected = select_gpu(hardware.gpus)
             lease = _lease_for_gpu(response.lease, selected)
@@ -1081,22 +1083,6 @@ class Worker:
             raise
         self._recovery_failures = 0
         return once or self._launcher_managed
-
-    def _wait_for_work(self, *, once: bool) -> bool:
-        """Wait after an empty claim, or signal completion in once mode.
-
-        Args:
-            once:
-                Whether the caller requested single-operation behaviour.
-
-        Returns:
-            Whether the worker should return from once mode.
-        """
-        logger.info("No volunteer evaluation work is currently available")
-        if once:
-            return True
-        time.sleep(30)
-        return False
 
 
 class LeaseLost(RuntimeError):
