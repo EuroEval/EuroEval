@@ -17,7 +17,6 @@ import secrets
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 import tomllib
 import typing as t
@@ -26,8 +25,7 @@ import urllib.request
 from pathlib import Path
 
 REPOSITORY = "EuroEval/EuroEval"
-PRODUCTION_BASE_URL = "https://euroeval.com"
-BROKER_BASE_URL = f"{PRODUCTION_BASE_URL}/api/worker"
+PRODUCTION_API_BASE_URL = "https://api.euroeval.com"
 RESULTS_BUCKET = "EuroEval/results"
 IMAGE_REPOSITORY = "ghcr.io/euroeval/euroeval-worker"
 LABELS = ("model evaluation request", "community-review-ready", "results-ready")
@@ -45,22 +43,7 @@ REQUIRED_ENVIRONMENT = (
     "HF_TOKEN",
     "WORKER_COORDINATOR_SECRET",
     "VOLUNTEER_PROMOTION_SECRET",
-    "CANONICAL_PUBLICATION_SECRET",
 )
-PUBLIC_CONFIG = {
-    "EUROEVAL_VERSION",
-    "VOLUNTEER_WORKER_VERSION",
-    "VOLUNTEER_WORKER_IMAGE_DIGEST",
-    "HF_STAGING_BUCKET",
-    "CANONICAL_PUBLICATION_URL",
-}
-OPTIONAL_PRODUCTION_CONFIG = ("CANONICAL_PUBLICATION_URL",)
-VERCEL_KV_SOURCE_VARIABLES = ("KV_REST_API_URL", "KV_REST_API_TOKEN")
-VERCEL_KV_OUTPUT_MARKER = "__EUROEVAL_VERCEL_KV_PAYLOAD__:"
-VERCEL_KV_ALIASES = {
-    "KV_REST_API_URL": "UPSTASH_REDIS_REST_URL",
-    "KV_REST_API_TOKEN": "UPSTASH_REDIS_REST_TOKEN",
-}
 BASIC_ENVIRONMENT = {
     "PATH",
     "HOME",
@@ -88,7 +71,6 @@ LOCAL_SECRET_NAMES = (
     "VOLUNTEER_MARKER_SECRET",
     "WORKER_COORDINATOR_SECRET",
     "VOLUNTEER_PROMOTION_SECRET",
-    "CANONICAL_PUBLICATION_SECRET",
 )
 ROUTES = (
     "auth/start",
@@ -105,7 +87,6 @@ ROUTES = (
     "promotion-lock",
     "promotion-reserve",
     "promotion-status",
-    "publication-lock",
     "promote",
 )
 
@@ -129,18 +110,6 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.env_file != Path(".env") and not arguments.local_secrets:
         print("--env-file requires --local-secrets; no changes were made.")
         return 2
-    if arguments.reuse_vercel_kv and arguments.command != "apply":
-        print("--reuse-vercel-kv requires apply; no changes were made.")
-        return 2
-    if arguments.command == "sync-production-version":
-        if arguments.version is None:
-            print("sync-production-version requires --version.")
-            return 2
-        diagnostics = sync_production_version(
-            version=arguments.version, environment=environment
-        )
-        print_diagnostics(diagnostics)
-        return int(any(item.failed for item in diagnostics))
     if arguments.command == "plan":
         print_plan(environment=environment)
         return 0
@@ -158,7 +127,6 @@ def main(argv: list[str] | None = None) -> int:
             components=selected_components(arguments, explicit=True),
             confirmed=arguments.yes,
             hf_region=arguments.hf_region,
-            reuse_vercel_kv=arguments.reuse_vercel_kv,
             local_secrets=arguments.local_secrets,
             env_file=arguments.env_file,
         )
@@ -177,7 +145,6 @@ def apply(
     components: set[str],
     confirmed: bool,
     hf_region: str = "eu",
-    reuse_vercel_kv: bool = False,
     local_secrets: bool = False,
     env_file: Path = Path(".env"),
 ) -> int:
@@ -192,8 +159,6 @@ def apply(
             Whether the caller confirmed the requested changes.
         hf_region (optional):
             Region for a newly created Hugging Face bucket. Defaults to ``eu``.
-        reuse_vercel_kv (optional):
-            Whether to reuse the existing Vercel KV credentials. Defaults to ``False``.
         local_secrets (optional):
             Whether to initialise local broker secrets. Defaults to ``False``.
         env_file (optional):
@@ -213,7 +178,7 @@ def apply(
             )
             return 2
     if local_secrets:
-        if components or reuse_vercel_kv:
+        if components:
             print("--local-secrets cannot be combined with another apply scope.")
             return 2
         if not confirmed:
@@ -222,21 +187,8 @@ def apply(
         diagnostics = apply_local_secrets(env_file=env_file)
         print_diagnostics(diagnostics)
         return int(any(item.failed for item in diagnostics))
-    if reuse_vercel_kv:
-        if components:
-            print("--reuse-vercel-kv cannot be combined with another apply scope.")
-            return 2
-        if not confirmed:
-            print("--reuse-vercel-kv requires --yes; no changes were made.")
-            return 2
-        diagnostics = apply_reuse_vercel_kv(environment=environment)
-        print_diagnostics(diagnostics)
-        return int(any(item.failed for item in diagnostics))
-    if not components or not components <= {"github", "hf", "vercel"}:
-        print(
-            "apply requires explicit --github, --hf, or --vercel, or "
-            "--reuse-vercel-kv (no default/all path)."
-        )
+    if not components or not components <= {"github", "hf"}:
+        print("apply requires explicit --github or --hf (no default/all path).")
         return 2
     if not confirmed:
         print("apply requires --yes; no changes were made.")
@@ -246,8 +198,6 @@ def apply(
         diagnostics.extend(apply_github())
     if "hf" in components:
         diagnostics.extend(apply_hf(environment=environment, region=hf_region))
-    if "vercel" in components:
-        diagnostics.extend(apply_vercel(environment=environment))
     print_diagnostics(diagnostics)
     return int(any(item.failed for item in diagnostics))
 
@@ -257,30 +207,6 @@ _LOCAL_ENV_ASSIGNMENT = re.compile(
     r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)[ \t]*="
     r"(?P<value>.*?)(?:\r?\n)?\Z"
 )
-
-
-def _json_object_without_duplicates(
-    pairs: list[tuple[str, object]],
-) -> dict[str, object]:
-    """Decode a JSON object while rejecting duplicate keys.
-
-    Args:
-        pairs:
-            Object key-value pairs from the JSON decoder.
-
-    Returns:
-        The decoded object.
-
-    Raises:
-        ValueError:
-            If an object key occurs more than once.
-    """
-    decoded: dict[str, object] = {}
-    for name, value in pairs:
-        if name in decoded:
-            raise ValueError("duplicate JSON key")
-        decoded[name] = value
-    return decoded
 
 
 @dataclasses.dataclass(frozen=True)
@@ -333,29 +259,16 @@ def _json_names(value: str) -> set[str]:
     Returns:
         Names found in the response.
     """
-    return {str(item.get("name", "")) for item in _json_list(value)}
-
-
-def _json_list(value: str) -> list[dict[str, object]]:
-    """Decode a JSON list of objects.
-
-    Args:
-        value:
-            JSON response text to decode.
-
-    Returns:
-        Decoded object list.
-    """
     try:
         decoded = json.loads(value)
     except json.JSONDecodeError:
-        return []
+        return set()
     if isinstance(decoded, dict) and isinstance(decoded.get("envs"), list):
         decoded = decoded["envs"]
     return (
-        [item for item in decoded if isinstance(item, dict)]
+        {str(item.get("name", "")) for item in decoded if isinstance(item, dict)}
         if isinstance(decoded, list)
-        else []
+        else set()
     )
 
 
@@ -393,10 +306,7 @@ def run_command(
     source = {
         name: value for name, value in os.environ.items() if name in BASIC_ENVIRONMENT
     }
-    if environment is None:
-        source.update(os.environ)
-    else:
-        source.update(environment)
+    source.update(os.environ if environment is None else environment)
     tool = command[0] if command else ""
     if tool == "uv" and len(command) > 2:
         tool = command[2]
@@ -595,7 +505,7 @@ def apply_local_secrets(*, env_file: Path = Path(".env")) -> list[Diagnostic]:
                 "permissions: 0600",
             )
         ]
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, ValueError):
         return [
             Diagnostic(
                 "local-secrets",
@@ -829,455 +739,6 @@ def _validate_local_secret_path(env_file: Path) -> os.stat_result | None:
     return file_stat
 
 
-def apply_reuse_vercel_kv(*, environment: dict[str, str]) -> list[Diagnostic]:
-    """Copy the existing Vercel KV credentials to broker aliases.
-
-    The source values are read by a short-lived child of ``vercel env run`` and are
-    passed to Vercel's add command through stdin only. Existing source variables are
-    never modified.
-
-
-    Args:
-        environment:
-            Environment values available to the operation.
-
-    Returns:
-        Vercel diagnostics.
-    """
-    identity, verified = _check_vercel_project(environment=environment)
-    if not verified:
-        return identity
-    vercel_environment = _vercel_command_environment(environment)
-    source = run_command(_vercel_kv_read_command(), environment=vercel_environment)
-    if source.returncode:
-        return [
-            Diagnostic(
-                "vercel", "service failure", "source KV variables: read failed", True
-            )
-        ]
-    values = _vercel_kv_values(source.stdout)
-    missing = [name for name in VERCEL_KV_SOURCE_VARIABLES if name not in values]
-    if missing:
-        return [
-            Diagnostic(
-                "vercel",
-                "missing config",
-                "source KV variables missing: " + ", ".join(missing),
-                True,
-            )
-        ]
-
-    diagnostics: list[Diagnostic] = []
-    for source_name in VERCEL_KV_SOURCE_VARIABLES:
-        alias = VERCEL_KV_ALIASES[source_name]
-        added = run_command(
-            [
-                "vercel",
-                "env",
-                "add",
-                alias,
-                "production",
-                "--force",
-                "--yes",
-                "--sensitive",
-            ],
-            input_text=values[source_name] + "\n",
-            environment=vercel_environment,
-        )
-        diagnostics.append(
-            Diagnostic(
-                "vercel",
-                "ok" if added.returncode == 0 else "service failure",
-                f"Production variable {alias}: "
-                f"{'updated' if added.returncode == 0 else 'update failed'}",
-                added.returncode != 0,
-            )
-        )
-        if added.returncode:
-            return diagnostics
-
-    return diagnostics + _check_vercel_kv_aliases(environment=vercel_environment)
-
-
-def _check_vercel_kv_aliases(*, environment: dict[str, str]) -> list[Diagnostic]:
-    """Verify only the two broker aliases and never inspect their values.
-
-    Args:
-        environment:
-            Environment values available to the operation.
-
-    Returns:
-        Diagnostics for the two broker aliases.
-    """
-    result = run_command(
-        ["vercel", "env", "ls", "production", "--format=json"], environment=environment
-    )
-    if result.returncode:
-        return [
-            Diagnostic(
-                "vercel",
-                "service failure",
-                "broker KV aliases: metadata read failed",
-                True,
-            )
-        ]
-    metadata = _json_list(result.stdout)
-    by_name = {str(item.get("key", item.get("name", ""))): item for item in metadata}
-    diagnostics: list[Diagnostic] = []
-    for alias in VERCEL_KV_ALIASES.values():
-        item = by_name.get(alias)
-        target = item.get("target", item.get("targets")) if item else None
-        variable_type = str(item.get("type", "")) if item else ""
-        valid = (
-            item is not None
-            and isinstance(target, list)
-            and "production" in target
-            and variable_type in {"sensitive", "secret"}
-        )
-        diagnostics.append(
-            Diagnostic(
-                "vercel",
-                "ok" if valid else "drift",
-                f"Production variable {alias}: "
-                f"{'present' if valid else 'missing or wrong type/target'}",
-                not valid,
-            )
-        )
-    return diagnostics
-
-
-def _check_vercel_project(
-    *, environment: dict[str, str]
-) -> tuple[list[Diagnostic], bool]:
-    """Verify the local link and remote project before any Vercel mutation.
-
-    Args:
-        environment:
-            Environment values available to the operation.
-
-    Returns:
-        Diagnostics and whether the identity is verified.
-    """
-    link_path = Path(".vercel/project.json")
-    try:
-        link = _json_object(link_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError):
-        link = {}
-    linked_project = link.get("projectId")
-    linked_scope = link.get("orgId")
-    linked_name = link.get("projectName")
-    if not all(
-        isinstance(value, str) and value.strip()
-        for value in (linked_project, linked_scope, linked_name)
-    ):
-        return [
-            Diagnostic(
-                "vercel",
-                "missing config",
-                "local Vercel link is missing projectId, orgId, or projectName",
-                True,
-            )
-        ], False
-    assert isinstance(linked_project, str)
-    assert isinstance(linked_scope, str)
-    assert isinstance(linked_name, str)
-    for name, linked_value in (
-        ("VERCEL_PROJECT_ID", linked_project),
-        ("VERCEL_ORG_ID", linked_scope),
-        ("VERCEL_PROJECT_NAME", linked_name),
-    ):
-        supplied_value = environment.get(name)
-        if supplied_value and supplied_value != linked_value:
-            return [
-                Diagnostic(
-                    "vercel", "drift", f"{name} disagrees with the local link", True
-                )
-            ], False
-    project = run_command(
-        ["vercel", "project", "inspect", "--format", "json"],
-        environment=_vercel_command_environment(environment),
-    )
-    if project.returncode:
-        return [
-            Diagnostic(
-                "vercel", "auth", "linked Vercel project cannot be inspected", True
-            )
-        ], False
-    data = _json_object(project.stdout)
-    actual_project = str(data.get("id", data.get("projectId", "")))
-    actual_name = str(data.get("name", data.get("projectName", "")))
-    remote_scopes = [
-        str(data[name]) for name in ("accountId", "teamId", "orgId") if data.get(name)
-    ]
-    identity_ok = (
-        actual_project == linked_project
-        and actual_name == linked_name
-        and all(scope == linked_scope for scope in remote_scopes)
-    )
-    if not identity_ok:
-        return [
-            Diagnostic(
-                "vercel",
-                "drift",
-                "linked Vercel project identity or scope does not match",
-                True,
-            )
-        ], False
-    return [
-        Diagnostic("vercel", "ok", "linked Vercel project identity and scope verified")
-    ], True
-
-
-def _vercel_command_environment(environment: dict[str, str]) -> dict[str, str]:
-    """Keep Vercel subprocesses free of unrelated injected application secrets.
-
-    Args:
-        environment:
-            Environment values available to the operation.
-
-    Returns:
-        Allowlisted environment values for Vercel commands.
-    """
-    allowed = BASIC_ENVIRONMENT | TOOL_AUTH_ENVIRONMENT["vercel"]
-    return {name: environment[name] for name in allowed if environment.get(name)}
-
-
-def _vercel_kv_read_command() -> list[str]:
-    """Build the value-free command used inside Vercel's production environment.
-
-    Returns:
-        Command arguments for the nested Vercel environment process.
-    """
-    names = ", ".join(repr(name) for name in VERCEL_KV_SOURCE_VARIABLES)
-    script = (
-        "import json, os; "
-        f"print({VERCEL_KV_OUTPUT_MARKER!r} + "
-        f"json.dumps({{name: os.environ.get(name) for name in ({names},)}}, "
-        "separators=(',', ':')))"
-    )
-    return [
-        "vercel",
-        "env",
-        "run",
-        "--environment",
-        "production",
-        "--",
-        sys.executable,
-        "-c",
-        script,
-    ]
-
-
-def _vercel_kv_values(output: str) -> dict[str, str]:
-    """Decode the uniquely marked, non-empty source values.
-
-    Args:
-        output:
-            Command output or manifest JSON to inspect.
-
-    Returns:
-        Non-empty source values, keyed by their Vercel variable names.
-    """
-    marked_payloads = [
-        line[len(VERCEL_KV_OUTPUT_MARKER) :]
-        for line in output.splitlines()
-        if line.startswith(VERCEL_KV_OUTPUT_MARKER)
-    ]
-    if len(marked_payloads) != 1:
-        return {}
-    try:
-        decoded = json.loads(
-            marked_payloads[0], object_pairs_hook=_json_object_without_duplicates
-        )
-    except (json.JSONDecodeError, ValueError):
-        return {}
-    if not isinstance(decoded, dict):
-        return {}
-    return {
-        name: value
-        for name, value in decoded.items()
-        if name in VERCEL_KV_SOURCE_VARIABLES
-        and isinstance(value, str)
-        and value.strip()
-    }
-
-
-def apply_vercel(*, environment: dict[str, str]) -> list[Diagnostic]:
-    """Add or update Production variables atomically using stdin.
-
-    Args:
-        environment:
-            Environment values available to the operation.
-
-    Returns:
-        Vercel diagnostics.
-    """
-    identity, verified = _check_vercel_project(environment=environment)
-    if not verified:
-        return identity
-    euroeval_version, worker_version = source_versions()
-    values = dict(environment)
-    values.setdefault("EUROEVAL_VERSION", normalise_version(euroeval_version))
-    values.setdefault("VOLUNTEER_WORKER_VERSION", worker_version)
-    missing = [name for name in REQUIRED_ENVIRONMENT if not values.get(name)]
-    if missing:
-        return [
-            Diagnostic(
-                "vercel",
-                "missing config",
-                "missing required values: " + ", ".join(missing),
-                True,
-            )
-        ]
-    diagnostics: list[Diagnostic] = []
-    production_variables = (
-        *REQUIRED_ENVIRONMENT,
-        *(name for name in OPTIONAL_PRODUCTION_CONFIG if values.get(name)),
-    )
-    for name in production_variables:
-        variable_type = "plain" if name in PUBLIC_CONFIG else "sensitive"
-        added = run_command(
-            [
-                "vercel",
-                "env",
-                "add",
-                name,
-                "production",
-                "--force",
-                "--yes",
-                "--type",
-                variable_type,
-            ],
-            input_text=values[name] + "\n",
-            environment=environment,
-        )
-        diagnostics.append(
-            Diagnostic(
-                "vercel",
-                "ok" if added.returncode == 0 else "service failure",
-                f"Production variable {name}: "
-                f"{'updated' if added.returncode == 0 else 'update failed'}",
-                added.returncode != 0,
-            )
-        )
-    if any(item.failed for item in diagnostics):
-        return diagnostics
-    verification = check_vercel(environment=environment)
-    return diagnostics + verification
-
-
-def check_vercel(*, environment: dict[str, str]) -> list[Diagnostic]:
-    """Check the exact linked Vercel project and Production variable metadata.
-
-    Args:
-        environment:
-            Environment values available to the operation.
-
-    Returns:
-        Vercel diagnostics.
-    """
-    result, identity_ok = _check_vercel_project(environment=environment)
-    if not identity_ok:
-        return result
-    variables = run_command(["vercel", "env", "ls", "production", "--format=json"])
-    if variables.returncode:
-        result.append(
-            Diagnostic(
-                "vercel",
-                "service failure",
-                "Production environment metadata cannot be read",
-                True,
-            )
-        )
-        return result
-    try:
-        decoded_metadata = json.loads(variables.stdout)
-    except json.JSONDecodeError:
-        result.append(
-            Diagnostic(
-                "vercel",
-                "service failure",
-                "Production environment metadata is malformed",
-                True,
-            )
-        )
-        return result
-    if not (
-        isinstance(decoded_metadata, list)
-        or isinstance(decoded_metadata, dict)
-        and isinstance(decoded_metadata.get("envs"), list)
-    ):
-        result.append(
-            Diagnostic(
-                "vercel",
-                "service failure",
-                "Production environment metadata is malformed",
-                True,
-            )
-        )
-        return result
-    metadata = _json_list(variables.stdout)
-    by_name = {str(item.get("key", item.get("name", ""))): item for item in metadata}
-    production_variables = (
-        *REQUIRED_ENVIRONMENT,
-        *(name for name in OPTIONAL_PRODUCTION_CONFIG if environment.get(name)),
-    )
-    for name in production_variables:
-        item = by_name.get(name)
-        target = item.get("target", item.get("targets")) if item else None
-        variable_type = str(item.get("type", "")) if item else ""
-        target_ok = isinstance(target, list) and "production" in target
-        type_ok = (
-            variable_type == "plain"
-            if name in PUBLIC_CONFIG
-            else variable_type in {"sensitive", "secret"}
-        )
-        valid = item is not None and target_ok and type_ok
-        variable_state = "present" if valid else "missing or wrong type/target"
-        result.append(
-            Diagnostic(
-                "vercel",
-                "ok" if valid else "drift",
-                f"Production variable {name}: {variable_state}",
-                not valid,
-            )
-        )
-    return result
-
-
-def normalise_version(value: str) -> str:
-    """Return the canonical package version without collapsing development releases.
-
-    Args:
-        value:
-            Source version string to normalise.
-
-    Returns:
-        Canonical PEP 440 version, including its development suffix when present.
-    """
-    return f"{value}0" if value.endswith(".dev") else value
-
-
-def source_versions() -> tuple[str, str]:
-    """Read EuroEval and worker versions from tracked source files.
-
-    Returns:
-        EuroEval and worker versions.
-
-    Raises:
-        RuntimeError:
-            If the worker source version is missing.
-    """
-    project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
-    project_metadata = t.cast(dict[str, object], project["project"])
-    euroeval = str(project_metadata["version"])
-    worker_source = Path("src/euroeval_worker/__init__.py").read_text(encoding="utf-8")
-    match = re.search(r'__version__\s*=\s*["\']([^"\']+)', worker_source)
-    if match is None:
-        raise RuntimeError("worker source version is missing")
-    return euroeval, match.group(1)
-
-
 def check(
     *, environment: dict[str, str], components: set[str], route_probes: bool = False
 ) -> list[Diagnostic]:
@@ -1312,7 +773,7 @@ def check(
     if route_probes or "routes" in components:
         diagnostics.extend(
             smoke(
-                base_url=PRODUCTION_BASE_URL,
+                base_url=PRODUCTION_API_BASE_URL,
                 routes=list(ROUTES),
                 environment=environment,
             )
@@ -1634,6 +1095,39 @@ def check_policy(*, environment: dict[str, str]) -> list[Diagnostic]:
     return result
 
 
+def normalise_version(value: str) -> str:
+    """Return the canonical package version without collapsing development releases.
+
+    Args:
+        value:
+            Source version string to normalise.
+
+    Returns:
+        Canonical PEP 440 version, including its development suffix when present.
+    """
+    return f"{value}0" if value.endswith(".dev") else value
+
+
+def source_versions() -> tuple[str, str]:
+    """Read EuroEval and worker versions from tracked source files.
+
+    Returns:
+        EuroEval and worker versions.
+
+    Raises:
+        RuntimeError:
+            If the worker source version is missing.
+    """
+    project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    project_metadata = t.cast(dict[str, object], project["project"])
+    euroeval = str(project_metadata["version"])
+    worker_source = Path("src/euroeval_worker/__init__.py").read_text(encoding="utf-8")
+    match = re.search(r'__version__\s*=\s*["\']([^"\']+)', worker_source)
+    if match is None:
+        raise RuntimeError("worker source version is missing")
+    return euroeval, match.group(1)
+
+
 def check_redis(*, environment: dict[str, str]) -> list[Diagnostic]:
     """Perform an Upstash data-plane PING when both values are configured.
 
@@ -1738,14 +1232,7 @@ def request_http(
         except (OSError, http.client.HTTPException):
             body = b""
         return HttpResult(error.code, body)
-    except (
-        ValueError,
-        TypeError,
-        TimeoutError,
-        OSError,
-        http.client.HTTPException,
-        urllib.error.URLError,
-    ):
+    except (ValueError, TypeError, OSError, http.client.HTTPException):
         return HttpResult(0, b"")
 
 
@@ -1764,6 +1251,107 @@ def check_tools() -> list[Diagnostic]:
         )
         for tool in ("git", "uv", "gh", "vercel", "hf", "docker")
     ]
+
+
+def check_vercel(*, environment: dict[str, str]) -> list[Diagnostic]:
+    """Check the identity of the linked static frontend project.
+
+    Args:
+        environment:
+            Environment values available to the operation.
+
+    Returns:
+        Vercel diagnostics.
+    """
+    result, _ = _check_vercel_project(environment=environment)
+    return result
+
+
+def _check_vercel_project(
+    *, environment: dict[str, str]
+) -> tuple[list[Diagnostic], bool]:
+    """Verify the local link and remote project before any Vercel mutation.
+
+    Args:
+        environment:
+            Environment values available to the operation.
+
+    Returns:
+        Diagnostics and whether the identity is verified.
+    """
+    link_path = Path(".vercel/project.json")
+    try:
+        link = _json_object(link_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError):
+        link = {}
+    linked_project = link.get("projectId")
+    linked_scope = link.get("orgId")
+    linked_name = link.get("projectName")
+    if not all(
+        isinstance(value, str) and value.strip()
+        for value in (linked_project, linked_scope, linked_name)
+    ):
+        return [
+            Diagnostic(
+                "vercel",
+                "missing config",
+                "local Vercel link is missing projectId, orgId, or projectName",
+                True,
+            )
+        ], False
+    assert isinstance(linked_project, str)
+    assert isinstance(linked_scope, str)
+    assert isinstance(linked_name, str)
+    for name, linked_value in (
+        ("VERCEL_PROJECT_ID", linked_project),
+        ("VERCEL_ORG_ID", linked_scope),
+        ("VERCEL_PROJECT_NAME", linked_name),
+    ):
+        supplied_value = environment.get(name)
+        if supplied_value and supplied_value != linked_value:
+            return [
+                Diagnostic(
+                    "vercel", "drift", f"{name} disagrees with the local link", True
+                )
+            ], False
+    project = run_command(
+        ["vercel", "project", "inspect", "--format", "json"],
+        # Keep unrelated application secrets out of Vercel subprocesses.
+        environment={
+            name: environment[name]
+            for name in BASIC_ENVIRONMENT | TOOL_AUTH_ENVIRONMENT["vercel"]
+            if environment.get(name)
+        },
+    )
+    if project.returncode:
+        return [
+            Diagnostic(
+                "vercel", "auth", "linked Vercel project cannot be inspected", True
+            )
+        ], False
+    data = _json_object(project.stdout)
+    actual_project = str(data.get("id", data.get("projectId", "")))
+    actual_name = str(data.get("name", data.get("projectName", "")))
+    remote_scopes = [
+        str(data[name]) for name in ("accountId", "teamId", "orgId") if data.get(name)
+    ]
+    identity_ok = (
+        actual_project == linked_project
+        and actual_name == linked_name
+        and all(scope == linked_scope for scope in remote_scopes)
+    )
+    if not identity_ok:
+        return [
+            Diagnostic(
+                "vercel",
+                "drift",
+                "linked Vercel project identity or scope does not match",
+                True,
+            )
+        ], False
+    return [
+        Diagnostic("vercel", "ok", "linked Vercel project identity and scope verified")
+    ], True
 
 
 def smoke(
@@ -1895,11 +1483,7 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         Parsed arguments.
     """
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "command",
-        choices=("plan", "check", "apply", "smoke", "sync-production-version"),
-    )
-    parser.add_argument("--version", help="Version for sync-production-version.")
+    parser.add_argument("command", choices=("plan", "check", "apply", "smoke"))
     parser.add_argument(
         "--component",
         action="append",
@@ -1916,7 +1500,6 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         help="Limit check/apply to a component; may be repeated.",
     )
     parser.add_argument("--github", action="store_true", help="Apply GitHub labels.")
-    parser.add_argument("--vercel", action="store_true", help="Apply Vercel variables.")
     parser.add_argument(
         "--hf", action="store_true", help="Apply the HF staging bucket."
     )
@@ -1941,15 +1524,10 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         help="Local dotenv file for --local-secrets (default: .env).",
     )
     parser.add_argument(
-        "--reuse-vercel-kv",
-        action="store_true",
-        help="Copy existing Vercel KV credentials to broker aliases.",
-    )
-    parser.add_argument(
         "--routes", action="store_true", help="Include deployed route probes in check."
     )
     parser.add_argument(
-        "--base-url", default=PRODUCTION_BASE_URL, help="Deployed broker base URL."
+        "--base-url", default=PRODUCTION_API_BASE_URL, help="Deployed API base URL."
     )
     parser.add_argument("--route", action="append", help="Smoke only this route.")
     return parser.parse_args(argv)
@@ -1987,7 +1565,7 @@ def print_plan(*, environment: dict[str, str]) -> None:
         "4. MANUAL: publish/canary/promote the immutable GPU image and deploy Vercel."
     )
     print("5. AUTOMATED CHECK: run safe GET/OPTIONS and unauthenticated POST probes.")
-    print(f"Defaults: repository={REPOSITORY}; base_url={PRODUCTION_BASE_URL};")
+    print(f"Defaults: repository={REPOSITORY}; api_base_url={PRODUCTION_API_BASE_URL};")
     print(f"  results_bucket={RESULTS_BUCKET}; image={IMAGE_REPOSITORY};")
     print(
         f"  euroeval_version={normalise_version(euroeval_version)}; "
@@ -2028,160 +1606,11 @@ def selected_components(
     Returns:
         The selected component names.
     """
-    flags = {
-        name for name in ("github", "vercel", "hf") if getattr(arguments, name, False)
-    }
+    flags = {name for name in ("github", "hf") if getattr(arguments, name, False)}
     requested = set(arguments.component or ()) | flags
     if explicit:
         return requested
     return requested or {"tools", "policy", "github", "vercel", "hf", "redis", "ghcr"}
-
-
-def sync_production_version(
-    *, version: str, environment: dict[str, str]
-) -> list[Diagnostic]:
-    """Set only Vercel Production EUROEVAL_VERSION after validating both policies.
-
-    Args:
-        version:
-            Canonical stable or development version represented by both policies.
-        environment:
-            Environment values available to the Vercel CLI.
-
-    Returns:
-        Safe diagnostics for policy validation and the single Vercel variable update.
-    """
-    if not re.fullmatch(
-        r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\.dev(?:0|[1-9]\d*))?",
-        version,
-    ):
-        return [
-            Diagnostic("vercel", "invalid config", "version is not canonical", True)
-        ]
-    policy_path = Path("api/worker/scope-policy.json")
-    typescript_path = Path("api/worker/_lib/scope-policy.generated.ts")
-    try:
-        policy = json.loads(policy_path.read_text(encoding="utf-8"))
-        recorded = {str(entry["euroeval_version"]) for entry in policy["policies"]}
-        recorded.add(str(policy["policy_version"]).removeprefix("volunteer-scope/"))
-        typescript = typescript_path.read_text(encoding="utf-8")
-        generated_document = typescript.split(
-            "const generatedScopePolicy = ", maxsplit=1
-        )[1].split(" as const satisfies ScopePolicy;", maxsplit=1)[0]
-        typescript_policy = json.loads(generated_document)
-        typescript_versions = {
-            str(entry["euroeval_version"]) for entry in typescript_policy["policies"]
-        }
-        typescript_versions.add(
-            str(typescript_policy["policy_version"]).removeprefix("volunteer-scope/")
-        )
-    except (OSError, KeyError, TypeError, IndexError, json.JSONDecodeError):
-        return [
-            Diagnostic(
-                "policy", "missing config", "generated policies are invalid", True
-            )
-        ]
-    if recorded != {version} or typescript_versions != {version}:
-        return [
-            Diagnostic(
-                "policy",
-                "drift",
-                "generated policies do not match requested version",
-                True,
-            )
-        ]
-    freshness = run_command(
-        [
-            "uv",
-            "run",
-            "python",
-            "src/scripts/generate_volunteer_scope_policy.py",
-            "--version",
-            version,
-            "--check",
-        ]
-    )
-    if freshness.returncode:
-        return [Diagnostic("policy", "drift", "generated policies are stale", True)]
-    identity, verified = _check_vercel_project(environment=environment)
-    if not verified:
-        return identity
-    updated = run_command(
-        [
-            "vercel",
-            "env",
-            "add",
-            "EUROEVAL_VERSION",
-            "production",
-            "--force",
-            "--yes",
-            "--type",
-            "config",
-        ],
-        input_text=version + "\n",
-        environment=environment,
-    )
-    if updated.returncode:
-        return [
-            Diagnostic(
-                "vercel",
-                "service failure",
-                "Production EUROEVAL_VERSION update failed",
-                True,
-            )
-        ]
-    metadata = run_command(
-        ["vercel", "env", "ls", "production", "--format=json"], environment=environment
-    )
-    try:
-        entries = _json_list(metadata.stdout) if metadata.returncode == 0 else []
-        variable = next(
-            item
-            for item in entries
-            if item.get("key", item.get("name")) == "EUROEVAL_VERSION"
-        )
-        targets = variable.get("target", variable.get("targets"))
-        valid = bool(targets and "production" in targets)
-    except (ValueError, StopIteration, TypeError):
-        valid = False
-    if valid:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            environment_file = Path(temporary_directory) / "production.env"
-            pulled = run_command(
-                [
-                    "vercel",
-                    "env",
-                    "pull",
-                    str(environment_file),
-                    "--environment=production",
-                    "--yes",
-                ],
-                environment=environment,
-            )
-            try:
-                contents = (
-                    environment_file.read_text(encoding="utf-8")
-                    if pulled.returncode == 0
-                    else ""
-                )
-                actual = next(
-                    line.partition("=")[2].strip().strip("'\"")
-                    for line in contents.splitlines()
-                    if line.partition("=")[0].strip() == "EUROEVAL_VERSION"
-                )
-                valid = actual == version
-            except (OSError, StopIteration):
-                valid = False
-    return [
-        Diagnostic(
-            "vercel",
-            "ok" if valid else "drift",
-            "Production EUROEVAL_VERSION: updated"
-            if valid
-            else "Production EUROEVAL_VERSION metadata could not be verified",
-            not valid,
-        )
-    ]
 
 
 if __name__ == "__main__":

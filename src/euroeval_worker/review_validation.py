@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections.abc as c
 import json
+import math
 import os
 import re
 import typing as t
@@ -22,13 +23,54 @@ from leaderboards.result_identity import (
 )
 
 from .review_models import JsonObject, ReviewError, ReviewReport, ValidatedRecord
-from .review_storage import BucketStore, _digest
+from .review_storage import BucketStore, content_digest
 from .types import PROTOCOL_VERSION
 
 _VERSION_SUFFIX_RE = re.compile(r"\.dev\d*$")
 
 
-def _validate_manifest(
+def load_scope_policy() -> JsonObject:
+    """Load the deployed override or generated volunteer scope policy.
+
+    Returns:
+        The trusted scope policy object.
+
+    Raises:
+        ReviewError:
+            If the configured policy is not valid JSON.
+    """
+    configured = os.environ.get("VOLUNTEER_SCOPE_POLICY_JSON")
+    if configured is not None:
+        return load_object(content=configured.encode("utf-8"), context="scope policy")
+    path = Path(__file__).parents[2] / "api" / "worker" / "scope-policy.json"
+    if not path.is_file():
+        raise ReviewError(f"Generated scope policy is missing: {path}")
+    return load_object(content=path.read_bytes(), context=str(path))
+
+
+def load_object(content: bytes, context: str) -> JsonObject:
+    """Decode UTF-8 JSON bytes and require a JSON object.
+
+    Args:
+        content: UTF-8 encoded JSON bytes.
+        context: Object description used in validation errors.
+
+    Returns:
+        The decoded JSON object.
+
+    Raises:
+        ReviewError: If the bytes are invalid UTF-8/JSON or decode to a non-object.
+    """
+    try:
+        value = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ReviewError(f"{context} is not valid UTF-8 JSON") from error
+    if not isinstance(value, dict):
+        raise ReviewError(f"{context} must contain a JSON object")
+    return value
+
+
+def validate_manifest(
     manifest: JsonObject, store: BucketStore, scope_policy: JsonObject
 ) -> ReviewReport:
     """Validate one manifest and select the exact alternative it matches.
@@ -49,7 +91,7 @@ def _validate_manifest(
             If protocol, provenance, scope, result, or audit metadata is
             malformed or inconsistent.
     """
-    submission_id, issue_number, contributor, language = _manifest_summary(manifest)
+    submission_id, issue_number, contributor, language = manifest_summary(manifest)
     if manifest.get("protocol_version") != PROTOCOL_VERSION:
         raise ReviewError("Manifest has an unsupported protocol_version")
     model = _required_object(manifest, "model")
@@ -76,10 +118,22 @@ def _validate_manifest(
     raw_results = manifest.get("results")
     if not isinstance(raw_results, list) or not raw_results:
         raise ReviewError("Manifest results must be a non-empty list")
+    paths: list[str] = []
+    for entry in raw_results:
+        if not isinstance(entry, dict):
+            raise ReviewError("Manifest result entry must be an object")
+        digest = _required_string(entry, "digest")
+        path = _required_string(entry, "path")
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ReviewError(f"Invalid SHA256 digest in {path}")
+        if path != f"volunteer/submissions/{submission_id}/results/{digest}.json":
+            raise ReviewError("Staged result path is not canonical for this submission")
+        paths.append(path)
+    contents = store.read_many(bucket=store.staging_bucket, paths=paths)
     records = tuple(
         _validate_result_entry(
             entry=entry,
-            store=store,
+            content=contents[path],
             submission_id=submission_id,
             model_id=model_id,
             revision=revision,
@@ -87,10 +141,10 @@ def _validate_manifest(
             euroeval_version=euroeval_version,
             model_type=model_type,
         )
-        for entry in raw_results
+        for entry, path in zip(raw_results, paths, strict=True)
     )
     actual = tuple(record.identity for record in records)
-    _raise_on_identity_collisions(actual)
+    raise_on_identity_collisions(actual)
     ordinary_actual = tuple(
         identity
         for identity in actual
@@ -153,16 +207,11 @@ def _validate_manifest(
         or claimed_failures != failed_instances
     ):
         raise ReviewError("Manifest failed_instances count is inconsistent")
-    failure_warning = (
-        {f"{failed_instances} failed instances (informational)"}
-        if failed_instances
-        else set()
-    )
-    warnings = sorted(
-        {warning for record in records for warning in record.warnings}
-        | set(_string_list(automated.get("warnings"), "automated warnings"))
-        | failure_warning
-    )
+    all_warnings = {warning for record in records for warning in record.warnings}
+    all_warnings.update(_string_list(automated.get("warnings"), "automated warnings"))
+    if failed_instances:
+        all_warnings.add(f"{failed_instances} failed instances (informational)")
+    warnings = sorted(all_warnings)
     provenance = {
         key: manifest[key]
         for key in (
@@ -290,7 +339,7 @@ def _failed_instance_count(content: bytes) -> int:
         ReviewError:
             If the record has invalid bytes or inconsistent aggregate failure data.
     """
-    record = _load_object(content=content, context="staged result")
+    record = load_object(content=content, context="staged result")
     library = t.cast(JsonObject, record["eval_library"])
     details = t.cast(JsonObject, library["additional_details"])
     raw = _json_value(details.get("raw_results"), "raw_results")
@@ -300,24 +349,20 @@ def _failed_instance_count(content: bytes) -> int:
         iteration_counts = _nested_failure_counts(value=iteration)
         if iteration_counts:
             raw_counts.append(max(iteration_counts))
-    metric_claims = [
-        t.cast(JsonObject, t.cast(JsonObject, item).get("score_details", {})).get(
-            "details", {}
-        )
-        for item in t.cast(list[object], record.get("evaluation_results", []))
-        if isinstance(item, dict)
-    ]
     claims = [
         value[key]
         for value in (record, details)
         for key in ("num_failed_instances", "failed_instances")
         if key in value
     ]
-    claims.extend(
-        value["num_failed_instances"]
-        for value in metric_claims
-        if isinstance(value, dict) and "num_failed_instances" in value
-    )
+    for item in t.cast(list[object], record.get("evaluation_results", [])):
+        if not isinstance(item, dict):
+            continue
+        value = t.cast(
+            JsonObject, t.cast(JsonObject, item).get("score_details", {})
+        ).get("details", {})
+        if isinstance(value, dict) and "num_failed_instances" in value:
+            claims.append(value["num_failed_instances"])
     parsed_claims: list[int] = []
     for claim in claims:
         if isinstance(claim, bool):
@@ -345,28 +390,6 @@ def _failed_instance_count(content: bytes) -> int:
     if any(claim != count for claim in parsed_claims):
         raise ReviewError("Record aggregate failed_instances count is inconsistent")
     return count
-
-
-def _load_object(content: bytes, context: str) -> JsonObject:
-    """Decode UTF-8 JSON bytes and require a JSON object.
-
-    Args:
-        content: UTF-8 encoded JSON bytes.
-        context: Object description used in validation errors.
-
-    Returns:
-        The decoded JSON object.
-
-    Raises:
-        ReviewError: If the bytes are invalid UTF-8/JSON or decode to a non-object.
-    """
-    try:
-        value = json.loads(content.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ReviewError(f"{context} is not valid UTF-8 JSON") from error
-    if not isinstance(value, dict):
-        raise ReviewError(f"{context} must contain a JSON object")
-    return value
 
 
 def _nested_failure_counts(value: object) -> list[int]:
@@ -459,71 +482,9 @@ def _identity_suffix_sets(
             ):
                 raise ReviewError(f"{context} identity suffix is not canonical")
         alternatives.append(tuple(raw_set))
-    if len({tuple(sorted(item)) for item in alternatives}) != len(alternatives):
+    if len({frozenset(item) for item in alternatives}) != len(alternatives):
         raise ReviewError(f"{context} identity alternatives are duplicated")
     return tuple(alternatives)
-
-
-def _manifest_summary(manifest: JsonObject) -> tuple[str, int, str, str]:
-    """Extract the submission summary fields from a manifest.
-
-    Args:
-        manifest: Manifest object to summarize.
-
-    Returns:
-        A tuple of submission ID, positive issue number, verified contributor,
-        and language.
-
-    Raises:
-        ReviewError: If a required field is missing or malformed.
-    """
-    submission_id = _required_string(manifest, "submission_id")
-    contributor = _required_string(manifest, "verified_contributor")
-    language = _required_string(manifest, "language")
-    issue = manifest.get("issue_number")
-    if isinstance(issue, bool) or not isinstance(issue, int) or issue <= 0:
-        raise ReviewError("Manifest issue_number must be a positive integer")
-    return submission_id, issue, contributor, language
-
-
-def _required_string(parent: JsonObject, key: str) -> str:
-    """Return a required non-empty string field.
-
-    Args:
-        parent: Object containing the field.
-        key: Field name.
-
-    Returns:
-        The non-empty string stored at ``key``.
-
-    Raises:
-        ReviewError: If the field is missing, empty, or not a string.
-    """
-    value = parent.get(key)
-    if not isinstance(value, str) or not value:
-        raise ReviewError(f"{key} must be a non-empty string")
-    return value
-
-
-def _raise_on_identity_collisions(identities: c.Iterable[ResultIdentity]) -> None:
-    """Reject distinct identities that sanitise to one canonical path.
-
-    Args:
-            identities:
-                Canonical identities whose serialized paths must be unique.
-
-    Raises:
-            ReviewError:
-                If two identities map to the same canonical path.
-    """
-    seen: list[ResultIdentity] = []
-    for identity in identities:
-        for previous in seen:
-            try:
-                raise_on_collision(previous, identity)
-            except ValueError as error:
-                raise ReviewError(str(error)) from error
-        seen.append(identity)
 
 
 def _required_object(parent: JsonObject, key: str) -> JsonObject:
@@ -542,6 +503,25 @@ def _required_object(parent: JsonObject, key: str) -> JsonObject:
     value = parent.get(key)
     if not isinstance(value, dict):
         raise ReviewError(f"{key} must be an object")
+    return value
+
+
+def _required_string(parent: JsonObject, key: str) -> str:
+    """Return a required non-empty string field.
+
+    Args:
+        parent: Object containing the field.
+        key: Field name.
+
+    Returns:
+        The non-empty string stored at ``key``.
+
+    Raises:
+        ReviewError: If the field is missing, empty, or not a string.
+    """
+    value = parent.get(key)
+    if not isinstance(value, str) or not value:
+        raise ReviewError(f"{key} must be a non-empty string")
     return value
 
 
@@ -596,7 +576,7 @@ def _validate_covered_records(
         )
         if content is None:
             raise ReviewError(f"Covered canonical record is unavailable: {path}")
-        record = _load_object(
+        record = load_object(
             content=content, context=f"Covered canonical record {path}"
         )
         if record.get("schema_version") not in {"0.2.1", "0.3.0"} or not is_eee_record(
@@ -635,7 +615,7 @@ def _validate_covered_records(
 
 def _validate_result_entry(
     entry: object,
-    store: BucketStore,
+    content: bytes,
     submission_id: str,
     model_id: str,
     revision: str,
@@ -647,7 +627,7 @@ def _validate_result_entry(
 
     Args:
         entry: Manifest entry containing path, digest, identity, and warnings.
-        store: Bucket storage used to fetch staged bytes.
+        content: Exact bytes fetched in the submission batch.
         submission_id: Submission owning the staged result.
         model_id: Expected model identifier.
         revision: Expected immutable model revision.
@@ -673,10 +653,9 @@ def _validate_result_entry(
         raise ReviewError(
             f"Staged result path is not canonical under {expected_prefix}"
         )
-    content = store.read(store.staging_bucket, path)
-    if _digest(content) != digest:
+    if content_digest(content) != digest:
         raise ReviewError(f"Staged bytes do not match SHA256 for {path}")
-    record = _load_object(content=content, context=path)
+    record = load_object(content=content, context=path)
     if record.get("schema_version") not in {"0.2.1", "0.3.0"}:
         raise ReviewError(f"Unsupported EEE schema version in {path}")
     if not is_eee_record(record=record):
@@ -727,7 +706,7 @@ def _validate_result_entry(
         canonical_path=identity_to_path(identity).as_posix(),
         content=content,
         scores=scores,
-        warnings=tuple(sorted(set(warnings) | set(listed_warnings))),
+        warnings=tuple(sorted({*warnings, *listed_warnings})),
     )
 
 
@@ -771,7 +750,8 @@ def _scores(
         Metric-name/float-score pairs and warnings for declared-bound violations.
 
     Raises:
-        ReviewError: If results, score metadata, or source dataset are invalid.
+        ReviewError: If results, score metadata, or source dataset are invalid,
+            including NaN or infinite scores.
     """
     raw = record.get("evaluation_results")
     if not isinstance(raw, list) or not raw:
@@ -811,7 +791,7 @@ def _scores(
         if isinstance(score, bool) or not isinstance(score, int | float):
             raise ReviewError(f"Non-numeric score in {path}")
         numeric = float(score)
-        if not _finite(numeric):
+        if not math.isfinite(numeric):
             raise ReviewError(f"Non-finite score in {path}")
         scores.append((name, numeric))
         minimum = metric.get("min_score")
@@ -830,18 +810,6 @@ def _scores(
     return tuple(scores), warnings
 
 
-def _finite(value: float) -> bool:
-    """Return whether a float is finite (not NaN or either infinity).
-
-    Args:
-        value: Number to check.
-
-    Returns:
-        ``True`` unless ``value`` is NaN or positive/negative infinity.
-    """
-    return value != float("inf") and value != float("-inf") and value == value
-
-
 def _validate_record_contract(
     record: JsonObject,
     model_id: str,
@@ -852,6 +820,8 @@ def _validate_record_contract(
     path: str,
 ) -> None:
     """Check an EEE record against manifest model, language, version, and failure data.
+
+    Language lists may be JSON-encoded or already decoded.
 
     Args:
         record: EEE record to validate.
@@ -914,24 +884,12 @@ def _validate_record_contract(
     raw_results = _json_value(details.get("raw_results"), f"raw_results in {path}")
     if not isinstance(raw_results, list):
         raise ReviewError(f"raw_results is not a list in {path}")
-    languages = _json_string_list(details.get("languages"), f"languages in {path}")
+    languages_value = details.get("languages")
+    context = f"languages in {path}"
+    languages = _string_list(_json_value(languages_value, context), context)
     record_language = details.get("language", record.get("language"))
     if language not in languages or record_language not in {None, language}:
         raise ReviewError(f"Language mismatch in {path}")
-
-
-def _json_string_list(value: object, context: str) -> list[str]:
-    """Decode an optional JSON string and validate it as a list of strings.
-
-    Args:
-        value: Encoded or already-decoded list value.
-        context: Description used in validation errors.
-
-    Returns:
-        The decoded list of strings.
-    """
-    parsed = _json_value(value, context)
-    return _string_list(parsed, context)
 
 
 def _normalise_version(value: str) -> str:
@@ -1062,20 +1020,44 @@ def _validate_coverage_partition(
         raise ReviewError("Coverage scope is not an exact covered/missing partition")
 
 
-def load_scope_policy() -> JsonObject:
-    """Load the deployed override or generated volunteer scope policy.
+def manifest_summary(manifest: JsonObject) -> tuple[str, int, str, str]:
+    """Extract the submission summary fields from a manifest.
+
+    Args:
+        manifest: Manifest object to summarize.
 
     Returns:
-        The trusted scope policy object.
+        A tuple of submission ID, positive issue number, verified contributor,
+        and language.
 
     Raises:
-        ReviewError:
-            If the configured policy is not valid JSON.
+        ReviewError: If a required field is missing or malformed.
     """
-    configured = os.environ.get("VOLUNTEER_SCOPE_POLICY_JSON")
-    if configured is not None:
-        return _load_object(content=configured.encode("utf-8"), context="scope policy")
-    path = Path(__file__).parents[2] / "api" / "worker" / "scope-policy.json"
-    if not path.is_file():
-        raise ReviewError(f"Generated scope policy is missing: {path}")
-    return _load_object(content=path.read_bytes(), context=str(path))
+    submission_id = _required_string(manifest, "submission_id")
+    contributor = _required_string(manifest, "verified_contributor")
+    language = _required_string(manifest, "language")
+    issue = manifest.get("issue_number")
+    if isinstance(issue, bool) or not isinstance(issue, int) or issue <= 0:
+        raise ReviewError("Manifest issue_number must be a positive integer")
+    return submission_id, issue, contributor, language
+
+
+def raise_on_identity_collisions(identities: c.Iterable[ResultIdentity]) -> None:
+    """Reject distinct identities that sanitise to one canonical path.
+
+    Args:
+            identities:
+                Canonical identities whose serialized paths must be unique.
+
+    Raises:
+            ReviewError:
+                If two identities map to the same canonical path.
+    """
+    seen: list[ResultIdentity] = []
+    for identity in identities:
+        for previous in seen:
+            try:
+                raise_on_collision(previous, identity)
+            except ValueError as error:
+                raise ReviewError(str(error)) from error
+        seen.append(identity)

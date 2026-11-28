@@ -278,13 +278,7 @@ class StateStore:
             value = json.loads(self.submission_path.read_text(encoding="utf-8"))[
                 "submission_id"
             ]
-        except (
-            OSError,
-            KeyError,
-            TypeError,
-            ValueError,
-            json.JSONDecodeError,
-        ) as error:
+        except (OSError, KeyError, TypeError, ValueError) as error:
             raise RuntimeError(
                 f"invalid submission state: {self.submission_path}"
             ) from error
@@ -368,13 +362,7 @@ class StateStore:
                 release_pending=release_pending,
                 managed_image_digest=managed_image_digest,
             )
-        except (
-            OSError,
-            KeyError,
-            TypeError,
-            ValueError,
-            json.JSONDecodeError,
-        ) as error:
+        except (OSError, KeyError, TypeError, ValueError) as error:
             raise RuntimeError(
                 f"invalid active worker state: {self.active_path}"
             ) from error
@@ -433,7 +421,7 @@ class StateStore:
                 ),
             )
 
-    def _atomic_write(self, path: Path, value: JsonObject, mode: int = 0o600) -> None:
+    def _atomic_write(self, path: Path, value: JsonObject) -> None:
         """Atomic write.
 
         Args:
@@ -441,8 +429,6 @@ class StateStore:
                 Path.
             value:
                 Input value being decoded, validated, or serialised.
-            mode (optional):
-                Permissions to apply to the state file.
         """
         self.directory.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(f".{path.name}.tmp")
@@ -457,11 +443,38 @@ class StateStore:
             + "\n",
             encoding="utf-8",
         )
-        os.chmod(temporary, mode)
+        os.chmod(temporary, 0o600)
         with temporary.open("rb") as handle:
             os.fsync(handle.fileno())
         temporary.replace(path)
-        os.chmod(path, mode)
+        os.chmod(path, 0o600)
+
+    def mark_release_pending(self, *, lease_id: str, github_login: str) -> bool:
+        """Mark only the matching authenticated lease for terminal release.
+
+        Args:
+            lease_id:
+                Lease identifier observed by the failing run.
+            github_login:
+                Authenticated owner of that lease.
+
+        Returns:
+            Whether matching active state was marked.
+        """
+        with self._lock:
+            active = self.load_active()
+            if (
+                active is None
+                or active.lease.lease_id != lease_id
+                or active.github_login != github_login
+                or active.finalised_submission_id is not None
+            ):
+                return False
+            self._atomic_write(
+                self.active_path,
+                _active_dict(dataclasses.replace(active, release_pending=True)),
+            )
+            return True
 
     def record_evaluation_failure(
         self, *, lease_id: str, max_failures: int
@@ -487,13 +500,9 @@ class StateStore:
                 raise RuntimeError(
                     "cannot record failure for a missing or different lease"
                 )
-            updated = ActiveLease(
-                lease=active.lease,
-                records=active.records,
-                github_login=active.github_login,
-                finalised_submission_id=active.finalised_submission_id,
+            updated = dataclasses.replace(
+                active,
                 evaluation_failures=active.evaluation_failures + 1,
-                managed_image_digest=active.managed_image_digest,
                 release_pending=(
                     active.release_pending
                     or active.evaluation_failures + 1 >= max_failures
@@ -518,18 +527,7 @@ class StateStore:
             if active is None or active.lease.lease_id != lease.lease_id:
                 raise RuntimeError("cannot renew a missing or different active lease")
             self._atomic_write(
-                self.active_path,
-                _active_dict(
-                    ActiveLease(
-                        lease=lease,
-                        records=active.records,
-                        github_login=active.github_login,
-                        finalised_submission_id=active.finalised_submission_id,
-                        evaluation_failures=active.evaluation_failures,
-                        release_pending=active.release_pending,
-                        managed_image_digest=active.managed_image_digest,
-                    )
-                ),
+                self.active_path, _active_dict(dataclasses.replace(active, lease=lease))
             )
 
     def save_auth(self, credential: str, github_login: str) -> None:
@@ -542,9 +540,7 @@ class StateStore:
                 Verified account name associated with the broker credential.
         """
         self._atomic_write(
-            self.path,
-            {"credential": credential, "github_login": github_login},
-            mode=0o600,
+            self.path, {"credential": credential, "github_login": github_login}
         )
 
     def save_canary_corpus(self, *, digest: str, content: str) -> Path:
@@ -627,16 +623,9 @@ def _active_dict(active: ActiveLease) -> JsonObject:
     Returns:
             The JSON-compatible active state.
     """
-    lease = dataclasses.asdict(active.lease)
-    return {
-        "lease": lease,
-        "records": [dataclasses.asdict(record) for record in active.records],
-        "github_login": active.github_login,
-        "finalised_submission_id": active.finalised_submission_id,
-        "evaluation_failures": active.evaluation_failures,
-        "release_pending": active.release_pending,
-        "managed_image_digest": active.managed_image_digest,
-    }
+    value = dataclasses.asdict(active)
+    value["records"] = list(value["records"])
+    return value
 
 
 def _pending_from_dict(value: object) -> PendingRecord:

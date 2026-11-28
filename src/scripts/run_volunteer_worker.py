@@ -26,7 +26,7 @@ T = TypeVar("T")
 
 LOGGER = logging.getLogger(__name__)
 REPOSITORY = "ghcr.io/euroeval/euroeval-worker"
-BROKER = "https://euroeval.com/api/worker/release-info?architecture="
+BROKER = "https://api.euroeval.com/api/worker/release-info?architecture="
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
@@ -83,8 +83,8 @@ class _Dependencies:
 )
 @click.option(
     "--server",
-    type=click.Choice(["https://euroeval.com/api/worker"]),
-    default="https://euroeval.com/api/worker",
+    type=click.Choice(["https://api.euroeval.com/api/worker"]),
+    default="https://api.euroeval.com/api/worker",
     show_default=True,
 )
 @click.option("--image", help="Manual official repository@sha256:index pin.")
@@ -163,7 +163,7 @@ class LauncherConfig:
 
     once: bool = False
     gpu_health_check: bool = False
-    server: str = "https://euroeval.com/api/worker"
+    server: str = "https://api.euroeval.com/api/worker"
     image: str | None = None
     context: str | None = None
     architecture: str | None = None

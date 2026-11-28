@@ -3,23 +3,13 @@
 import json
 import os
 import subprocess
+import sys
 import typing as t
 from pathlib import Path
 
 import pytest
 
 import src.scripts.volunteer_worker_operations as operations
-
-
-def test_publication_routes_and_secret_are_registered() -> None:
-    """Canonical publication is configured and included in safe route probes."""
-    assert "promotion-status" in operations.ROUTES
-    assert "publication-lock" in operations.ROUTES
-    assert "CANONICAL_PUBLICATION_SECRET" in operations.REQUIRED_ENVIRONMENT
-    assert "CANONICAL_PUBLICATION_SECRET" in operations.LOCAL_SECRET_NAMES
-    assert "CANONICAL_PUBLICATION_URL" in operations.PUBLIC_CONFIG
-    assert "CANONICAL_PUBLICATION_URL" not in operations.REQUIRED_ENVIRONMENT
-
 
 REAL_MISSING_BUCKET_STDERR = (
     "Error: Bucket 'EuroEval/volunteer-results-staging' not found.\n"
@@ -380,77 +370,6 @@ def test_apply_requires_explicit_component_and_confirmation(
     assert not called
 
 
-def test_apply_vercel_adds_atomically_and_validates_metadata(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Vercel apply never removes variables and sends values only on stdin.
-
-    Args:
-        monkeypatch:
-            Pytest fixture for replacing external operations.
-        tmp_path:
-            Temporary directory for isolated files and subprocess inputs.
-    """
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / ".vercel").mkdir()
-    (tmp_path / ".vercel/project.json").write_text(
-        '{"projectId":"project-id","orgId":"team-id","projectName":"euroeval"}',
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(operations, "source_versions", lambda: ("18.3.0.dev", "1.0"))
-    values = {name: f"value-{name}" for name in operations.REQUIRED_ENVIRONMENT}
-    values.pop("EUROEVAL_VERSION")
-    values.update(
-        {
-            "VERCEL_PROJECT_ID": "project-id",
-            "VERCEL_ORG_ID": "team-id",
-            "VERCEL_PROJECT_NAME": "euroeval",
-        }
-    )
-    commands: list[list[str]] = []
-
-    def fake_command(command: list[str], **kwargs: object) -> operations.CommandResult:
-        """Return the configured result for a mocked external command.
-
-        Args:
-            command:
-                Command arguments submitted to the operation.
-            kwargs:
-                Optional execution settings, including environment or stdin data.
-
-        Returns:
-            The result configured for the requested command.
-        """
-        commands.append(command)
-        if command[:3] == ["vercel", "project", "inspect"]:
-            return operations.CommandResult(0, '{"id":"project-id","name":"euroeval"}')
-        if command[:3] == ["vercel", "env", "ls"]:
-            metadata = [
-                {
-                    "key": name,
-                    "target": ["production"],
-                    "type": "plain"
-                    if name in operations.PUBLIC_CONFIG
-                    else "sensitive",
-                }
-                for name in operations.REQUIRED_ENVIRONMENT
-            ]
-            return operations.CommandResult(0, json.dumps(metadata))
-        assert "env" in command and "add" in command
-        expected_value = values.get(command[3], "18.3.0.dev0")
-        assert kwargs["input_text"] == expected_value + "\n"
-        assert "--force" in command and "--yes" in command and "--type" in command
-        return operations.CommandResult(0)
-
-    monkeypatch.setattr(operations, "run_command", fake_command)
-    diagnostics = operations.apply_vercel(environment=values)
-    assert not any(item.failed for item in diagnostics)
-    assert not any(command[2] == "rm" for command in commands if len(command) > 2)
-    assert all(
-        value not in command for command in commands for value in values.values()
-    )
-
-
 def test_check_policy_rejects_noncanonical_version_and_exact_policy_mismatch(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -581,6 +500,64 @@ def test_docker_inspection_preserves_safe_environment(
     assert "GH_TOKEN" not in captured
     assert "BUILDX_BUILDER" not in captured
     assert captured["DOCKER_CONFIG"] != "/host/config"
+
+
+def test_frontend_vercel_check_verifies_project_without_backend_configuration(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The read-only frontend check only inspects the linked Vercel project.
+
+    Args:
+        monkeypatch:
+            Isolate the working directory and external commands.
+        tmp_path:
+            Temporary linked frontend project.
+    """
+    monkeypatch.chdir(tmp_path)
+    _vercel_link(tmp_path)
+    inspected: list[list[str]] = []
+
+    def provider(command: list[str], **kwargs: object) -> operations.CommandResult:
+        """Return frontend project identity and reject unexpected provider calls.
+
+        Args:
+            command:
+                Read-only Vercel command.
+            kwargs:
+                Command options.
+
+        Returns:
+            The selected project's public metadata.
+        """
+        inspected.append(command)
+        assert kwargs["environment"] == {"VERCEL_TOKEN": "test-token"}
+        return operations.CommandResult(0, '{"id":"project-id","name":"euroeval"}')
+
+    monkeypatch.setattr(operations, "run_command", provider)
+    diagnostics = operations.check_vercel(
+        environment={
+            "VERCEL_TOKEN": "test-token",
+            "HOME": "",
+            "WORKER_COORDINATOR_SECRET": "excluded-secret",
+        }
+    )
+
+    assert not any(item.failed for item in diagnostics)
+    assert inspected == [["vercel", "project", "inspect", "--format", "json"]]
+
+
+def _vercel_link(tmp_path: Path) -> None:
+    """Create the exact project link used by mocked Vercel operations.
+
+    Args:
+        tmp_path:
+            Temporary directory in which to create the Vercel project link.
+    """
+    (tmp_path / ".vercel").mkdir()
+    (tmp_path / ".vercel/project.json").write_text(
+        '{"projectId":"project-id","orgId":"team-id","projectName":"euroeval"}',
+        encoding="utf-8",
+    )
 
 
 def test_generator_check_exit_and_no_write_modes(tmp_path: Path) -> None:
@@ -875,9 +852,7 @@ def test_local_secrets_generate_three_independent_values(
         tmp_path:
             Temporary directory for isolated files and subprocess inputs.
     """
-    values = iter(
-        ("marker-value", "coordinator-value", "promotion-value", "publication-value")
-    )
+    values = iter(("marker-value", "coordinator-value", "promotion-value"))
     monkeypatch.setattr(operations.secrets, "token_urlsafe", lambda _: next(values))
     env_file = tmp_path / ".env"
 
@@ -888,7 +863,6 @@ def test_local_secrets_generate_three_independent_values(
         "VOLUNTEER_MARKER_SECRET=marker-value\n"
         "WORKER_COORDINATOR_SECRET=coordinator-value\n"
         "VOLUNTEER_PROMOTION_SECRET=promotion-value\n"
-        "CANONICAL_PUBLICATION_SECRET=publication-value\n"
     )
     assert os.stat(env_file).st_mode & 0o777 == 0o600
 
@@ -1107,10 +1081,10 @@ def test_publication_lock_smoke_uses_only_read_only_method_probes(
 
     monkeypatch.setattr(operations, "request_http", fake_request)
     diagnostics = operations.smoke(
-        base_url="https://euroeval.com", routes=["publication-lock"], environment={}
+        base_url="https://euroeval.com", routes=["promotion-status"], environment={}
     )
 
-    assert [method for route, method in requests if route == "publication-lock"] == [
+    assert [method for route, method in requests if route == "promotion-status"] == [
         "GET",
         "OPTIONS",
     ]
@@ -1156,387 +1130,131 @@ def test_release_version_normalisation_preserves_development_release() -> None:
     )
 
 
-def test_reuse_vercel_kv_fails_before_mutation_for_missing_source(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Missing or empty source variables prevent either alias update.
-
-    Args:
-        monkeypatch:
-            Pytest fixture for replacing external operations.
-        tmp_path:
-            Temporary directory for isolated files and subprocess inputs.
-    """
-    monkeypatch.chdir(tmp_path)
-    _vercel_link(tmp_path)
-    commands: list[list[str]] = []
-
-    def fake_command(command: list[str], **kwargs: object) -> operations.CommandResult:
-        """Return the configured result for a mocked external command.
-
-        Args:
-            command:
-                Command arguments submitted to the operation.
-            kwargs:
-                Optional execution settings, including environment or stdin data.
-
-        Returns:
-            The result configured for the requested command.
-
-        Raises:
-                AssertionError:
-                    If the operation issues an unexpected command.
-        """
-        commands.append(command)
-        if command[:3] == ["vercel", "project", "inspect"]:
-            return operations.CommandResult(
-                0, '{"id":"project-id","name":"euroeval","teamId":"team-id"}'
-            )
-        if command[:5] == ["vercel", "env", "run", "--environment", "production"]:
-            return operations.CommandResult(
-                0,
-                "Loaded env from /path/.env\n"
-                + operations.VERCEL_KV_OUTPUT_MARKER
-                + '{"KV_REST_API_URL":"","KV_REST_API_TOKEN":null}',
-            )
-        raise AssertionError(f"unexpected command: {command}")
-
-    monkeypatch.setattr(operations, "run_command", fake_command)
-    diagnostics = operations.apply_reuse_vercel_kv(environment={})
-
-    assert diagnostics[0].failed
-    assert set(diagnostics[0].message.split(": ", 1)[1].split(", ")) == {
-        "KV_REST_API_URL",
-        "KV_REST_API_TOKEN",
-    }
-    assert not any(command[:3] == ["vercel", "env", "add"] for command in commands)
-
-
-def _vercel_link(tmp_path: Path) -> None:
-    """Create the exact project link used by mocked Vercel operations.
-
-    Args:
-        tmp_path:
-            Temporary directory in which to create the Vercel project link.
-    """
-    (tmp_path / ".vercel").mkdir()
-    (tmp_path / ".vercel/project.json").write_text(
-        '{"projectId":"project-id","orgId":"team-id","projectName":"euroeval"}',
-        encoding="utf-8",
-    )
-
-
-def test_reuse_vercel_kv_fails_when_post_update_metadata_drifts(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Successful writes still fail when aliases are not sensitive Production vars.
-
-    Args:
-        monkeypatch:
-            Pytest fixture for replacing external operations.
-        tmp_path:
-            Temporary directory for isolated files and subprocess inputs.
-    """
-    monkeypatch.chdir(tmp_path)
-    _vercel_link(tmp_path)
-
-    def fake_command(command: list[str], **kwargs: object) -> operations.CommandResult:
-        """Return the configured result for a mocked external command.
-
-        Args:
-            command:
-                Command arguments submitted to the operation.
-            kwargs:
-                Optional execution settings, including environment or stdin data.
-
-        Returns:
-            The result configured for the requested command.
-
-        Raises:
-                AssertionError:
-                    If the operation issues an unexpected command.
-        """
-        if command[:3] == ["vercel", "project", "inspect"]:
-            return operations.CommandResult(
-                0, '{"id":"project-id","name":"euroeval","orgId":"team-id"}'
-            )
-        if command[:5] == ["vercel", "env", "run", "--environment", "production"]:
-            return operations.CommandResult(
-                0,
-                operations.VERCEL_KV_OUTPUT_MARKER
-                + '{"KV_REST_API_URL":"url","KV_REST_API_TOKEN":"token"}',
-            )
-        if command[:3] == ["vercel", "env", "add"]:
-            return operations.CommandResult(0)
-        if command[:3] == ["vercel", "env", "ls"]:
-            return operations.CommandResult(
-                0,
-                json.dumps(
-                    [
-                        {
-                            "key": "UPSTASH_REDIS_REST_URL",
-                            "target": ["production"],
-                            "type": "plain",
-                        }
-                    ]
-                ),
-            )
-        raise AssertionError(f"unexpected command: {command}")
-
-    monkeypatch.setattr(operations, "run_command", fake_command)
-    diagnostics = operations.apply_reuse_vercel_kv(environment={})
-
-    assert any(item.failed for item in diagnostics)
-    assert any("UPSTASH_REDIS_REST_URL" in item.message for item in diagnostics)
-    assert any("UPSTASH_REDIS_REST_TOKEN" in item.message for item in diagnostics)
-
-
-@pytest.mark.parametrize(
-    "response",
-    [
-        '{"id":"different-project","name":"euroeval"}',
-        '{"id":"project-id","name":"different-name"}',
-        '{"id":"project-id","name":"euroeval","teamId":"different-team"}',
-    ],
-)
-def test_reuse_vercel_kv_rejects_identity_drift_without_mutating(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, response: str
-) -> None:
-    """Any project identity or returned scope mismatch blocks mutation.
-
-    Args:
-        monkeypatch:
-            Pytest fixture for replacing external operations.
-        tmp_path:
-            Temporary directory for isolated files and subprocess inputs.
-        response:
-            Mock Vercel project-inspection response used to exercise identity drift.
-    """
-    monkeypatch.chdir(tmp_path)
-    _vercel_link(tmp_path)
-    commands: list[list[str]] = []
-
-    def fake_command(command: list[str], **kwargs: object) -> operations.CommandResult:
-        """Return the configured result for a mocked external command.
-
-        Args:
-            command:
-                Command arguments submitted to the operation.
-            kwargs:
-                Optional execution settings, including environment or stdin data.
-
-        Returns:
-            The result configured for the requested command.
-        """
-        commands.append(command)
-        return operations.CommandResult(0, response)
-
-    monkeypatch.setattr(operations, "run_command", fake_command)
-    diagnostics = operations.apply_reuse_vercel_kv(environment={})
-
-    assert diagnostics[0].failed
-    assert commands == [["vercel", "project", "inspect", "--format", "json"]]
-
-
-def test_reuse_vercel_kv_requires_apply_flag_and_confirmation(
+def test_removed_sync_command_is_rejected_before_mutation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """KV reuse cannot be reached from read-only or unconfirmed commands.
-
-    Args:
-        monkeypatch:
-            Pytest fixture for replacing external operations.
-    """
+    """The retired command cannot make Vercel changes."""
     called = False
 
     def fail_command(command: list[str], **kwargs: object) -> operations.CommandResult:
-        """Fail if the operation attempts an external command.
-
-        Args:
-            command:
-                Unexpected command requested by the code under test.
-            kwargs:
-                Optional execution settings supplied with the command.
-
-        Raises:
-            AssertionError: Always, because this test requires a read-only path.
-        """
         nonlocal called
         called = True
         raise AssertionError(f"unexpected command: {command}")
 
     monkeypatch.setattr(operations, "run_command", fail_command)
-    assert operations.main(["plan", "--reuse-vercel-kv", "--yes"]) == 2
-    assert operations.main(["check", "--reuse-vercel-kv"]) == 2
-    assert operations.main(["apply", "--reuse-vercel-kv"]) == 2
+    with pytest.raises(SystemExit):
+        operations.main(["sync-production-version", "--version", "18.4.0"])
     assert not called
 
 
-def test_reuse_vercel_kv_stops_after_partial_update_failure(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_retired_backend_command_fails_in_real_cli() -> None:
+    """The executable entrypoint rejects retired commands before cloud access."""
+    command = subprocess.run(
+        [
+            sys.executable,
+            str(Path(operations.__file__).resolve()),
+            "apply",
+            "--vercel",
+            "--yes",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert command.returncode == 2
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["apply", "--vercel", "--yes"],
+        ["apply", "--reuse-vercel-kv", "--yes"],
+        ["sync-production-version", "--version", "18.4.0"],
+    ],
+)
+def test_retired_backend_operations_cannot_mutate_vercel(
+    monkeypatch: pytest.MonkeyPatch, arguments: list[str]
 ) -> None:
-    """A failed alias update prevents subsequent mutation and verification.
+    """Removed backend operations fail before contacting external providers.
 
     Args:
         monkeypatch:
-            Pytest fixture for replacing external operations.
-        tmp_path:
-            Temporary directory for isolated files and subprocess inputs.
-        capsys:
-            Pytest fixture for capturing output and checking secret redaction.
+            Replace cloud command execution with a strict failure adapter.
+        arguments:
+            A retired Node backend management command.
     """
-    monkeypatch.chdir(tmp_path)
-    _vercel_link(tmp_path)
-    commands: list[list[str]] = []
 
-    def fake_command(command: list[str], **kwargs: object) -> operations.CommandResult:
-        """Return the configured result for a mocked external command.
+    def unexpected(command: list[str], **kwargs: object) -> operations.CommandResult:
+        """Reject any cloud command.
 
         Args:
             command:
-                Command arguments submitted to the operation.
+                Unexpected command.
             kwargs:
-                Optional execution settings, including environment or stdin data.
-
-        Returns:
-            The result configured for the requested command.
+                Subprocess options.
 
         Raises:
-                AssertionError:
-                    If the operation issues an unexpected command.
+            AssertionError:
+                Any external operation violates the rejection contract.
         """
-        commands.append(command)
-        if command[:3] == ["vercel", "project", "inspect"]:
-            return operations.CommandResult(
-                0, '{"id":"project-id","name":"euroeval","orgId":"team-id"}'
-            )
-        if command[:5] == ["vercel", "env", "run", "--environment", "production"]:
-            return operations.CommandResult(
-                0,
-                operations.VERCEL_KV_OUTPUT_MARKER
-                + '{"KV_REST_API_URL":"url","KV_REST_API_TOKEN":"token"}',
-            )
-        if command[:3] == ["vercel", "env", "add"]:
-            return operations.CommandResult(1, stderr="secret-bearing failure")
-        raise AssertionError(f"unexpected command: {command}")
+        raise AssertionError(command)
 
-    monkeypatch.setattr(operations, "run_command", fake_command)
-    diagnostics = operations.apply_reuse_vercel_kv(environment={})
-    operations.print_diagnostics(diagnostics)
-    output = capsys.readouterr().out
-
-    assert diagnostics[-1].failed
-    assert "secret-bearing failure" not in output
-    assert "UPSTASH_REDIS_REST_URL" in diagnostics[-1].message
-    assert not any(
-        command[3] == "UPSTASH_REDIS_REST_TOKEN"
-        for command in commands
-        if command[:3] == ["vercel", "env", "add"]
-    )
-    assert not any(command[:3] == ["vercel", "env", "ls"] for command in commands)
+    monkeypatch.setattr(operations, "run_command", unexpected)
+    with pytest.raises(SystemExit) as error:
+        operations.main(arguments)
+    assert error.value.code == 2
 
 
-def test_reuse_vercel_kv_uses_nested_read_and_sensitive_stdin_updates(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_route_diagnostics_use_official_api_origin(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Reuse reads source values in Vercel and exposes only alias names.
+    """Read-only route checks target the standalone API host.
 
     Args:
         monkeypatch:
-            Pytest fixture for replacing external operations.
-        tmp_path:
-            Temporary directory for isolated files and subprocess inputs.
-        capsys:
-            Pytest fixture for capturing output and checking secret redaction.
+            Replace outbound requests with successful harmless probe responses.
     """
-    monkeypatch.chdir(tmp_path)
-    _vercel_link(tmp_path)
-    url = "https://kv.example.test"
-    token = "source-token-value"
-    environment = {
-        "VERCEL_PROJECT_ID": "project-id",
-        "VERCEL_ORG_ID": "team-id",
-        "VERCEL_PROJECT_NAME": "euroeval",
-        "VERCEL_TOKEN": "vercel-token",
-        "UPSTASH_REDIS_REST_TOKEN": "unrelated-injected-secret",
-        "WORKER_COORDINATOR_SECRET": "another-injected-secret",
-    }
-    commands: list[tuple[list[str], dict[str, object]]] = []
+    requested: list[str] = []
 
-    def fake_command(command: list[str], **kwargs: object) -> operations.CommandResult:
-        """Return the configured result for a mocked external command.
+    def respond(
+        url: str,
+        *,
+        method: str = "GET",
+        headers: dict[str, str] | None = None,
+        body: bytes | None = None,
+    ) -> operations.HttpResult:
+        """Model the expected method guards and unauthenticated protections.
 
         Args:
-            command:
-                Command arguments submitted to the operation.
-            kwargs:
-                Optional execution settings, including environment or stdin data.
+            url:
+                Requested route URL.
+            method (optional):
+                HTTP method. Defaults to GET.
+            headers (optional):
+                Request headers.
+            body (optional):
+                Request body.
 
         Returns:
-            The result configured for the requested command.
-
-        Raises:
-                AssertionError:
-                    If the operation issues an unexpected command.
+            Harmless response matching the route probe contract.
         """
-        commands.append((command, kwargs))
-        if command[:3] == ["vercel", "project", "inspect"]:
-            return operations.CommandResult(
-                0, '{"id":"project-id","name":"euroeval","createdAt":"2026-01-01"}'
-            )
-        if command[:5] == ["vercel", "env", "run", "--environment", "production"]:
-            assert url not in command
-            assert token not in command
-            assert operations.VERCEL_KV_OUTPUT_MARKER in command[-1]
-            assert "separators=(',', ':')" in command[-1]
-            payload = json.dumps(
-                {"KV_REST_API_URL": url, "KV_REST_API_TOKEN": token},
-                separators=(",", ":"),
-            )
-            return operations.CommandResult(
-                0,
-                "Loaded env from /path/.env\n"
-                + operations.VERCEL_KV_OUTPUT_MARKER
-                + payload,
-            )
-        if command[:3] == ["vercel", "env", "add"]:
-            assert command[3] in {"UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN"}
-            assert command[4:] == ["production", "--force", "--yes", "--sensitive"]
-            assert kwargs["input_text"] in {url + "\n", token + "\n"}
-            assert kwargs["environment"] == {
-                "VERCEL_PROJECT_ID": "project-id",
-                "VERCEL_ORG_ID": "team-id",
-                "VERCEL_PROJECT_NAME": "euroeval",
-                "VERCEL_TOKEN": "vercel-token",
-            }
-            return operations.CommandResult(0)
-        if command[:3] == ["vercel", "env", "ls"]:
-            return operations.CommandResult(
-                0,
-                json.dumps(
-                    [
-                        {"key": alias, "target": ["production"], "type": "sensitive"}
-                        for alias in operations.VERCEL_KV_ALIASES.values()
-                    ]
-                ),
-            )
-        raise AssertionError(f"unexpected command: {command}")
+        requested.append(url)
+        if method == "GET":
+            return operations.HttpResult(405, b'{"error":"Method not allowed"}')
+        if method == "OPTIONS":
+            return operations.HttpResult(204, b"")
+        if url.endswith("/claim"):
+            return operations.HttpResult(401, b'{"error":"authentication failed"}')
+        return operations.HttpResult(503, b'{"error":"missing configuration"}')
 
-    monkeypatch.setattr(operations, "run_command", fake_command)
-    diagnostics = operations.apply_reuse_vercel_kv(environment=environment)
-    operations.print_diagnostics(diagnostics)
-
-    assert not any(item.failed for item in diagnostics)
-    output = capsys.readouterr().out
-    assert url not in output
-    assert token not in output
-    add_commands = [
-        command for command, _ in commands if command[:3] == ["vercel", "env", "add"]
-    ]
-    assert all(url not in command and token not in command for command in add_commands)
-    assert [command[3] for command in add_commands] == list(
-        operations.VERCEL_KV_ALIASES.values()
+    monkeypatch.setattr(operations, "request_http", respond)
+    diagnostics = operations.check(
+        environment={}, components={"routes"}, route_probes=False
     )
+
+    assert not any(diagnostic.failed for diagnostic in diagnostics)
+    assert requested
+    assert all(url.startswith("https://api.euroeval.com/") for url in requested)
 
 
 def test_run_command_isolates_tool_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1642,101 +1360,6 @@ def test_smoke_accepts_protected_401_or_deployed_missing_config(
     assert not any(diagnostic.failed for diagnostic in diagnostics)
 
 
-def test_sync_production_version_changes_only_the_selected_public_variable(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Production sync checks policy alignment and sends only the version value.
-
-    Args:
-        monkeypatch:
-            Pytest fixture for replacing external operations.
-        tmp_path:
-            Temporary directory for the linked Vercel project and policy artifacts.
-        capsys:
-            Pytest fixture for checking that diagnostics contain no secret values.
-    """
-    monkeypatch.chdir(tmp_path)
-    _vercel_link(tmp_path)
-    policy_dir = tmp_path / "api/worker"
-    policy_dir.mkdir(parents=True)
-    (policy_dir / "scope-policy.json").write_text(
-        json.dumps(
-            {
-                "policy_version": "volunteer-scope/18.4.0.dev0",
-                "policies": [{"euroeval_version": "18.4.0.dev0"}],
-            }
-        ),
-        encoding="utf-8",
-    )
-    ts_path = policy_dir / "_lib/scope-policy.generated.ts"
-    ts_path.parent.mkdir()
-    ts_path.write_text(
-        "const generatedScopePolicy = "
-        '{"policy_version":"volunteer-scope/18.4.0.dev0",'
-        '"policies":[{"euroeval_version":"18.4.0.dev0"}]}'
-        " as const satisfies ScopePolicy;",
-        encoding="utf-8",
-    )
-    environment = {
-        "VERCEL_PROJECT_ID": "project-id",
-        "VERCEL_ORG_ID": "team-id",
-        "VERCEL_PROJECT_NAME": "euroeval",
-        "VERCEL_TOKEN": "never-print-this",
-    }
-    commands: list[tuple[list[str], dict[str, object]]] = []
-
-    def fake_command(command: list[str], **kwargs: object) -> operations.CommandResult:
-        """Mock Vercel and policy checks while recording all requested mutations.
-
-        Args:
-            command:
-                Command arguments submitted to the operation.
-            kwargs:
-                Optional execution settings, including version stdin.
-
-        Returns:
-            A successful result for expected Vercel operations.
-        """
-        commands.append((command, kwargs))
-        if command[:3] == ["vercel", "project", "inspect"]:
-            return operations.CommandResult(0, '{"id":"project-id","name":"euroeval"}')
-        if command[:3] == ["vercel", "env", "add"]:
-            assert command == [
-                "vercel",
-                "env",
-                "add",
-                "EUROEVAL_VERSION",
-                "production",
-                "--force",
-                "--yes",
-                "--type",
-                "config",
-            ]
-            assert kwargs["input_text"] == "18.4.0.dev0\n"
-            return operations.CommandResult(0)
-        if command[:3] == ["vercel", "env", "ls"]:
-            return operations.CommandResult(
-                0,
-                '[{"key":"EUROEVAL_VERSION","target":["production"],'
-                '"type":"encrypted"}]',
-            )
-        if command[:3] == ["vercel", "env", "pull"]:
-            Path(command[3]).write_text(
-                "EUROEVAL_VERSION=18.4.0.dev0\n", encoding="utf-8"
-            )
-            return operations.CommandResult(0)
-        return operations.CommandResult(0)
-
-    monkeypatch.setattr(operations, "run_command", fake_command)
-    monkeypatch.setattr(operations.os, "environ", environment)
-    assert operations.main(["sync-production-version", "--version", "18.4.0.dev0"]) == 0
-
-    assert [
-        command[3] for command, _ in commands if command[:3] == ["vercel", "env", "add"]
-    ] == ["EUROEVAL_VERSION"]
-    assert "never-print-this" not in capsys.readouterr().out
-
-
 @pytest.mark.parametrize(
     "environment_name", ["VERCEL_PROJECT_ID", "VERCEL_ORG_ID", "VERCEL_PROJECT_NAME"]
 )
@@ -1810,48 +1433,3 @@ def test_vercel_identity_requires_project_name_in_local_link(
     assert not verified
     assert diagnostics[0].failed
     assert "projectName" in diagnostics[0].message
-
-
-@pytest.mark.parametrize(
-    ("output", "expected"),
-    [
-        (
-            "status\n"
-            + operations.VERCEL_KV_OUTPUT_MARKER
-            + '{"KV_REST_API_URL":"url","KV_REST_API_TOKEN":"token"}\n'
-            + "another status",
-            {"KV_REST_API_URL": "url", "KV_REST_API_TOKEN": "token"},
-        ),
-        (
-            operations.VERCEL_KV_OUTPUT_MARKER
-            + '{"KV_REST_API_URL":"url","KV_REST_API_TOKEN":"token"}\n'
-            + operations.VERCEL_KV_OUTPUT_MARKER
-            + '{"KV_REST_API_URL":"other","KV_REST_API_TOKEN":"other"}',
-            {},
-        ),
-        (operations.VERCEL_KV_OUTPUT_MARKER + "not-json", {}),
-        ('{"KV_REST_API_URL":"url","KV_REST_API_TOKEN":"token"}', {}),
-        (
-            operations.VERCEL_KV_OUTPUT_MARKER
-            + '{"KV_REST_API_URL":"url","KV_REST_API_URL":"duplicate"}',
-            {},
-        ),
-        (
-            operations.VERCEL_KV_OUTPUT_MARKER
-            + '{"KV_REST_API_URL":" ","KV_REST_API_TOKEN":""}',
-            {},
-        ),
-    ],
-)
-def test_vercel_kv_values_require_one_marked_payload(
-    output: str, expected: dict[str, str]
-) -> None:
-    """Only one valid marked payload can provide non-empty source values.
-
-    Args:
-        output:
-            Command output containing candidate marked payloads.
-        expected:
-            Expected parsed values, or an empty mapping when the payload is invalid.
-    """
-    assert operations._vercel_kv_values(output) == expected

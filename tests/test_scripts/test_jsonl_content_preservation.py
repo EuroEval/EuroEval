@@ -130,7 +130,7 @@ def test_manual_collection_does_not_rewrite_quoted_separators(
     monkeypatch.setattr(collect, "NEW_RESULTS_PATH", path)
     monkeypatch.setattr(collect, "RESULTS_DIR", tmp_path / "results")
     monkeypatch.setattr(collect, "check_required_env_vars", lambda: None)
-    monkeypatch.setattr(collect, "preflight_volunteer_review", lambda: True)
+    monkeypatch.setattr(collect, "preflight_volunteer_review", lambda **kwargs: True)
     monkeypatch.setattr(collect, "_fetch_issues", lambda: [])
     monkeypatch.setattr(collect, "_harvest_results", lambda issues: [])
     monkeypatch.setattr(collect, "regenerate_leaderboards", lambda **kwargs: False)

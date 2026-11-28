@@ -1,0 +1,31 @@
+FROM node:24-slim AS index
+WORKDIR /index
+RUN corepack enable && corepack prepare pnpm@10.8.1 --activate
+COPY package.json pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile --ignore-scripts
+COPY src/scripts/build-seo-files.mjs ./build-seo-files.mjs
+COPY src/frontend/csv/*_simplified.csv ./csv/
+RUN node --input-type=module -e 'import { promises as fs } from "node:fs"; \
+    import { buildEvaluatedModelsIndex } from "./build-seo-files.mjs"; \
+    const index = await buildEvaluatedModelsIndex("./csv", { requireComplete: true }); \
+    if (!Object.keys(index).length) throw new Error("Evaluated-model index is empty"); \
+    await fs.mkdir("dist"); \
+    await fs.writeFile("dist/evaluated-models.json", JSON.stringify(index));'
+
+FROM python:3.12-slim
+
+ENV HOST=0.0.0.0 PORT=3000 UV_COMPILE_BYTECODE=1 PYTHONPATH=/app/src UV_NO_CACHE=1
+WORKDIR /app
+
+COPY pyproject.toml uv.lock ./
+RUN pip install --no-cache-dir uv && \
+    uv sync --frozen --only-group api --no-install-project
+
+COPY src/euroeval_api ./src/euroeval_api
+COPY src/euroeval_worker/__init__.py src/euroeval_worker/types.py ./src/euroeval_worker/
+COPY api/worker/scope-policy.json ./api/worker/scope-policy.json
+COPY --from=index /index/dist/evaluated-models.json ./dist/evaluated-models.json
+
+USER 10001
+EXPOSE 3000
+CMD ["sh", "-c", "exec uv run --no-sync uvicorn euroeval_api.app:create_app --factory --host \"$HOST\" --port \"$PORT\""]

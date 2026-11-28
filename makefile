@@ -62,12 +62,12 @@ setup-environment-variables-non-interactive:
 
 install-frontend: ## Install frontend dependencies
 	@echo "Installing frontend dependencies..."
-	@npm install
+	@pnpm install --frozen-lockfile
 	@echo "Installed frontend dependencies."
 
 install-vercel:
 	@if [ "$(shell which vercel)" = "" ]; then \
-		npm install -g vercel; \
+		pnpm add --global vercel; \
 		echo "Installed Vercel CLI."; \
 	fi
 
@@ -79,10 +79,7 @@ test:  ## Run tests
 	@uv run pytest && uv run readme-cov && rm .coverage*
 
 frontend:  ## Build and deploy the frontend
-	@uv run python src/scripts/prepare_vercel_worktree.py && uv run python src/scripts/build_vercel_frontend.py && uv run python src/scripts/verify_vercel_functions.py && uv run python src/scripts/deploy_vercel_frontend.py
-
-sync-production-version:
-	@uv run python src/scripts/volunteer_worker_operations.py sync-production-version --version "$(version)"
+	@uv run python src/scripts/build_vercel_frontend.py && uv run python src/scripts/deploy_vercel_frontend.py
 
 leaderboards:  ## Collect finished evaluation results and regenerate leaderboards
 	@uv run python src/scripts/collect_evaluation_results.py
@@ -100,7 +97,7 @@ tree:  ## Print directory tree
 	@tree -a --gitignore -I .git .
 
 check:  ## Lint, format, and type-check the code
-	@npm run check:vercel-source
+	@pnpm run check:vercel-source
 	@git add . && uv run pre-commit run --all-files
 	@if command -v llama-server >/dev/null 2>&1 && pgrep -x llama-server >/dev/null; then \
 		echo "Running Slopo code duplication detection..."; \
@@ -140,8 +137,7 @@ publish:
 	$(MAKE) --quiet publish-euroeval; \
 	$(MAKE) --quiet publish-scandeval; \
 	uv run src/scripts/versioning.py --release-only "$$release_version"; \
-	$(MAKE) --quiet sync-production-version version="$$release_version"; \
-	EUROEVAL_VERSION="$$release_version" $(MAKE) --quiet frontend; \
+	$(MAKE) --quiet frontend; \
 	$(MAKE) --quiet add-dev-version; \
 	echo "Published!"
 

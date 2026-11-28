@@ -1129,7 +1129,7 @@ volunteer review decisions are unchanged.
   `EUROEVAL_VERSION`; this EuroEval/policy alignment is separate from worker releases.
 - Update the worker package/image and `VOLUNTEER_WORKER_VERSION` independently when the
   worker protocol changes (the current worker version is `1.0.0`).
-- Run the API tests (`npm run test:api`) and the relevant Python tests/checks.
+- Run the API tests (`pnpm run test:api`) and the relevant Python tests/checks.
 - Build both native images and select their combined image digest.
 - Update Production configuration and deploy locally before updating `latest`.
 - Update both image variables to the selected multi-platform index, align versions and

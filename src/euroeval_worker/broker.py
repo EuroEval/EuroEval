@@ -323,7 +323,10 @@ class BrokerError(RuntimeError):
         self.status = status
         self.retry_after = retry_after
         self.body = safe_body
-        self.code = code or _string_value(safe_body, "code")
+        body_code = safe_body.get("code") if safe_body is not None else None
+        self.code = code or (
+            body_code if isinstance(body_code, str) and body_code else None
+        )
         self.message = message
 
 
@@ -361,22 +364,6 @@ def _redact(value: object) -> JsonObject:
         else:
             result[key] = item
     return result
-
-
-def _string_value(value: JsonObject | None, key: str) -> str | None:
-    """Return a non-empty string field from a broker response.
-
-    Args:
-        value:
-            Broker response object, if available.
-        key:
-            Name of the field to retrieve.
-
-    Returns:
-        The field's non-empty string value, or ``None`` otherwise.
-    """
-    item = value.get(key) if value is not None else None
-    return item if isinstance(item, str) and item else None
 
 
 def _hardware_dict(hardware: HardwareReport) -> JsonObject:
@@ -510,6 +497,8 @@ def _http_request(
 ) -> JsonObject:
     """Send an HTTP request and decode the broker's JSON response.
 
+    HTTP error objects are redacted; invalid JSON and non-object bodies are omitted.
+
     Args:
         method:
             HTTP method to use.
@@ -533,12 +522,23 @@ def _http_request(
         if payload is None
         else json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
     )
-    request = urllib.request.Request(url, data=body, headers=headers, method=method)
+    request_headers = headers.copy()
+    authorization = request_headers.pop("Authorization", None)
+    request = urllib.request.Request(
+        url, data=body, headers=request_headers, method=method
+    )
+    if authorization is not None:
+        request.add_unredirected_header("Authorization", authorization)
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             decoded = json.loads(response.read())
     except urllib.error.HTTPError as error:
-        body = _error_body(error)
+        try:
+            value = json.loads(error.read())
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            body = None
+        else:
+            body = _redact(value) if isinstance(value, dict) else None
         raise BrokerError(
             f"broker returned HTTP {error.code}",
             status=error.code,
@@ -550,24 +550,6 @@ def _http_request(
     if not isinstance(decoded, dict):
         raise BrokerError("broker response was not a JSON object")
     return decoded
-
-
-def _error_body(error: urllib.error.HTTPError) -> JsonObject | None:
-    """Decode an error response without exposing request headers or credentials.
-
-    Args:
-        error:
-            HTTP error whose response body should be decoded.
-
-    Returns:
-        The redacted JSON response object, or ``None`` if it is not valid JSON
-        or is not an object.
-    """
-    try:
-        value = json.loads(error.read())
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    return _redact(value) if isinstance(value, dict) else None
 
 
 def _retry_after(value: str | None) -> float | None:

@@ -229,7 +229,9 @@ class HuggingFaceMetadata:
             )
         private = getattr(info, "private", None)
         gated = getattr(info, "gated", None)
-        if not isinstance(private, bool) or not _hub_false_or_bool(gated):
+        if not isinstance(private, bool) or not (
+            isinstance(gated, bool) or gated == "false"
+        ):
             raise SafetyError("Hugging Face response omitted public access metadata")
         return ModelMetadata(
             private=private,
@@ -286,19 +288,6 @@ def derive_model_type(
 
 class SafetyError(RuntimeError):
     """Raised when a model cannot be safely evaluated."""
-
-
-def _hub_false_or_bool(value: object) -> bool:
-    """Return whether a Hub access flag is a boolean or the string ``"false"``.
-
-    Args:
-        value:
-            Value returned for a Hub access flag.
-
-    Returns:
-        ``True`` for any boolean or the exact string ``"false"``; otherwise ``False``.
-    """
-    return isinstance(value, bool) or value == "false"
 
 
 def _installed_backend_supports(
@@ -394,8 +383,6 @@ def _encoder_task_mappings(task_groups: tuple[str, ...]) -> tuple[object, ...] |
         An empty tuple for no task groups, the corresponding mapping tuple when every
         group is supported, or ``None`` if any group has no registered mapping.
     """
-    if not task_groups:
-        return ()
     mappings = tuple(_ENCODER_TASK_MAPPINGS.get(task) for task in task_groups)
     if any(mapping is None for mapping in mappings):
         return None

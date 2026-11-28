@@ -48,6 +48,7 @@ class FakeHost:
         }
         self.pull_failure = False
         self.network_failure = False
+        self.redirect_url: str | None = None
         self.conflict = False
         self.interrupt = False
         self.metadata: dict[str, Any] = {}
@@ -147,7 +148,7 @@ class FakeHost:
             "euroeval_version": "1.0",
         }
         data.update(self.metadata)
-        return Response(url, data)
+        return Response(url, data, final_url=self.redirect_url)
 
     def run(self, path: Path, *options: str) -> int:
         """Invoke the public launcher CLI.
@@ -171,14 +172,17 @@ class FakeHost:
 class Response:
     """Minimal urlopen response fake."""
 
-    def __init__(self, url: str, data: dict[str, Any]) -> None:
+    def __init__(
+        self, url: str, data: dict[str, Any], *, final_url: str | None = None
+    ) -> None:
         """Store a public response.
 
         Args:
             url: Public discovery URL.
             data: Release metadata.
+            final_url (optional): URL reported after following redirects.
         """
-        self.url = url
+        self.url = final_url or url
         self.data = data
 
     def __enter__(self) -> "Response":
@@ -301,7 +305,7 @@ def test_click_lifecycle_options(
             "--state-dir",
             "/cache/state",
             "--server",
-            "https://euroeval.com/api/worker",
+            "https://api.euroeval.com/api/worker",
             "--image",
             REPO + "@" + A,
             alias,
@@ -527,7 +531,7 @@ def test_launcher_native_runtime_contract(
         Raises:
             KeyboardInterrupt: Safe sentinel handled by the real managed runtime.
         """
-        assert client.server == "https://euroeval.com/api/worker"
+        assert client.server == "https://api.euroeval.com/api/worker"
         authenticated.append(state.directory)
         raise KeyboardInterrupt
 
@@ -605,6 +609,15 @@ def test_once_stops_after_handoff(tmp_path: Path, status: int) -> None:
     host.codes = [status]
     assert host.run(tmp_path, "--once") == 0
     assert len(host.work) == 1
+
+
+def test_release_discovery_redirect_is_refused(tmp_path: Path) -> None:
+    """The launcher never trusts release metadata from a redirected origin."""
+    host = FakeHost()
+    host.redirect_url = "https://attacker.example/release"
+
+    assert host.run(tmp_path, "--once") == 1
+    assert not host.work
 
 
 @pytest.mark.parametrize(

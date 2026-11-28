@@ -74,7 +74,6 @@ def add_dev_version() -> bool:
             "pyproject.toml",
             "uv.lock",
             "api/worker/scope-policy.json",
-            "api/worker/_lib/scope-policy.generated.ts",
         ],
         check=True,
     )
@@ -87,7 +86,7 @@ def add_dev_version() -> bool:
 
 
 def regenerate_scope_policies(*, version: str) -> None:
-    """Regenerate both tracked volunteer policy artifacts for a package version.
+    """Regenerate the tracked volunteer policy artifact for a package version.
 
     Args:
         version:
@@ -190,15 +189,7 @@ def set_new_version(major: int, minor: int, patch: int) -> None:
     subprocess.run(args=["git", "add", "CHANGELOG.md"], check=True)
     subprocess.run(args=["git", "add", "pyproject.toml"], check=True)
     subprocess.run(args=["git", "add", "uv.lock"], check=True)
-    subprocess.run(
-        args=[
-            "git",
-            "add",
-            "api/worker/scope-policy.json",
-            "api/worker/_lib/scope-policy.generated.ts",
-        ],
-        check=True,
-    )
+    subprocess.run(args=["git", "add", "api/worker/scope-policy.json"], check=True)
     subprocess.run(args=["git", "add", "src/euroeval/dataset_configs/"], check=True)
     subprocess.run(args=["git", "commit", "-m", f"feat: v{version}"], check=True)
     subprocess.run(args=["git", "tag", f"v{version}"], check=True)

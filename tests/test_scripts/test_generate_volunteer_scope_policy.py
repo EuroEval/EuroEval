@@ -47,17 +47,6 @@ class Policy(t.TypedDict):
     policies: list[PolicyEntry]
 
 
-def test_checked_in_json_and_typescript_policies_are_synchronised() -> None:
-    """The checked-in cross-language artifacts encode one policy."""
-    json_path = Path("api/worker/scope-policy.json")
-    typescript_path = Path("api/worker/_lib/scope-policy.generated.ts")
-    policy = json.loads(json_path.read_text(encoding="utf-8"))
-
-    assert (
-        policy_module.encode_typescript_policy(policy) == typescript_path.read_bytes()
-    )
-
-
 def test_checked_in_policy_matches_all_official_datasets() -> None:
     """Volunteer scope stays in sync with the official dataset configurations."""
     checked_in = json.loads(
@@ -65,7 +54,7 @@ def test_checked_in_policy_matches_all_official_datasets() -> None:
     )
     expected = build_policy(
         euroeval_version=importlib.metadata.version("euroeval"),
-        pairs=policy_module.official_pairs(),
+        pairs=policy_module.official_dataset_language_pairs(),
     )
 
     assert checked_in == expected

@@ -25,8 +25,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.8.1
+
       - name: Install Node dependencies
-        run: npm ci
+        run: pnpm install --frozen-lockfile
 
       - name: Install uv and set up Python
         uses: astral-sh/setup-uv@v6
@@ -55,13 +59,16 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install Dependencies
-        run: uv sync --no-dev --all-extras
+        run: uv sync --all-extras --group api
+
+      - name: Install Redis for API tests
+        run: sudo apt-get update && sudo apt-get install -y redis-server
 
       - name: Start Ollama server
         run: curl -fsSL https://ollama.com/install.sh | sh && ollama serve &
 
       - name: Test with pytest
-        run: uv run pytest
+        run: uv run --no-sync pytest
         env:
           HUGGINGFACE_API_KEY: ${{ secrets.HUGGINGFACE_API_KEY }}
           HF_TOKEN: ${{ secrets.HUGGINGFACE_API_KEY }}
@@ -88,13 +95,16 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install Dependencies
-        run: uv sync --no-dev --all-extras
+        run: uv sync --all-extras --group api
+
+      - name: Install Redis for API tests
+        run: brew install redis
 
       - name: Start Ollama server
         run: curl -fsSL https://ollama.com/install.sh | sh && ollama serve &
 
       - name: Test with pytest
-        run: uv run pytest -vvv
+        run: uv run --no-sync pytest -vvv
         env:
           HUGGINGFACE_API_KEY: ${{ secrets.HUGGINGFACE_API_KEY }}
           HF_TOKEN: ${{ secrets.HUGGINGFACE_API_KEY }}

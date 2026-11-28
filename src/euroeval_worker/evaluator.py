@@ -14,15 +14,6 @@ from euroeval.languages import get_all_languages, get_correct_language_codes
 from .types import EEERecord, JsonValue, Lease, canonical_json
 
 
-def _canary_tasks() -> list[str]:
-    """Return the dedicated benchmark task used for contamination canaries.
-
-    Returns:
-        The contamination-canary task selector.
-    """
-    return ["contamination-detection"]
-
-
 def _evaluate_missing_scope(
     benchmarker: Benchmarker,
     lease: Lease,
@@ -160,19 +151,6 @@ def _official_dataset_configs(language: str) -> list[DatasetConfig]:
     ]
 
 
-def _record(record: dict[str, JsonValue]) -> EEERecord:
-    """Create a record with the one canonical Python JSON representation.
-
-    Args:
-        record:
-            JSON-compatible EEE record.
-
-    Returns:
-        The exact JSON text and its digest.
-    """
-    return EEERecord(record_json=canonical_json(record))
-
-
 class Evaluator(t.Protocol):
     """Protocol implemented by concrete evaluation runners."""
 
@@ -235,7 +213,6 @@ class EuroEvalEvaluator(Evaluator):
             lease.contamination_canary is not None
             and lease.contamination_canary.status == "required"
         )
-        tasks = _canary_tasks() if canary_required else None
         datasets = _official_dataset_configs(lease.language)
         benchmarker = Benchmarker(
             progress_bar=False,
@@ -283,7 +260,7 @@ class EuroEvalEvaluator(Evaluator):
             results.extend(
                 benchmarker.benchmark(
                     model=f"{lease.model_id}@{lease.model_revision}",
-                    task=tasks,
+                    task=["contamination-detection"],
                     dataset=None,
                     language=lease.language,
                     progress_bar=False,
@@ -298,8 +275,12 @@ class EuroEvalEvaluator(Evaluator):
                 )
             )
         records = [
-            _record(
-                _normalise_record(benchmark_result_to_eee_dict(result=result), lease)
+            EEERecord(
+                record_json=canonical_json(
+                    _normalise_record(
+                        benchmark_result_to_eee_dict(result=result), lease
+                    )
+                )
             )
             for result in results
         ]

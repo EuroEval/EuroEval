@@ -164,8 +164,6 @@ class Heartbeat:
         """Propagate the exception recorded by the heartbeat thread, if any."""
         if self.failed is None:
             return
-        if isinstance(self.failed, LeaseLost):
-            raise self.failed
         raise self.failed
 
     def start(self) -> None:
@@ -232,6 +230,8 @@ class Worker:
     def run(self, once: bool = False, launcher_managed: bool = False) -> int | None:
         """Run the worker with the managed process handoff contract.
 
+        Legacy interrupts and process exits propagate without releasing the lease.
+
         Args:
             once (optional):
                 Process at most one response in legacy mode.
@@ -247,7 +247,11 @@ class Worker:
         """
         self._launcher_managed = launcher_managed
         if not launcher_managed:
-            return self._run(once=once)
+            try:
+                return self._run(once=once)
+            except Exception:
+                self._release_terminal_failure()
+                raise
         try:
             if not self.image_digest:
                 raise ValueError("managed mode requires --image-digest")
@@ -257,11 +261,44 @@ class Worker:
         except BrokerError as error:
             if error.status == 426 and error.code == "worker_update_required":
                 return 75
+            self._release_terminal_failure()
             logger.exception("Managed worker failed")
             return 1
         except Exception:
+            self._release_terminal_failure()
             logger.exception("Managed worker failed")
             return 1
+
+    def _release_terminal_failure(self) -> None:
+        """Persist and attempt release of the current unfinished lease."""
+        try:
+            active = self.state.load_active()
+            if (
+                active is None
+                or self._login is None
+                or active.github_login != self._login
+                or (
+                    (self._launcher_managed or active.managed_image_digest is not None)
+                    and (
+                        active.managed_image_digest != self.image_digest
+                        or active.lease.image_digest != self.image_digest
+                    )
+                )
+                or active.finalised_submission_id is not None
+            ):
+                return
+            if not self.state.mark_release_pending(
+                lease_id=active.lease.lease_id, github_login=self._login
+            ):
+                return
+            self.client.release(
+                credential=self._credential,
+                lease_id=active.lease.lease_id,
+                reason="worker_failed",
+            )
+            self.state.archive_active()
+        except Exception:  # cleanup must never replace the worker failure
+            logger.warning("Unable to release failed worker lease", exc_info=True)
 
     def _run(  # noqa: PLR0912
         self, once: bool = False, launcher_managed: bool = False
@@ -287,9 +324,7 @@ class Worker:
                     LeaseLost:
                         If broker ownership is lost.
                     OSError:
-                        If a broker network operation fails in once mode.
-                    TimeoutError:
-                        If a broker network operation times out in once mode.
+                        If a broker network operation fails or times out in once mode.
                     RuntimeError:
                         If active worker state is inconsistent.
         """
@@ -314,7 +349,14 @@ class Worker:
             ):
                 raise RuntimeError("active lease belongs to a different managed image")
             if active is not None and active.finalised_submission_id is not None:
-                if self._clear_finalised_lease(once=once or launcher_managed):
+                self.state.clear_active()
+                if once or launcher_managed:
+                    return 0 if launcher_managed else None
+                continue
+            if active is not None and active.release_pending:
+                if self._release_exhausted_evaluation(
+                    active=active, once=once or launcher_managed
+                ):
                     return 0 if launcher_managed else None
                 continue
             if active is not None and not _lease_is_valid(active.lease):
@@ -323,10 +365,6 @@ class Worker:
                 )
                 self.state.archive_active()
                 active = None
-            if active is not None and active.release_pending:
-                if self._release_exhausted_evaluation(active=active, once=once):
-                    return
-                continue
             discovered = self._discover_hardware()
             if active is not None:
                 if self._run_active_lease(
@@ -335,7 +373,9 @@ class Worker:
                     return 0 if launcher_managed else None
                 continue
 
-            hardware = self._prepare_hardware(discovered)
+            hardware = self._hardware_with_selected(
+                hardware=discovered, selected=select_gpu(discovered.gpus)
+            )
             claim = self._claim_continuously(hardware=hardware, once=once)
             if claim is None:
                 continue
@@ -345,8 +385,10 @@ class Worker:
             if response.lease is None:
                 if launcher_managed:
                     return 10
-                if self._wait_for_work(once=once):
+                logger.info("No volunteer evaluation work is currently available")
+                if once:
                     return None
+                time.sleep(30)
                 continue
             selected = select_gpu(hardware.gpus)
             lease = _lease_for_gpu(response.lease, selected)
@@ -367,7 +409,7 @@ class Worker:
                     ) from error
                 self._recover_evaluation_failure(active=failed, error=error, once=False)
                 continue
-            except (BrokerError, LeaseLost, OSError, TimeoutError) as error:
+            except (BrokerError, LeaseLost, OSError) as error:
                 if _lease_lost(error):
                     self.state.archive_active()
                     if not once:
@@ -403,15 +445,13 @@ class Worker:
             BrokerError:
                 If claiming fails permanently or in once mode.
             OSError:
-                If claim transport fails in once mode.
-            TimeoutError:
-                If claim transport times out in once mode.
+                If claim transport fails or times out in once mode.
         """
         try:
             result = self._claim_with_reauthentication(
                 credential=self._credential, hardware=hardware
             )
-        except (BrokerError, OSError, TimeoutError) as error:
+        except (BrokerError, OSError) as error:
             if once or not _recoverable_broker_error(error):
                 raise
             logger.warning("Broker claim retries exhausted; retrying", exc_info=True)
@@ -469,7 +509,7 @@ class Worker:
                     raise
                 retry_after = error.retry_after
                 retry_error: Exception = error
-            except (OSError, TimeoutError) as error:
+            except OSError as error:
                 retry_after = None
                 retry_error = error
 
@@ -490,19 +530,6 @@ class Worker:
         self._recovery_failures = exponent + 1
         time.sleep(delay)
 
-    def _clear_finalised_lease(self, *, once: bool) -> bool:
-        """Clear durable completion state and signal once-mode completion.
-
-        Args:
-            once:
-                Whether the caller requested single-operation behaviour.
-
-        Returns:
-            Whether the worker should return from once mode.
-        """
-        self.state.clear_active()
-        return once
-
     def _discover_hardware(self) -> HardwareReport:
         """Discover hardware against the worker's writable state filesystem.
 
@@ -512,19 +539,6 @@ class Worker:
         if self.hardware_factory is discover_hardware:
             return discover_hardware(state_dir=self.state.directory)
         return self.hardware_factory()
-
-    def _prepare_hardware(self, hardware: HardwareReport) -> HardwareReport:
-        """Attach a deterministic single-GPU selection to a hardware report.
-
-        Args:
-                    hardware:
-                        Hardware.
-
-        Returns:
-                    The report with the configured utilisation and selected GPU.
-        """
-        selected = select_gpu(hardware.gpus)
-        return self._hardware_with_selected(hardware, selected)
 
     def _hardware_with_selected(
         self, hardware: HardwareReport, selected: Gpu
@@ -556,6 +570,8 @@ class Worker:
     ) -> None:
         """Process lease.
 
+        Interrupts and process exits propagate after stopping the heartbeat.
+
         Args:
                     credential:
                         Credential.
@@ -567,13 +583,9 @@ class Worker:
                         Active.
 
         Raises:
-            KeyboardInterrupt:
-                If the worker is interrupted during lease processing.
             RuntimeError:
                 If persisted evaluation output is inconsistent with the restart
                 snapshot.
-            SystemExit:
-                If the process is asked to exit during lease processing.
             NoGpuError:
                 If no usable GPU is available for evaluation.
             SafetyError:
@@ -675,7 +687,15 @@ class Worker:
                 heartbeat.start()
                 output = self.state.directory / "results" / f"{lease.lease_id}.jsonl"
                 corpus_path = self._canary_corpus_path(lease=lease)
-                with _pin_gpu(selected_gpu), _pin_canary_corpus(corpus_path):
+                with (
+                    _pin_environment(
+                        name="CUDA_VISIBLE_DEVICES", value=selected_gpu.uuid
+                    ),
+                    _pin_environment(
+                        name=CANARY_CORPUS_PATH_ENV,
+                        value=str(corpus_path) if corpus_path is not None else None,
+                    ),
+                ):
                     evaluate_parameters = inspect.signature(
                         self.evaluator.evaluate
                     ).parameters
@@ -692,8 +712,6 @@ class Worker:
                     )
                     try:
                         evaluated = evaluate(**evaluate_kwargs)
-                    except (KeyboardInterrupt, SystemExit):
-                        raise
                     except Exception as error:
                         raise EvaluationFailure("evaluation failed") from error
                 heartbeat.check()
@@ -725,8 +743,6 @@ class Worker:
             logger.info("Volunteer submission completed: %s", submission_id)
             self.state.clear_active()
             completed = True
-        except (KeyboardInterrupt, SystemExit):
-            raise
         finally:
             heartbeat.stop()
             if not completed:
@@ -1002,17 +1018,18 @@ class Worker:
             BrokerError:
                 If release fails permanently or in once mode.
             OSError:
-                If release transport fails in once mode.
-            TimeoutError:
-                If release transport times out in once mode.
+                If release transport fails or times out in once mode.
         """
+        if not _lease_is_valid(active.lease):
+            self.state.archive_active()
+            return True
         try:
             self.client.release(
                 credential=self._credential,
                 lease_id=active.lease.lease_id,
                 reason="evaluation_failed",
             )
-        except (BrokerError, OSError, TimeoutError) as error:
+        except (BrokerError, OSError) as error:
             if once or not _recoverable_broker_error(error):
                 raise
             logger.warning(
@@ -1047,9 +1064,7 @@ class Worker:
             LeaseLost:
                 If lease ownership is lost in once mode.
             OSError:
-                If broker transport fails in once mode.
-            TimeoutError:
-                If broker transport times out in once mode.
+                If broker transport fails or times out in once mode.
         """
         selected = _gpu_for_lease(hardware.gpus, active.lease)
         pinned = self._hardware_with_selected(hardware, selected)
@@ -1063,7 +1078,7 @@ class Worker:
         except EvaluationFailure as error:
             self._recover_evaluation_failure(active=active, error=error, once=once)
             return False
-        except (BrokerError, LeaseLost, OSError, TimeoutError) as error:
+        except (BrokerError, LeaseLost, OSError) as error:
             if _lease_lost(error):
                 self.state.archive_active()
                 if not once:
@@ -1076,22 +1091,6 @@ class Worker:
             raise
         self._recovery_failures = 0
         return once or self._launcher_managed
-
-    def _wait_for_work(self, *, once: bool) -> bool:
-        """Wait after an empty claim, or signal completion in once mode.
-
-        Args:
-            once:
-                Whether the caller requested single-operation behaviour.
-
-        Returns:
-            Whether the worker should return from once mode.
-        """
-        logger.info("No volunteer evaluation work is currently available")
-        if once:
-            return True
-        time.sleep(30)
-        return False
 
 
 class LeaseLost(RuntimeError):
@@ -1235,48 +1234,28 @@ def _lease_lost(error: BaseException) -> bool:
 
 
 @contextlib.contextmanager
-def _pin_canary_corpus(path: Path | None) -> c.Iterator[None]:
-    """Pin canary corpus.
+def _pin_environment(name: str, value: str | None) -> c.Iterator[None]:
+    """Temporarily set an environment variable and restore its original state.
 
     Args:
-        path:
-            Path.
+        name:
+            Environment variable to pin.
+        value:
+            Value to set, or ``None`` to leave it unchanged.
 
     Yields:
-        Values produced by this iterator.
+        Control while the environment is pinned.
     """
-    previous = os.environ.get(CANARY_CORPUS_PATH_ENV)
-    if path is not None:
-        os.environ[CANARY_CORPUS_PATH_ENV] = str(path)
-    try:
-        yield
-    finally:
-        if previous is None:
-            os.environ.pop(CANARY_CORPUS_PATH_ENV, None)
-        else:
-            os.environ[CANARY_CORPUS_PATH_ENV] = previous
-
-
-@contextlib.contextmanager
-def _pin_gpu(gpu: Gpu) -> c.Iterator[None]:
-    """Expose only ``gpu`` to CUDA for the duration of one evaluation.
-
-    Args:
-        gpu:
-            Gpu.
-
-    Yields:
-        Values produced by this iterator.
-    """
-    original = os.environ.get("CUDA_VISIBLE_DEVICES")
-    os.environ["CUDA_VISIBLE_DEVICES"] = gpu.uuid
+    original = os.environ.get(name)
+    if value is not None:
+        os.environ[name] = value
     try:
         yield
     finally:
         if original is None:
-            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            os.environ.pop(name, None)
         else:
-            os.environ["CUDA_VISIBLE_DEVICES"] = original
+            os.environ[name] = original
 
 
 def _recoverable_broker_error(error: BaseException) -> bool:
