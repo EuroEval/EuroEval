@@ -1362,11 +1362,7 @@ class PublicationSession:
                     bucket_id=self.bucket, add=uploads, token=self.publisher.token
                 )
                 verified = self._bucket_fingerprints(paths=paths)
-                if verified is None:
-                    actual = self._download_many(paths=paths)
-                    if any(actual[path] != content for path, content, _ in batch):
-                        raise PublicationError("Uploaded object verification failed")
-                elif any(
+                if verified is None or any(
                     verified.get(path) != intended_fingerprints[path] for path in paths
                 ):
                     actual = self._download_many(paths=paths)
