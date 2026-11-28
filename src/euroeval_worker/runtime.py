@@ -349,7 +349,8 @@ class Worker:
             ):
                 raise RuntimeError("active lease belongs to a different managed image")
             if active is not None and active.finalised_submission_id is not None:
-                if self._clear_finalised_lease(once=once or launcher_managed):
+                self.state.clear_active()
+                if once or launcher_managed:
                     return 0 if launcher_managed else None
                 continue
             if active is not None and active.release_pending:
@@ -372,7 +373,9 @@ class Worker:
                     return 0 if launcher_managed else None
                 continue
 
-            hardware = self._prepare_hardware(discovered)
+            hardware = self._hardware_with_selected(
+                hardware=discovered, selected=select_gpu(discovered.gpus)
+            )
             claim = self._claim_continuously(hardware=hardware, once=once)
             if claim is None:
                 continue
@@ -525,19 +528,6 @@ class Worker:
         self._recovery_failures = exponent + 1
         time.sleep(delay)
 
-    def _clear_finalised_lease(self, *, once: bool) -> bool:
-        """Clear durable completion state and signal once-mode completion.
-
-        Args:
-            once:
-                Whether the caller requested single-operation behaviour.
-
-        Returns:
-            Whether the worker should return from once mode.
-        """
-        self.state.clear_active()
-        return once
-
     def _discover_hardware(self) -> HardwareReport:
         """Discover hardware against the worker's writable state filesystem.
 
@@ -547,19 +537,6 @@ class Worker:
         if self.hardware_factory is discover_hardware:
             return discover_hardware(state_dir=self.state.directory)
         return self.hardware_factory()
-
-    def _prepare_hardware(self, hardware: HardwareReport) -> HardwareReport:
-        """Attach a deterministic single-GPU selection to a hardware report.
-
-        Args:
-                    hardware:
-                        Hardware.
-
-        Returns:
-                    The report with the configured utilisation and selected GPU.
-        """
-        selected = select_gpu(hardware.gpus)
-        return self._hardware_with_selected(hardware, selected)
 
     def _hardware_with_selected(
         self, hardware: HardwareReport, selected: Gpu
