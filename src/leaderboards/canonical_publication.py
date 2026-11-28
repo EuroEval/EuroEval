@@ -627,8 +627,6 @@ class PublicationSession:
                 continue
             try:
                 record = _decode_record(content, identity_to_path(identity).as_posix())
-                if identity not in candidates_by_identity:
-                    continue
                 if identity_from_eee_record(record) == identity:
                     validated[identity] = content
             except (PublicationError, ValueError, KeyError, TypeError):
