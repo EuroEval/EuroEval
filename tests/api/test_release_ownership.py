@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 
 import httpx
 import pytest
+from support import seed_worker_credential
 from upstash_redis.asyncio import Redis
 
 from euroeval_api.app import create_app
@@ -30,10 +30,8 @@ async def test_release_removes_only_owned_assignment(
     monkeypatch.setenv("GITHUB_TOKEN", "test-github")
     monkeypatch.setenv("VOLUNTEER_MARKER_SECRET", "marker-secret")
     credential = "release-credential"
-    await upstash_client.set(
-        key="euroeval:worker:credential:"
-        + hashlib.sha256(credential.encode()).hexdigest(),
-        value=json.dumps({"contributor": "worker-login"}),
+    await seed_worker_credential(
+        upstash_client, credential=credential, contributor="worker-login"
     )
     lease = Lease(
         lease_id="release-lease",
