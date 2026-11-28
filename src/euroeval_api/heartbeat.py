@@ -73,17 +73,9 @@ async def heartbeat(request: Request) -> dict[str, object]:
         issue = await github.get_issue(number=lease["issue_number"])
         require_lease_ownership(issue=issue, lease=lease)
         marker = parse_volunteer_marker(body=issue.get("body"))
-        marker_lease = (
-            next(
-                (item for item in marker["leases"] if item["lease_id"] == lease_id),
-                None,
-            )
-            if marker
-            else None
-        )
         if (
             marker is None
-            or marker_lease is None
+            or not any(item["lease_id"] == lease_id for item in marker["leases"])
             or not verify_volunteer_marker(issue_number=issue["number"], marker=marker)
         ):
             raise HTTPException(
