@@ -133,45 +133,6 @@ class GitHub:
             )
         return None if response.status_code == 204 else response.json()
 
-    async def assert_assignable(self, login: str) -> None:
-        """Distinguish ineligible contributors from unavailable eligibility checks.
-
-        Args:
-            login:
-                Contributor to check.
-
-        Raises:
-            HTTPException:
-                If the contributor is ineligible or cannot be verified.
-        """
-        try:
-            await self.request(
-                path=f"/repos/{REPOSITORY}/assignees/{quote(login, safe='')}"
-            )
-        except HTTPException as error:
-            if error.status_code == 404:
-                raise HTTPException(
-                    status_code=422,
-                    detail={
-                        "error": (
-                            "Your GitHub login cannot be assigned to "
-                            "evaluation issues; check repository access "
-                            "and try again."
-                        ),
-                        "code": "github_login_not_assignable",
-                    },
-                ) from error
-            raise HTTPException(
-                status_code=502,
-                detail={
-                    "error": (
-                        "Unable to verify whether your GitHub login "
-                        "can be assigned; try again later."
-                    ),
-                    "code": "assignee_eligibility_unavailable",
-                },
-            ) from error
-
     async def list_open_issues(self) -> list[GithubIssue]:
         """List the bounded evaluation queue without treating pull requests as work.
 

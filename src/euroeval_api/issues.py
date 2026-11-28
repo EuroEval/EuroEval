@@ -18,7 +18,6 @@ from .ownership import recover_queue_ownership
 
 router = APIRouter()
 REPOSITORY = "EuroEval/EuroEval"
-QUEUE_LABEL = "model evaluation request"
 
 
 @router.get("/api/issues")

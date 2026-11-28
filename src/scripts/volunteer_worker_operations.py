@@ -26,7 +26,6 @@ from pathlib import Path
 
 REPOSITORY = "EuroEval/EuroEval"
 PRODUCTION_BASE_URL = "https://euroeval.com"
-BROKER_BASE_URL = f"{PRODUCTION_BASE_URL}/api/worker"
 RESULTS_BUCKET = "EuroEval/results"
 IMAGE_REPOSITORY = "ghcr.io/euroeval/euroeval-worker"
 LABELS = ("model evaluation request", "community-review-ready", "results-ready")
@@ -208,30 +207,6 @@ _LOCAL_ENV_ASSIGNMENT = re.compile(
     r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)[ \t]*="
     r"(?P<value>.*?)(?:\r?\n)?\Z"
 )
-
-
-def _json_object_without_duplicates(
-    pairs: list[tuple[str, object]],
-) -> dict[str, object]:
-    """Decode a JSON object while rejecting duplicate keys.
-
-    Args:
-        pairs:
-            Object key-value pairs from the JSON decoder.
-
-    Returns:
-        The decoded object.
-
-    Raises:
-        ValueError:
-            If an object key occurs more than once.
-    """
-    decoded: dict[str, object] = {}
-    for name, value in pairs:
-        if name in decoded:
-            raise ValueError("duplicate JSON key")
-        decoded[name] = value
-    return decoded
 
 
 @dataclasses.dataclass(frozen=True)
