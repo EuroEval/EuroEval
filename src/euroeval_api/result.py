@@ -65,7 +65,8 @@ async def result(request: Request) -> JSONResponse:
 
     Raises:
         HTTPException:
-            If authentication, validation, ownership, or upload fails.
+            If authentication, validation, ownership, or upload fails, or staging
+            outlives its original lease authorisation.
     """
     identity = await authenticate(request=request)
     redis = await get_redis(request=request)
@@ -212,7 +213,11 @@ async def result(request: Request) -> JSONResponse:
         await upload_staging(
             http=get_http(request=request), path=path, content=record_json
         )
-        _check_expiry(lease=lease)
+        if timestamp(value=lease["expires_at"]) <= time.time() * 1000:
+            raise HTTPException(
+                status_code=409,
+                detail="Lease is absent, expired, or belongs to another contributor.",
+            )
         completion = await acquire_renewable_issue_mutex(
             redis=redis, issue=lease["issue_number"]
         )
@@ -352,24 +357,6 @@ class UploadContext:
                         "2592000",
                     ]
                 )
-
-
-def _check_expiry(lease: Lease) -> None:
-    """Reject uploads whose original lease expired during staging.
-
-    Args:
-        lease:
-            Original authorised lease.
-
-    Raises:
-        HTTPException:
-            If staging outlived its authorisation.
-    """
-    if timestamp(value=lease["expires_at"]) <= time.time() * 1000:
-        raise HTTPException(
-            status_code=409,
-            detail="Lease is absent, expired, or belongs to another contributor.",
-        )
 
 
 def _verify_contract(body: dict[str, object], lease: Lease) -> None:
