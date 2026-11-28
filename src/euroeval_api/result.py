@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 import time
 import typing as t
@@ -12,7 +11,6 @@ from dataclasses import dataclass
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic_core import from_json
-from upstash_redis.asyncio import Redis
 
 from .auth import authenticate, enforce_rate_limit
 from .dependencies import (
@@ -28,28 +26,18 @@ from .leases import Lease, require_live_lease
 from .markers import timestamp
 from .staging import upload_staging
 from .state import (
+    ResultEvidence,
     abort_result_identity,
     acquire_renewable_issue_mutex,
     complete_result_identity,
+    identity_key,
     redis_get_json,
     release_result_reservation,
     reserve_result_identity,
+    track_result_upload,
 )
-from .state import identity_key as record_identity_key
 
 router = APIRouter()
-
-
-class StoredIdentity(t.TypedDict, total=False):
-    """Persisted reservation state."""
-
-    digest: str
-    lease_id: str
-    status: str
-    issue_number: int
-    language: str
-    path: str
-    warnings: list[str]
 
 
 @router.post("/api/worker/result")
@@ -138,17 +126,18 @@ async def result(request: Request) -> JSONResponse:
         model_type=lease["model_type"],
         require_revision=lease.get("record_revision_required") is True,
     )
-    identity_key = record_identity_key(identity=checked["identity"])
+    reservation_key = identity_key(identity=checked["identity"])
     path = f"volunteer/submissions/{lease_id}/results/{digest}.json"
-    existing = await redis_get_json(redis=redis, key=identity_key)
+    existing = await redis_get_json(redis=redis, key=reservation_key)
     if existing and existing.get("digest") != digest:
         raise HTTPException(
             status_code=409,
             detail="This canonical record identity already has a different digest.",
         )
     context = UploadContext(
-        redis=redis,
-        lease=lease,
+        lease_id=lease_id,
+        issue_number=lease["issue_number"],
+        language=lease["language"],
         digest=digest,
         identity=checked["identity"],
         path=path,
@@ -161,17 +150,8 @@ async def result(request: Request) -> JSONResponse:
             warnings = checked["warnings"]
         context.path = t.cast(str, existing.get("path") or path)
         context.warnings = warnings
-        await context.track()
+        await track_result_upload(redis=redis, evidence=context)
         return context.receipt(status="duplicate")
-    reservation: StoredIdentity = {
-        "digest": digest,
-        "lease_id": lease_id,
-        "status": "uploading",
-        "issue_number": lease["issue_number"],
-        "language": lease["language"],
-        "path": path,
-        "warnings": checked["warnings"],
-    }
     mutex = await acquire_renewable_issue_mutex(
         redis=redis, issue=lease["issue_number"]
     )
@@ -188,22 +168,7 @@ async def result(request: Request) -> JSONResponse:
         require_lease_ownership(
             issue=await github.get_issue(number=lease["issue_number"]), lease=lease
         )
-        claim = await reserve_result_identity(
-            redis=redis,
-            key=identity_key,
-            reservation=json.dumps(
-                reservation, ensure_ascii=False, separators=(",", ":")
-            ),
-            digest=digest,
-            lease_id=lease_id,
-            ttl=86400,
-            reservations_key=f"euroeval:worker:reservations:{lease_id}",
-            reservation_entry=json.dumps(
-                {"digest": digest, "identity": checked["identity"]},
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ),
-        )
+        claim = await reserve_result_identity(redis=redis, evidence=context)
     finally:
         await mutex.release()
     if claim in {"busy", "full", "duplicate"}:
@@ -234,17 +199,7 @@ async def result(request: Request) -> JSONResponse:
             require_lease_ownership(
                 issue=await github.get_issue(number=lease["issue_number"]), lease=lease
             )
-            reservation["status"] = "uploaded"
-            if not await complete_result_identity(
-                redis=redis,
-                key=identity_key,
-                reservation=json.dumps(
-                    reservation, ensure_ascii=False, separators=(",", ":")
-                ),
-                digest=digest,
-                lease_id=lease_id,
-                ttl=30 * 86400,
-            ):
+            if not await complete_result_identity(redis=redis, evidence=context):
                 raise HTTPException(
                     status_code=409,
                     detail=(
@@ -256,7 +211,7 @@ async def result(request: Request) -> JSONResponse:
             require_lease_ownership(
                 issue=await github.get_issue(number=lease["issue_number"]), lease=lease
             )
-            await context.track(expiry=True)
+            await track_result_upload(redis=redis, evidence=context, expiry=True)
         finally:
             await completion.release()
     except BaseException as error:
@@ -267,27 +222,19 @@ async def result(request: Request) -> JSONResponse:
         )
         if completed and assignment_lost:
             await release_result_reservation(
-                redis=redis, key=identity_key, digest=digest, lease_id=lease_id
+                redis=redis, key=reservation_key, digest=digest, lease_id=lease_id
             )
         else:
             await abort_result_identity(
-                redis=redis, key=identity_key, digest=digest, lease_id=lease_id
+                redis=redis, key=reservation_key, digest=digest, lease_id=lease_id
             )
         raise
     return context.receipt(status="uploaded", status_code=201)
 
 
 @dataclass
-class UploadContext:
-    """Validated evidence and storage for one result upload."""
-
-    redis: Redis
-    lease: Lease
-    digest: str
-    identity: str
-    path: str
-    failed: int
-    warnings: list[str]
+class UploadContext(ResultEvidence):
+    """Validated upload evidence with a worker-facing receipt."""
 
     def receipt(self, *, status: str, status_code: int = 200) -> JSONResponse:
         """Build the protocol receipt from captured upload evidence.
@@ -312,51 +259,6 @@ class UploadContext:
                 "warnings": self.warnings,
             },
         )
-
-    async def track(self, *, expiry: bool = False) -> None:
-        """Record uploaded evidence and extend its retention after completion.
-
-        Args:
-            expiry:
-                Whether completion extends the result index retention.
-        """
-        entry = json.dumps(
-            {
-                "digest": self.digest,
-                "identity": self.identity,
-                "path": self.path,
-                "failed": self.failed,
-                "warnings": self.warnings,
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-            allow_nan=False,
-        )
-        reservation = json.dumps(
-            {"digest": self.digest, "identity": self.identity},
-            ensure_ascii=False,
-            separators=(",", ":"),
-            allow_nan=False,
-        )
-        await self.redis.execute(
-            command=["SADD", f"euroeval:worker:results:{self.lease['lease_id']}", entry]
-        )
-        await self.redis.execute(
-            command=[
-                "SADD",
-                f"euroeval:worker:reservations:{self.lease['lease_id']}",
-                reservation,
-            ]
-        )
-        if expiry:
-            for kind in ("results", "reservations"):
-                await self.redis.execute(
-                    command=[
-                        "EXPIRE",
-                        f"euroeval:worker:{kind}:{self.lease['lease_id']}",
-                        "2592000",
-                    ]
-                )
 
 
 def _verify_contract(body: dict[str, object], lease: Lease) -> None:
