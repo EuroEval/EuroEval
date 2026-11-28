@@ -472,7 +472,7 @@ def _identity_suffix_sets(
             ):
                 raise ReviewError(f"{context} identity suffix is not canonical")
         alternatives.append(tuple(raw_set))
-    if len({tuple(sorted(item)) for item in alternatives}) != len(alternatives):
+    if len({frozenset(item) for item in alternatives}) != len(alternatives):
         raise ReviewError(f"{context} identity alternatives are duplicated")
     return tuple(alternatives)
 

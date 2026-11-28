@@ -84,15 +84,19 @@ def test_grouped_variants_require_an_exact_trusted_scope(
     assert error.value.status_code == 422
 
 
+@pytest.mark.parametrize("reordered", [False, True])
 def test_override_rejects_duplicate_identity_alternative(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, reordered: bool
 ) -> None:
-    """Malformed trusted alternatives fail as configuration errors.
+    """Duplicate alternatives fail regardless of identity order.
 
     Args:
         monkeypatch:
             Isolated trusted policy override.
+        reordered:
+            Whether the duplicate lists identities in reverse order.
     """
+    suffixes = ['["x",true,true]', '["y",true,true]']
     policy = {
         "policy_version": "test",
         "policies": [
@@ -102,8 +106,8 @@ def test_override_rejects_duplicate_identity_alternative(
                 "language": "en",
                 "language_group": "English",
                 "allowed_identity_suffix_sets": [
-                    ['["x",true,true]'],
-                    ['["x",true,true]'],
+                    suffixes,
+                    suffixes[::-1] if reordered else suffixes[:],
                 ],
                 "task_groups": ["classification"],
                 "warnings": [],

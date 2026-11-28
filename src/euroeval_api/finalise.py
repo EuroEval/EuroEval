@@ -542,7 +542,7 @@ def _alternatives(value: object) -> t.TypeGuard[list[list[str]]]:
             and len(set(items)) == len(items)
             for items in value
         )
-        and len({tuple(sorted(items)) for items in value}) == len(value)
+        and len({frozenset(items) for items in value}) == len(value)
     )
 
 
