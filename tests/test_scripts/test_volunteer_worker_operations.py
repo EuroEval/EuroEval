@@ -558,12 +558,19 @@ def test_frontend_vercel_check_requires_only_public_origin(
 
         """
         if command[:3] == ["vercel", "project", "inspect"]:
+            assert kwargs["environment"] == {"VERCEL_TOKEN": "test-token"}
             return operations.CommandResult(0, '{"id":"project-id","name":"euroeval"}')
         assert command == ["vercel", "env", "ls", "production", "--format=json"]
         return operations.CommandResult(0, metadata)
 
     monkeypatch.setattr(operations, "run_command", provider)
-    diagnostics = operations.check_vercel(environment={})
+    diagnostics = operations.check_vercel(
+        environment={
+            "VERCEL_TOKEN": "test-token",
+            "HOME": "",
+            "WORKER_COORDINATOR_SECRET": "excluded-secret",
+        }
+    )
     assert any(item.failed for item in diagnostics) is failed
 
 

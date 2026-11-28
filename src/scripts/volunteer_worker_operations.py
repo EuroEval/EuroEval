@@ -306,10 +306,7 @@ def run_command(
     source = {
         name: value for name, value in os.environ.items() if name in BASIC_ENVIRONMENT
     }
-    if environment is None:
-        source.update(os.environ)
-    else:
-        source.update(environment)
+    source.update(os.environ if environment is None else environment)
     tool = command[0] if command else ""
     if tool == "uv" and len(command) > 2:
         tool = command[2]
@@ -1371,7 +1368,12 @@ def _check_vercel_project(
             ], False
     project = run_command(
         ["vercel", "project", "inspect", "--format", "json"],
-        environment=_vercel_command_environment(environment),
+        # Keep unrelated application secrets out of Vercel subprocesses.
+        environment={
+            name: environment[name]
+            for name in BASIC_ENVIRONMENT | TOOL_AUTH_ENVIRONMENT["vercel"]
+            if environment.get(name)
+        },
     )
     if project.returncode:
         return [
@@ -1402,20 +1404,6 @@ def _check_vercel_project(
     return [
         Diagnostic("vercel", "ok", "linked Vercel project identity and scope verified")
     ], True
-
-
-def _vercel_command_environment(environment: dict[str, str]) -> dict[str, str]:
-    """Keep Vercel subprocesses free of unrelated injected application secrets.
-
-    Args:
-        environment:
-            Environment values available to the operation.
-
-    Returns:
-        Allowlisted environment values for Vercel commands.
-    """
-    allowed = BASIC_ENVIRONMENT | TOOL_AUTH_ENVIRONMENT["vercel"]
-    return {name: environment[name] for name in allowed if environment.get(name)}
 
 
 def smoke(
