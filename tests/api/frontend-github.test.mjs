@@ -39,7 +39,10 @@ test("current GitHub assignees indicate evaluation", () => {
     assignees: [{ login: "Bob", avatar_url: "https://avatar/bob" }],
   });
   assert.equal(entry.status, "Evaluating");
-  assert.deepEqual(entry.evaluators.map(({ login }) => login), ["Bob"]);
+  assert.deepEqual(
+    entry.evaluators.map(({ login }) => login),
+    ["Bob"],
+  );
 });
 
 test("all current GitHub issue assignees remain in the assignment display", () => {
@@ -50,7 +53,10 @@ test("all current GitHub issue assignees remain in the assignment display", () =
       { login: "Bob", avatar_url: "https://avatar/bob" },
     ],
   });
-  assert.deepEqual(entry.evaluators.map(({ login }) => login), ["Alice", "Bob"]);
+  assert.deepEqual(
+    entry.evaluators.map(({ login }) => login),
+    ["Alice", "Bob"],
+  );
 });
 
 test("community review label means pending review", () => {
@@ -68,11 +74,17 @@ test("results ready takes precedence over pending review and evaluation", () => 
 
 test("gated and failed labels preserve their statuses", () => {
   assert.equal(
-    toQueueEntry({ ...issue, assignee: null, assignees: [], labels: ["gated"] }).status,
+    toQueueEntry({ ...issue, assignee: null, assignees: [], labels: ["gated"] })
+      .status,
     "Gated model",
   );
   assert.equal(
-    toQueueEntry({ ...issue, assignee: null, assignees: [], labels: ["evaluation-failed"] }).status,
+    toQueueEntry({
+      ...issue,
+      assignee: null,
+      assignees: [],
+      labels: ["evaluation-failed"],
+    }).status,
     "Error",
   );
 });
@@ -91,9 +103,12 @@ test("queue sorting uses labels and makes no hall-of-fame request", async () => 
   };
   try {
     const entries = await listOpenEvalIssues();
-    assert.deepEqual(entries.map(({ number }) => number), [3, 2, 1]);
+    assert.deepEqual(
+      entries.map(({ number }) => number),
+      [3, 2, 1],
+    );
     assert.equal(urls.length, 1);
-    assert.match(urls[0], /^\/api\/issues/);
+    assert.match(urls[0], /^https:\/\/api\.euroeval\.com\/api\/issues/);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -109,7 +124,7 @@ test("fresh queue refresh bypasses the issues cache", async () => {
   try {
     await listOpenEvalIssues({ fresh: true });
     assert.equal(requests.length, 1);
-    assert.match(requests[0].url, /^\/api\/issues/);
+    assert.match(requests[0].url, /^https:\/\/api\.euroeval\.com\/api\/issues/);
     assert.match(requests[0].url, /[?&]_=/);
     assert.deepEqual(requests[0].init, { cache: "no-store" });
   } finally {

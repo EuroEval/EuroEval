@@ -1,10 +1,10 @@
-"""Verify emitted standalone-backend routing without contacting Vercel."""
+"""Verify emitted static frontend routing without contacting Vercel."""
 
 import argparse
 import logging
 from pathlib import Path
 
-from euroeval_api.frontend_deployment import VerificationError, verify_vercel_routing
+from euroeval_api.frontend_deployment import VerificationError, verify_static_frontend
 
 LOGGER = logging.getLogger(__name__)
 DEFAULT_CONFIG = Path(".vercel/output/config.json")
@@ -21,10 +21,9 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    parser.add_argument("--origin", required=True)
     arguments = parser.parse_args(argv)
     try:
-        verify_vercel_routing(config_path=arguments.config, origin=arguments.origin)
+        verify_static_frontend(config_path=arguments.config)
     except VerificationError as error:
         LOGGER.error("%s", error)
         return 1
