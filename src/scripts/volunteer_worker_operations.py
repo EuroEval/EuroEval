@@ -128,15 +128,6 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.reuse_vercel_kv and arguments.command != "apply":
         print("--reuse-vercel-kv requires apply; no changes were made.")
         return 2
-    if arguments.command == "sync-production-version":
-        if arguments.version is None:
-            print("sync-production-version requires --version.")
-            return 2
-        diagnostics = sync_production_version(
-            version=arguments.version, environment=environment
-        )
-        print_diagnostics(diagnostics)
-        return int(any(item.failed for item in diagnostics))
     if arguments.command == "plan":
         print_plan(environment=environment)
         return 0
@@ -1108,170 +1099,14 @@ def apply_vercel(*, environment: dict[str, str]) -> list[Diagnostic]:
     Returns:
         Vercel diagnostics.
     """
-    identity, verified = _check_vercel_project(environment=environment)
-    if not verified:
-        return identity
-    euroeval_version, worker_version = source_versions()
-    values = dict(environment)
-    values.setdefault("EUROEVAL_VERSION", normalise_version(euroeval_version))
-    values.setdefault("VOLUNTEER_WORKER_VERSION", worker_version)
-    missing = [name for name in REQUIRED_ENVIRONMENT if not values.get(name)]
-    if missing:
-        return [
-            Diagnostic(
-                "vercel",
-                "missing config",
-                "missing required values: " + ", ".join(missing),
-                True,
-            )
-        ]
-    diagnostics: list[Diagnostic] = []
-    production_variables = (
-        *REQUIRED_ENVIRONMENT,
-        *(name for name in OPTIONAL_PRODUCTION_CONFIG if values.get(name)),
-    )
-    for name in production_variables:
-        variable_type = "plain" if name in PUBLIC_CONFIG else "sensitive"
-        added = run_command(
-            [
-                "vercel",
-                "env",
-                "add",
-                name,
-                "production",
-                "--force",
-                "--yes",
-                "--type",
-                variable_type,
-            ],
-            input_text=values[name] + "\n",
-            environment=environment,
+    return [
+        Diagnostic(
+            "vercel",
+            "unsupported",
+            "Backend configuration is managed by the standalone API deployment.",
+            True,
         )
-        diagnostics.append(
-            Diagnostic(
-                "vercel",
-                "ok" if added.returncode == 0 else "service failure",
-                f"Production variable {name}: "
-                f"{'updated' if added.returncode == 0 else 'update failed'}",
-                added.returncode != 0,
-            )
-        )
-    if any(item.failed for item in diagnostics):
-        return diagnostics
-    verification = check_vercel(environment=environment)
-    return diagnostics + verification
-
-
-def check_vercel(*, environment: dict[str, str]) -> list[Diagnostic]:
-    """Check the exact linked Vercel project and Production variable metadata.
-
-    Args:
-        environment:
-            Environment values available to the operation.
-
-    Returns:
-        Vercel diagnostics.
-    """
-    result, identity_ok = _check_vercel_project(environment=environment)
-    if not identity_ok:
-        return result
-    variables = run_command(["vercel", "env", "ls", "production", "--format=json"])
-    if variables.returncode:
-        result.append(
-            Diagnostic(
-                "vercel",
-                "service failure",
-                "Production environment metadata cannot be read",
-                True,
-            )
-        )
-        return result
-    try:
-        decoded_metadata = json.loads(variables.stdout)
-    except json.JSONDecodeError:
-        result.append(
-            Diagnostic(
-                "vercel",
-                "service failure",
-                "Production environment metadata is malformed",
-                True,
-            )
-        )
-        return result
-    if not (
-        isinstance(decoded_metadata, list)
-        or isinstance(decoded_metadata, dict)
-        and isinstance(decoded_metadata.get("envs"), list)
-    ):
-        result.append(
-            Diagnostic(
-                "vercel",
-                "service failure",
-                "Production environment metadata is malformed",
-                True,
-            )
-        )
-        return result
-    metadata = _json_list(variables.stdout)
-    by_name = {str(item.get("key", item.get("name", ""))): item for item in metadata}
-    production_variables = (
-        *REQUIRED_ENVIRONMENT,
-        *(name for name in OPTIONAL_PRODUCTION_CONFIG if environment.get(name)),
-    )
-    for name in production_variables:
-        item = by_name.get(name)
-        target = item.get("target", item.get("targets")) if item else None
-        variable_type = str(item.get("type", "")) if item else ""
-        target_ok = isinstance(target, list) and "production" in target
-        type_ok = (
-            variable_type == "plain"
-            if name in PUBLIC_CONFIG
-            else variable_type in {"sensitive", "secret"}
-        )
-        valid = item is not None and target_ok and type_ok
-        variable_state = "present" if valid else "missing or wrong type/target"
-        result.append(
-            Diagnostic(
-                "vercel",
-                "ok" if valid else "drift",
-                f"Production variable {name}: {variable_state}",
-                not valid,
-            )
-        )
-    return result
-
-
-def normalise_version(value: str) -> str:
-    """Return the canonical package version without collapsing development releases.
-
-    Args:
-        value:
-            Source version string to normalise.
-
-    Returns:
-        Canonical PEP 440 version, including its development suffix when present.
-    """
-    return f"{value}0" if value.endswith(".dev") else value
-
-
-def source_versions() -> tuple[str, str]:
-    """Read EuroEval and worker versions from tracked source files.
-
-    Returns:
-        EuroEval and worker versions.
-
-    Raises:
-        RuntimeError:
-            If the worker source version is missing.
-    """
-    project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
-    project_metadata = t.cast(dict[str, object], project["project"])
-    euroeval = str(project_metadata["version"])
-    worker_source = Path("src/euroeval_worker/__init__.py").read_text(encoding="utf-8")
-    match = re.search(r'__version__\s*=\s*["\']([^"\']+)', worker_source)
-    if match is None:
-        raise RuntimeError("worker source version is missing")
-    return euroeval, match.group(1)
+    ]
 
 
 def check(
@@ -1630,6 +1465,39 @@ def check_policy(*, environment: dict[str, str]) -> list[Diagnostic]:
     return result
 
 
+def normalise_version(value: str) -> str:
+    """Return the canonical package version without collapsing development releases.
+
+    Args:
+        value:
+            Source version string to normalise.
+
+    Returns:
+        Canonical PEP 440 version, including its development suffix when present.
+    """
+    return f"{value}0" if value.endswith(".dev") else value
+
+
+def source_versions() -> tuple[str, str]:
+    """Read EuroEval and worker versions from tracked source files.
+
+    Returns:
+        EuroEval and worker versions.
+
+    Raises:
+        RuntimeError:
+            If the worker source version is missing.
+    """
+    project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    project_metadata = t.cast(dict[str, object], project["project"])
+    euroeval = str(project_metadata["version"])
+    worker_source = Path("src/euroeval_worker/__init__.py").read_text(encoding="utf-8")
+    match = re.search(r'__version__\s*=\s*["\']([^"\']+)', worker_source)
+    if match is None:
+        raise RuntimeError("worker source version is missing")
+    return euroeval, match.group(1)
+
+
 def check_redis(*, environment: dict[str, str]) -> list[Diagnostic]:
     """Perform an Upstash data-plane PING when both values are configured.
 
@@ -1762,6 +1630,82 @@ def check_tools() -> list[Diagnostic]:
     ]
 
 
+def check_vercel(*, environment: dict[str, str]) -> list[Diagnostic]:
+    """Check the exact linked Vercel project and Production variable metadata.
+
+    Args:
+        environment:
+            Environment values available to the operation.
+
+    Returns:
+        Vercel diagnostics.
+    """
+    result, identity_ok = _check_vercel_project(environment=environment)
+    if not identity_ok:
+        return result
+    variables = run_command(["vercel", "env", "ls", "production", "--format=json"])
+    if variables.returncode:
+        result.append(
+            Diagnostic(
+                "vercel",
+                "service failure",
+                "Production environment metadata cannot be read",
+                True,
+            )
+        )
+        return result
+    try:
+        decoded_metadata = json.loads(variables.stdout)
+    except json.JSONDecodeError:
+        result.append(
+            Diagnostic(
+                "vercel",
+                "service failure",
+                "Production environment metadata is malformed",
+                True,
+            )
+        )
+        return result
+    if not (
+        isinstance(decoded_metadata, list)
+        or isinstance(decoded_metadata, dict)
+        and isinstance(decoded_metadata.get("envs"), list)
+    ):
+        result.append(
+            Diagnostic(
+                "vercel",
+                "service failure",
+                "Production environment metadata is malformed",
+                True,
+            )
+        )
+        return result
+    metadata = _json_list(variables.stdout)
+    by_name = {str(item.get("key", item.get("name", ""))): item for item in metadata}
+    production_variables = ("EUROEVAL_API_ORIGIN",)
+    for name in production_variables:
+        item = by_name.get(name)
+        target = item.get("target", item.get("targets")) if item else None
+        variable_type = str(item.get("type", "")) if item else ""
+        target_ok = isinstance(target, list) and "production" in target
+        type_ok = (
+            variable_type == "plain"
+            if name in PUBLIC_CONFIG
+            else variable_type in {"sensitive", "secret"}
+        )
+        valid = item is not None and target_ok and type_ok
+        variable_state = "present" if valid else "missing or wrong type/target"
+        result.append(
+            Diagnostic(
+                "vercel",
+                "ok" if valid else "drift",
+                f"Production variable {name}: {variable_state}",
+                not valid,
+            )
+        )
+    return result
+
+
 def smoke(
     *, base_url: str, routes: list[str], environment: dict[str, str]
 ) -> list[Diagnostic]:
@@ -1891,11 +1835,7 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         Parsed arguments.
     """
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "command",
-        choices=("plan", "check", "apply", "smoke", "sync-production-version"),
-    )
-    parser.add_argument("--version", help="Version for sync-production-version.")
+    parser.add_argument("command", choices=("plan", "check", "apply", "smoke"))
     parser.add_argument(
         "--component",
         action="append",
@@ -2031,142 +1971,3 @@ def selected_components(
     if explicit:
         return requested
     return requested or {"tools", "policy", "github", "vercel", "hf", "redis", "ghcr"}
-
-
-def sync_production_version(
-    *, version: str, environment: dict[str, str]
-) -> list[Diagnostic]:
-    """Set only Vercel Production EUROEVAL_VERSION after validating the JSON policy.
-
-    Args:
-        version:
-            Canonical stable or development version represented by the JSON policy.
-        environment:
-            Environment values available to the Vercel CLI.
-
-    Returns:
-        Safe diagnostics for policy validation and the single Vercel variable update.
-    """
-    if not re.fullmatch(
-        r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\.dev(?:0|[1-9]\d*))?",
-        version,
-    ):
-        return [
-            Diagnostic("vercel", "invalid config", "version is not canonical", True)
-        ]
-    policy_path = Path("api/worker/scope-policy.json")
-    try:
-        policy = json.loads(policy_path.read_text(encoding="utf-8"))
-        recorded = {str(entry["euroeval_version"]) for entry in policy["policies"]}
-        recorded.add(str(policy["policy_version"]).removeprefix("volunteer-scope/"))
-    except (OSError, KeyError, TypeError, IndexError, json.JSONDecodeError):
-        return [
-            Diagnostic(
-                "policy", "missing config", "generated policies are invalid", True
-            )
-        ]
-    if recorded != {version}:
-        return [
-            Diagnostic(
-                "policy",
-                "drift",
-                "generated policies do not match requested version",
-                True,
-            )
-        ]
-    freshness = run_command(
-        [
-            "uv",
-            "run",
-            "python",
-            "src/scripts/generate_volunteer_scope_policy.py",
-            "--version",
-            version,
-            "--check",
-        ]
-    )
-    if freshness.returncode:
-        return [Diagnostic("policy", "drift", "generated policies are stale", True)]
-    identity, verified = _check_vercel_project(environment=environment)
-    if not verified:
-        return identity
-    updated = run_command(
-        [
-            "vercel",
-            "env",
-            "add",
-            "EUROEVAL_VERSION",
-            "production",
-            "--force",
-            "--yes",
-            "--type",
-            "config",
-        ],
-        input_text=version + "\n",
-        environment=environment,
-    )
-    if updated.returncode:
-        return [
-            Diagnostic(
-                "vercel",
-                "service failure",
-                "Production EUROEVAL_VERSION update failed",
-                True,
-            )
-        ]
-    metadata = run_command(
-        ["vercel", "env", "ls", "production", "--format=json"], environment=environment
-    )
-    try:
-        entries = _json_list(metadata.stdout) if metadata.returncode == 0 else []
-        variable = next(
-            item
-            for item in entries
-            if item.get("key", item.get("name")) == "EUROEVAL_VERSION"
-        )
-        targets = variable.get("target", variable.get("targets"))
-        valid = bool(targets and "production" in targets)
-    except (ValueError, StopIteration, TypeError):
-        valid = False
-    if valid:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            environment_file = Path(temporary_directory) / "production.env"
-            pulled = run_command(
-                [
-                    "vercel",
-                    "env",
-                    "pull",
-                    str(environment_file),
-                    "--environment=production",
-                    "--yes",
-                ],
-                environment=environment,
-            )
-            try:
-                contents = (
-                    environment_file.read_text(encoding="utf-8")
-                    if pulled.returncode == 0
-                    else ""
-                )
-                actual = next(
-                    line.partition("=")[2].strip().strip("'\"")
-                    for line in contents.splitlines()
-                    if line.partition("=")[0].strip() == "EUROEVAL_VERSION"
-                )
-                valid = actual == version
-            except (OSError, StopIteration):
-                valid = False
-    return [
-        Diagnostic(
-            "vercel",
-            "ok" if valid else "drift",
-            "Production EUROEVAL_VERSION: updated"
-            if valid
-            else "Production EUROEVAL_VERSION metadata could not be verified",
-            not valid,
-        )
-    ]
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

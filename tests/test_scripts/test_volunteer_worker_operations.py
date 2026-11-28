@@ -1142,6 +1142,23 @@ def test_release_version_normalisation_preserves_development_release() -> None:
     )
 
 
+def test_removed_sync_command_is_rejected_before_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The retired command cannot make Vercel changes."""
+    called = False
+
+    def fail_command(command: list[str], **kwargs: object) -> operations.CommandResult:
+        nonlocal called
+        called = True
+        raise AssertionError(f"unexpected command: {command}")
+
+    monkeypatch.setattr(operations, "run_command", fail_command)
+    with pytest.raises(SystemExit):
+        operations.main(["sync-production-version", "--version", "18.4.0"])
+    assert not called
+
+
 def test_reuse_vercel_kv_fails_before_mutation_for_missing_source(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1626,92 +1643,6 @@ def test_smoke_accepts_protected_401_or_deployed_missing_config(
     )
 
     assert not any(diagnostic.failed for diagnostic in diagnostics)
-
-
-def test_sync_production_version_changes_only_the_selected_public_variable(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Production sync checks policy alignment and sends only the version value.
-
-    Args:
-        monkeypatch:
-            Pytest fixture for replacing external operations.
-        tmp_path:
-            Temporary directory for the linked Vercel project and policy artifacts.
-        capsys:
-            Pytest fixture for checking that diagnostics contain no secret values.
-    """
-    monkeypatch.chdir(tmp_path)
-    _vercel_link(tmp_path)
-    policy_dir = tmp_path / "api/worker"
-    policy_dir.mkdir(parents=True)
-    (policy_dir / "scope-policy.json").write_text(
-        json.dumps(
-            {
-                "policy_version": "volunteer-scope/18.4.0.dev0",
-                "policies": [{"euroeval_version": "18.4.0.dev0"}],
-            }
-        ),
-        encoding="utf-8",
-    )
-    environment = {
-        "VERCEL_PROJECT_ID": "project-id",
-        "VERCEL_ORG_ID": "team-id",
-        "VERCEL_PROJECT_NAME": "euroeval",
-        "VERCEL_TOKEN": "never-print-this",
-    }
-    commands: list[tuple[list[str], dict[str, object]]] = []
-
-    def fake_command(command: list[str], **kwargs: object) -> operations.CommandResult:
-        """Mock Vercel and policy checks while recording all requested mutations.
-
-        Args:
-            command:
-                Command arguments submitted to the operation.
-            kwargs:
-                Optional execution settings, including version stdin.
-
-        Returns:
-            A successful result for expected Vercel operations.
-        """
-        commands.append((command, kwargs))
-        if command[:3] == ["vercel", "project", "inspect"]:
-            return operations.CommandResult(0, '{"id":"project-id","name":"euroeval"}')
-        if command[:3] == ["vercel", "env", "add"]:
-            assert command == [
-                "vercel",
-                "env",
-                "add",
-                "EUROEVAL_VERSION",
-                "production",
-                "--force",
-                "--yes",
-                "--type",
-                "config",
-            ]
-            assert kwargs["input_text"] == "18.4.0.dev0\n"
-            return operations.CommandResult(0)
-        if command[:3] == ["vercel", "env", "ls"]:
-            return operations.CommandResult(
-                0,
-                '[{"key":"EUROEVAL_VERSION","target":["production"],'
-                '"type":"encrypted"}]',
-            )
-        if command[:3] == ["vercel", "env", "pull"]:
-            Path(command[3]).write_text(
-                "EUROEVAL_VERSION=18.4.0.dev0\n", encoding="utf-8"
-            )
-            return operations.CommandResult(0)
-        return operations.CommandResult(0)
-
-    monkeypatch.setattr(operations, "run_command", fake_command)
-    monkeypatch.setattr(operations.os, "environ", environment)
-    assert operations.main(["sync-production-version", "--version", "18.4.0.dev0"]) == 0
-
-    assert [
-        command[3] for command, _ in commands if command[:3] == ["vercel", "env", "add"]
-    ] == ["EUROEVAL_VERSION"]
-    assert "never-print-this" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
