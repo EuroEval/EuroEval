@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import __version__
 
-DEFAULT_SERVER = "https://euroeval.com/api/worker"
+DEFAULT_SERVER = "https://api.euroeval.com/api/worker"
 logger = logging.getLogger(__name__)
 
 

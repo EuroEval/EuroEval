@@ -1297,9 +1297,11 @@ def test_inspect_with_broker_validates_response_evidence(
         Returns:
             The configured response.
         """
-        assert request.full_url == "https://broker/status"
+        assert request.full_url == (
+            "https://api.euroeval.com/api/worker/promotion-status"
+        )
         assert request.method == "POST"
-        assert request.get_header("X-promotion-secret") == "secret"
+        assert request.unredirected_hdrs["X-promotion-secret"] == "secret"
         assert timeout == 30
         assert isinstance(request.data, bytes)
         assert json.loads(request.data) == {
@@ -1313,7 +1315,7 @@ def test_inspect_with_broker_validates_response_evidence(
         return Response()
 
     monkeypatch.setenv("VOLUNTEER_PROMOTION_SECRET", "secret")
-    monkeypatch.setenv("VOLUNTEER_BROKER_PROMOTION_STATUS_URL", "https://broker/status")
+    monkeypatch.delenv("VOLUNTEER_BROKER_PROMOTION_STATUS_URL", raising=False)
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     if expected is None:
         with pytest.raises(ReviewError, match="status"):
@@ -2748,7 +2750,7 @@ def test_terminal_response_loss_recovers_with_durable_digest(
         nonlocal bound_digest, lost_response
         body = json.loads(request.data.decode())
         requests.append((request.full_url, body))
-        assert request.get_header("X-promotion-secret") == "secret"
+        assert request.unredirected_hdrs["X-promotion-secret"] == "secret"
         if request.full_url.endswith("/status"):
             assert body == {
                 "protocol_version": "volunteer-worker/v1",
