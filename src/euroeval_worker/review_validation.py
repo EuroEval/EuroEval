@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections.abc as c
 import json
+import math
 import os
 import re
 import typing as t
@@ -782,7 +783,8 @@ def _scores(
         Metric-name/float-score pairs and warnings for declared-bound violations.
 
     Raises:
-        ReviewError: If results, score metadata, or source dataset are invalid.
+        ReviewError: If results, score metadata, or source dataset are invalid,
+            including NaN or infinite scores.
     """
     raw = record.get("evaluation_results")
     if not isinstance(raw, list) or not raw:
@@ -822,7 +824,7 @@ def _scores(
         if isinstance(score, bool) or not isinstance(score, int | float):
             raise ReviewError(f"Non-numeric score in {path}")
         numeric = float(score)
-        if not _finite(numeric):
+        if not math.isfinite(numeric):
             raise ReviewError(f"Non-finite score in {path}")
         scores.append((name, numeric))
         minimum = metric.get("min_score")
@@ -839,18 +841,6 @@ def _scores(
                 f"{name}: score {numeric:g} is outside declared metric bounds"
             )
     return tuple(scores), warnings
-
-
-def _finite(value: float) -> bool:
-    """Return whether a float is finite (not NaN or either infinity).
-
-    Args:
-        value: Number to check.
-
-    Returns:
-        ``True`` unless ``value`` is NaN or positive/negative infinity.
-    """
-    return value != float("inf") and value != float("-inf") and value == value
 
 
 def _validate_record_contract(
