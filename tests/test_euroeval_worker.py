@@ -269,10 +269,19 @@ def test_broker_client_drives_canonical_http_lifecycle(
 
 
 @pytest.mark.parametrize(
-    "body", [b'{"code":"worker_update_required","credential":"secret"}', b"not json"]
+    "body,expected_code",
+    [
+        (
+            b'{"code":"worker_update_required","credential":"secret"}',
+            "worker_update_required",
+        ),
+        (b"not json", None),
+        (b'{"code":42}', None),
+        (b'{"code":""}', None),
+    ],
 )
 def test_broker_error_preserves_optional_safe_metadata(
-    monkeypatch: pytest.MonkeyPatch, body: bytes
+    monkeypatch: pytest.MonkeyPatch, body: bytes, expected_code: str | None
 ) -> None:
     """Expose structured HTTP status without requiring valid JSON error bodies.
 
@@ -281,6 +290,8 @@ def test_broker_error_preserves_optional_safe_metadata(
             Dependency replacement fixture.
         body:
             Simulated error response bytes.
+        expected_code:
+            Valid error code exposed by the broker client, if present.
     """
 
     def reject(request: urllib.request.Request, timeout: int) -> None:
@@ -305,9 +316,7 @@ def test_broker_error_preserves_optional_safe_metadata(
     with pytest.raises(BrokerError) as caught:
         client.claim(credential="cred", hardware=HARDWARE)
     assert caught.value.status == 426
-    assert caught.value.code == (
-        "worker_update_required" if body.startswith(b"{") else None
-    )
+    assert caught.value.code == expected_code
     assert "secret" not in str(caught.value.body)
     assert BrokerError("legacy fake error").status is None
     assert BrokerError("legacy fake error").code is None
