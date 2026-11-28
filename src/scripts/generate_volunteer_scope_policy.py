@@ -14,7 +14,9 @@ from euroeval.data_models import DatasetConfig
 from euroeval.dataset_configs import get_all_dataset_configs
 from euroeval.enums import GenerativeType, ModelType, ShotMode
 from euroeval.shot_modes import effective_shot_mode, result_identity_values
-from leaderboards.evaluation_common import official_dataset_language_pairs
+from leaderboards.evaluation_common import (
+    official_dataset_language_pairs as official_pairs,
+)
 
 MODEL_TYPES = ("encoder", "generative")
 DEFAULT_OUTPUT = Path("api/worker/scope-policy.json")
@@ -224,15 +226,6 @@ def encode_policy(policy: dict[str, object]) -> bytes:
         UTF-8 encoded, deterministically formatted policy bytes.
     """
     return (json.dumps(policy, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-
-
-def official_pairs() -> set[tuple[str, str]]:
-    """Load the same official dataset/language pairs as the queue.
-
-    Returns:
-        Official dataset and language pairs.
-    """
-    return official_dataset_language_pairs()
 
 
 def write_policy(output: Path, encoded: bytes) -> None:
