@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import httpx
@@ -140,6 +141,54 @@ async def test_public_queue_and_contributor_credits_require_signed_evidence(
     )
     assert trusted_credit["count"] == 1
     assert trusted_credit["avatarUrl"] == avatar
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stage", ["queue", "model", "label"])
+async def test_queue_cancellation_propagates(
+    stage: str, monkeypatch: pytest.MonkeyPatch, upstash_client: Redis
+) -> None:
+    """Propagate cancellation during queue reads and best-effort classification.
+
+    Args:
+        stage: Provider operation to cancel.
+        monkeypatch: Isolated bot credential.
+        upstash_client: Disposable Redis SDK.
+    """
+    monkeypatch.setenv("GITHUB_TOKEN", "test-bot")
+    issue = {"number": 42, "title": "org/model", "labels": []}
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        """Serve provider responses until the selected operation is cancelled.
+
+        Args:
+            request: Outbound provider request.
+
+        Returns:
+            Queue issues or model metadata.
+
+        Raises:
+            CancelledError: When the selected provider operation is reached.
+        """
+        operation = (
+            "model"
+            if request.url.host == "huggingface.co"
+            else "label"
+            if request.method == "POST"
+            else "queue"
+        )
+        if operation == stage:
+            raise asyncio.CancelledError
+        return httpx.Response(200, json=[issue] if operation == "queue" else {})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as outbound:
+        app = create_app(http_client=outbound, evaluated_models={})
+        app.state.redis = upstash_client
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            with pytest.raises(asyncio.CancelledError):
+                await client.get("/api/issues")
 
 
 @pytest.mark.anyio

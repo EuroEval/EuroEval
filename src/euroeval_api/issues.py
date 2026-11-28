@@ -28,6 +28,8 @@ async def list_issues(
 ) -> JSONResponse:
     """List model-evaluation queue issues from GitHub.
 
+    Cancellation propagates to the caller.
+
     Args:
         request:
             Incoming request and application dependencies.
@@ -42,8 +44,6 @@ async def list_issues(
     Raises:
         HTTPException:
             If the GitHub request fails.
-        CancelledError:
-            If the request task is cancelled.
     """
     if re.fullmatch(r"[0-9]+", page) is None or not 1 <= int(page) <= 50:
         return JSONResponse(
@@ -180,15 +180,13 @@ async def _backfill_labels(
 async def _recover_ownership(request: Request, issues: list[dict[str, object]]) -> None:
     """Recover expired signed leases without making queue reads depend on Redis.
 
+    Cancellation propagates to the caller.
+
     Args:
         request:
             Request supplying the configured Redis connection pool.
         issues:
             GitHub issue objects to update in place.
-
-    Raises:
-        CancelledError:
-            If the request task is cancelled.
     """
     try:
         redis = await get_redis(request)

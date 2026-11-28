@@ -36,6 +36,8 @@ async def narrow_coverage(
 ) -> Coverage:
     """Narrow alternatives by checking canonical Hugging Face result objects.
 
+    Cancellation propagates to the caller.
+
     Args:
         http: HTTP client used for canonical bucket reads.
         scope: Validated trusted evaluation scope.
@@ -48,7 +50,6 @@ async def narrow_coverage(
 
     Raises:
         HTTPException: If a canonical check fails or times out.
-        asyncio.CancelledError: If the caller cancels this operation.
     """
     suffixes = list(
         dict.fromkeys(
@@ -141,13 +142,14 @@ async def _lookup(
 ) -> bool:
     """Check one canonical result object and its persisted identity.
 
+    Cancellation propagates to the caller.
+
     Returns:
         Whether the canonical result covers this identity.
 
     Raises:
         _CoverageError: If the object is unavailable or malformed.
         ValueError: If the persisted version is invalid.
-        asyncio.CancelledError: If this check is cancelled.
     """
     url = _BUCKET_URL + quote(key, safe="/")
     try:

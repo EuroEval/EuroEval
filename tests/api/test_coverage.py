@@ -23,6 +23,11 @@ async def test_cancellation_propagates_from_canonical_lookup() -> None:
     """Do not turn cancellation during a canonical read into an unavailable error."""
 
     async def cancel(_: httpx.Request) -> httpx.Response:
+        """Cancel the outbound canonical result read.
+
+        Raises:
+            CancelledError: The simulated caller cancellation.
+        """
         raise asyncio.CancelledError
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(cancel)) as client:
