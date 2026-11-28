@@ -46,7 +46,7 @@ class _Transport:
         self.origins = {
             origin.strip()
             for origin in os.getenv(
-                "API_ALLOWED_ORIGINS", "https://euroeval.com"
+                "API_ALLOWED_ORIGINS", "https://euroeval.com,https://www.euroeval.com"
             ).split(",")
             if origin.strip()
         }
@@ -76,7 +76,7 @@ class _Transport:
                 outgoing = MutableHeaders(scope=message)
                 outgoing.setdefault("cache-control", "no-store")
                 vary = outgoing.get("vary", "")
-                if "origin" not in vary.lower().split(","):
+                if "origin" not in {value.strip().lower() for value in vary.split(",")}:
                     outgoing["vary"] = f"{vary}, Origin".strip(", ")
                 if "access-control-allow-origin" in outgoing:
                     del outgoing["access-control-allow-origin"]

@@ -1,34 +1,100 @@
 """Public HTTP outcomes for the native application."""
 
 import pytest
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from fastapi.testclient import TestClient
 
 from euroeval_api.app import create_app
-from euroeval_api.dependencies import get_http, read_json
+from euroeval_api.dependencies import read_json
 
 
-def test_cors_and_bounded_invalid_json() -> None:
-    """Allowed preflight and invalid bounded JSON use public HTTP responses."""
+def test_cors_allows_public_sites_and_rejects_hostile_preflights(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Public hosts receive bounded CORS access; hostile preflights are denied.
+
+    Args:
+        monkeypatch:
+            Ensure default origins are tested independently of the environment.
+    """
+    monkeypatch.delenv("API_ALLOWED_ORIGINS", raising=False)
     app = create_app(evaluated_models={})
     router = APIRouter()
 
     @router.post("/probe")
-    async def probe(
-        body: object = Depends(read_json), client: object = Depends(get_http)
-    ) -> object:
+    async def probe(response: Response, body: object = Depends(read_json)) -> object:
+        response.headers["vary"] = "Accept-Encoding, Origin"
         return body
 
     app.include_router(router)
     client = TestClient(app)
-    preflight = client.options(
-        "/evaluated-models.json",
+    for origin in ("https://euroeval.com", "https://www.euroeval.com"):
+        preflight = client.options(
+            "/probe",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+        assert preflight.status_code == 204
+        assert preflight.headers["access-control-allow-origin"] == origin
+        assert "POST" in preflight.headers["access-control-allow-methods"]
+        assert "content-type" in preflight.headers["access-control-allow-headers"]
+        actual = client.post("/probe", json={"ok": True}, headers={"Origin": origin})
+        assert actual.status_code == 200
+        assert actual.json() == {"ok": True}
+        assert actual.headers["access-control-allow-origin"] == origin
+        assert actual.headers.get_list("access-control-allow-origin") == [origin]
+        assert actual.headers.get_list("vary").count("Origin") == 1
+        assert "access-control-allow-credentials" not in actual.headers
+
+    hostile_method = client.options(
+        "/probe",
         headers={
             "Origin": "https://euroeval.com",
-            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Method": "DELETE",
         },
     )
-    assert preflight.status_code == 204
+    hostile_header = client.options(
+        "/probe",
+        headers={
+            "Origin": "https://euroeval.com",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "x-evil",
+        },
+    )
+    hostile_origin = client.get(
+        "/evaluated-models.json", headers={"Origin": "https://evil.example"}
+    )
+    assert hostile_method.status_code == 405
+    assert hostile_header.status_code == 403
+    assert hostile_origin.status_code == 200
+    assert "access-control-allow-origin" not in hostile_origin.headers
+
+
+def test_cors_override_and_bounded_invalid_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Explicit CORS configuration overrides defaults; invalid JSON stays bounded."""
+    monkeypatch.setenv("API_ALLOWED_ORIGINS", "https://custom.example")
+    client = TestClient(create_app(evaluated_models={}))
+    allowed = client.get(
+        "/evaluated-models.json", headers={"Origin": "https://custom.example"}
+    )
+    denied = client.get(
+        "/evaluated-models.json", headers={"Origin": "https://euroeval.com"}
+    )
+    assert allowed.headers["access-control-allow-origin"] == "https://custom.example"
+    assert "access-control-allow-origin" not in denied.headers
+
+    router = APIRouter()
+
+    @router.post("/probe")
+    async def probe(body: object = Depends(read_json)) -> object:
+        return body
+
+    client.app.include_router(router)
     invalid = client.post("/probe", content=b"not json")
     assert invalid.status_code == 400
     assert invalid.json()["error"] == "Invalid JSON"
