@@ -15,26 +15,22 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .auth import router as auth_router
-from .claim import router as claim_router
-from .coordinator import router as coordinator_router
-from .corpus import router as corpus_router
-from .dependencies import PROTOCOL_VERSION
-from .dependencies import get_evaluated_models as get_evaluated_models
-from .dependencies import get_http as get_http
-from .dependencies import get_redis as get_redis
-from .dependencies import read_json as read_json
-from .dependencies import require_env as require_env
-from .dependencies import require_protocol as require_protocol
-from .finalise import router as finalise_router
-from .hall_of_fame import router as hall_router
-from .heartbeat import router as heartbeat_router
-from .issues import router as issues_router
-from .promotion import router as promotion_router
-from .release import router as release_router
-from .release_lease import router as release_lease_router
-from .result import router as result_router
-from .submit_evaluation import router as submit_router
+from . import (
+    auth,
+    claim,
+    coordinator,
+    corpus,
+    finalise,
+    hall_of_fame,
+    heartbeat,
+    issues,
+    promotion,
+    release,
+    release_lease,
+    result,
+    submit_evaluation,
+)
+from .dependencies import PROTOCOL_VERSION, get_evaluated_models
 
 
 class _Transport:
@@ -266,19 +262,19 @@ def create_app(
         "/evaluated-models.json", _evaluated_index, methods=["GET"]
     )
     for router in (
-        release_router,
-        auth_router,
-        coordinator_router,
-        heartbeat_router,
-        claim_router,
-        result_router,
-        release_lease_router,
-        corpus_router,
-        finalise_router,
-        promotion_router,
-        issues_router,
-        hall_router,
-        submit_router,
+        release.router,
+        auth.router,
+        coordinator.router,
+        heartbeat.router,
+        claim.router,
+        result.router,
+        release_lease.router,
+        corpus.router,
+        finalise.router,
+        promotion.router,
+        issues.router,
+        hall_of_fame.router,
+        submit_evaluation.router,
     ):
         application.include_router(router)
     return application
