@@ -36,6 +36,20 @@ class LeaseRecord(TypedDict):
     expires_at: str
 
 
+@dataclass
+class ResultEvidence:
+    """Validated result identity, lease ownership, and upload metadata."""
+
+    digest: str
+    identity: str
+    lease_id: str
+    issue_number: int
+    language: str
+    path: str
+    failed: int
+    warnings: list[str]
+
+
 async def abort_result_identity(
     redis: Redis, key: str, digest: str, lease_id: str
 ) -> None:
@@ -243,19 +257,14 @@ async def acquire_issue_mutex(redis: Redis, issue: int) -> str | None:
     )
 
 
-async def complete_result_identity(
-    redis: Redis, key: str, reservation: str, digest: str, lease_id: str, ttl: int
-) -> bool:
+async def complete_result_identity(redis: Redis, evidence: ResultEvidence) -> bool:
     """Complete a reservation only for matching bytes and lease owner.
 
     Args:
         redis:
             Official asynchronous Redis client.
-        key: Persisted Redis key.
-        reservation: Exact reservation JSON.
-        digest: Digest of the incoming result bytes.
-        lease_id: Opaque lease identifier.
-        ttl: Expiry in seconds.
+        evidence:
+            Validated result and its owning lease.
 
     Returns:
         Whether the operation succeeded without losing ownership.
@@ -273,16 +282,57 @@ async def complete_result_identity(
                     "EVAL",
                     script,
                     "1",
-                    key,
-                    digest,
-                    lease_id,
-                    reservation,
-                    str(ttl),
+                    identity_key(identity=evidence.identity),
+                    evidence.digest,
+                    evidence.lease_id,
+                    _reservation_json(evidence=evidence, status="uploaded"),
+                    str(LEASE_TOMBSTONE_TTL),
                 ]
             )
         )
         == "1"
     )
+
+
+def _reservation_json(evidence: ResultEvidence, status: str) -> str:
+    """Serialise reservation state without duplicating identity or receipt fields.
+
+    Args:
+        evidence:
+            Validated result and its owning lease.
+        status:
+            State selected by the reservation operation.
+
+    Returns:
+        Persisted reservation JSON.
+    """
+    return json.dumps(
+        {
+            "digest": evidence.digest,
+            "lease_id": evidence.lease_id,
+            "status": status,
+            "issue_number": evidence.issue_number,
+            "language": evidence.language,
+            "path": evidence.path,
+            "warnings": evidence.warnings,
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def identity_key(identity: str) -> str:
+    """Locate the reservation for a logical result identity.
+
+    Args:
+        identity:
+            Logical result identity digest.
+
+    Returns:
+        The requested protocol value or operation result.
+    """
+    digest = hashlib.sha256(identity.encode()).hexdigest()
+    return f"euroeval:worker:record-identity:{digest}"
 
 
 async def delete_lease(
@@ -550,20 +600,6 @@ async def reclaim_expired_lease(redis: Redis, lease: LeaseRecord) -> bool:
     return str(out) == "1"
 
 
-def identity_key(identity: str) -> str:
-    """Locate the reservation for a logical result identity.
-
-    Args:
-        identity:
-            Logical result identity digest.
-
-    Returns:
-        The requested protocol value or operation result.
-    """
-    digest = hashlib.sha256(identity.encode()).hexdigest()
-    return f"euroeval:worker:record-identity:{digest}"
-
-
 def result_reservations_key(lease_id: str) -> str:
     """Locate the result reservations owned by one lease.
 
@@ -647,28 +683,14 @@ async def release_result_reservations(
     )
 
 
-async def reserve_result_identity(
-    redis: Redis,
-    key: str,
-    reservation: str,
-    digest: str,
-    lease_id: str,
-    ttl: int,
-    reservations_key: str,
-    reservation_entry: str,
-) -> str:
+async def reserve_result_identity(redis: Redis, evidence: ResultEvidence) -> str:
     """Atomically reserve a result identity and track its lease owner.
 
     Args:
         redis:
             Official asynchronous Redis client.
-        key: Persisted Redis key.
-        reservation: Exact reservation JSON.
-        digest: Digest of the incoming result bytes.
-        lease_id: Opaque lease identifier.
-        ttl: Expiry in seconds.
-        reservations_key: Key tracking reservations owned by this lease.
-        reservation_entry: Tracked identity and digest JSON.
+        evidence:
+            Validated result and its owning lease.
 
     Returns:
         The requested protocol value or operation result.
@@ -693,17 +715,35 @@ async def reserve_result_identity(
                 "EVAL",
                 script,
                 "2",
-                key,
-                reservations_key,
-                reservation,
-                digest,
-                lease_id,
-                str(ttl),
-                reservation_entry,
+                identity_key(identity=evidence.identity),
+                result_reservations_key(lease_id=evidence.lease_id),
+                _reservation_json(evidence=evidence, status="uploading"),
+                evidence.digest,
+                evidence.lease_id,
+                "86400",
+                _reservation_entry(evidence=evidence),
                 str(MAX_RESULT_RESERVATIONS),
                 str(LEASE_TOMBSTONE_TTL),
             ]
         )
+    )
+
+
+def _reservation_entry(evidence: ResultEvidence) -> str:
+    """Serialise the identity tracked for lease cleanup.
+
+    Args:
+        evidence:
+            Validated result and its owning lease.
+
+    Returns:
+        Identity and digest JSON shared by reservation and upload tracking.
+    """
+    return json.dumps(
+        {"digest": evidence.digest, "identity": evidence.identity},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
     )
 
 
@@ -744,3 +784,38 @@ async def save_lease(redis: Redis, lease: LeaseRecord) -> bool:
         )
         == "1"
     )
+
+
+async def track_result_upload(
+    redis: Redis, evidence: ResultEvidence, *, expiry: bool = False
+) -> None:
+    """Record uploaded evidence and extend its retention after completion.
+
+    Args:
+        redis:
+            Official asynchronous Redis client.
+        evidence:
+            Validated result and its owning lease.
+        expiry (optional):
+            Whether completion extends the result index retention.
+    """
+    entry = json.dumps(
+        {
+            "digest": evidence.digest,
+            "identity": evidence.identity,
+            "path": evidence.path,
+            "failed": evidence.failed,
+            "warnings": evidence.warnings,
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    reservation_entry = _reservation_entry(evidence=evidence)
+    results_key = f"euroeval:worker:results:{evidence.lease_id}"
+    reservations_key = result_reservations_key(lease_id=evidence.lease_id)
+    await redis.execute(command=["SADD", results_key, entry])
+    await redis.execute(command=["SADD", reservations_key, reservation_entry])
+    if expiry:
+        for key in (results_key, reservations_key):
+            await redis.execute(command=["EXPIRE", key, str(LEASE_TOMBSTONE_TTL)])

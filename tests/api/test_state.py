@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import typing as t
 
 import pytest
@@ -13,6 +12,7 @@ from upstash_redis.asyncio import Redis
 
 from euroeval_api.state import (
     LeaseRecord,
+    ResultEvidence,
     abort_result_identity,
     acquire_issue_mutex,
     acquire_renewable_issue_mutex,
@@ -26,7 +26,6 @@ from euroeval_api.state import (
     reclaim_expired_lease,
     release_result_reservations,
     reserve_result_identity,
-    result_reservations_key,
 )
 
 
@@ -55,13 +54,7 @@ async def test_expired_reclaim_preserves_replacements(upstash_client: Redis) -> 
     )
     assert await complete_result_identity(
         redis=upstash_client,
-        key=identity_key(identity=first),
-        reservation=json.dumps(
-            {"status": "uploaded", "lease_id": "expired", "digest": digest}
-        ),
-        digest=digest,
-        lease_id="expired",
-        ttl=300,
+        evidence=result_evidence(identity=first, owner="expired", digest=digest),
     )
     await abort_result_identity(
         redis=upstash_client,
@@ -133,20 +126,33 @@ async def reserve(client: Redis, identity: str, owner: str, digest: str) -> str:
     """
     return await reserve_result_identity(
         redis=client,
-        key=identity_key(identity=identity),
-        reservation=json.dumps(
-            {
-                "status": "uploading",
-                "lease_id": owner,
-                "digest": digest,
-                "identity": identity,
-            }
-        ),
+        evidence=result_evidence(identity=identity, owner=owner, digest=digest),
+    )
+
+
+def result_evidence(identity: str, owner: str, digest: str) -> ResultEvidence:
+    """Create validated upload metadata for the public storage operations.
+
+    Args:
+        identity:
+            Logical result identity.
+        owner:
+            Owning lease.
+        digest:
+            Exact result bytes digest.
+
+    Returns:
+        Result evidence shared by reservation and completion.
+    """
+    return ResultEvidence(
+        identity=identity,
         digest=digest,
         lease_id=owner,
-        ttl=300,
-        reservations_key=result_reservations_key(lease_id=owner),
-        reservation_entry=json.dumps({"identity": identity, "digest": digest}),
+        issue_number=42,
+        language="da",
+        path=f"volunteer/submissions/{owner}/results/{digest}.json",
+        failed=0,
+        warnings=[],
     )
 
 
@@ -227,15 +233,16 @@ async def test_reservation_outcomes_and_atomic_cleanup(upstash_client: Redis) ->
         )
         == "busy"
     )
+    for owner, attempted_digest in (("foreign", digest), ("owner", "different")):
+        assert not await complete_result_identity(
+            redis=upstash_client,
+            evidence=result_evidence(
+                identity=first, owner=owner, digest=attempted_digest
+            ),
+        )
     assert await complete_result_identity(
         redis=upstash_client,
-        key=identity_key(identity=first),
-        reservation=json.dumps(
-            {"status": "uploaded", "lease_id": "owner", "digest": digest}
-        ),
-        digest=digest,
-        lease_id="owner",
-        ttl=300,
+        evidence=result_evidence(identity=first, owner="owner", digest=digest),
     )
     assert (
         await reserve(
