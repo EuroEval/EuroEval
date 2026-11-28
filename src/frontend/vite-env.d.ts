@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 
 interface ImportMetaEnv {
+  readonly PROD: boolean;
   readonly VITE_API_ORIGIN?: string;
 }
 
