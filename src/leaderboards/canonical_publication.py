@@ -678,7 +678,9 @@ class PublicationSession:
             "Fetching fresh remote metadata for %s candidate result files...",
             f"{len(candidates):,}",
         )
-        remote_fingerprints = self._remote_fingerprints(candidates=candidates)
+        remote_fingerprints = self._bucket_fingerprints(
+            paths=[path for path, _, _, _ in candidates]
+        )
         cached = self._cached_receipts()
         warm_paths = {
             path
@@ -1034,7 +1036,6 @@ class PublicationSession:
                 for path, _, content, _ in candidates
                 if path not in skip_paths
             )
-            inputs = iter(inputs)
             for index, (path, content) in enumerate(inputs):
                 local = root / str(index)
                 local.write_bytes(content)
@@ -1259,19 +1260,6 @@ class PublicationSession:
             raise PublicationError(f"Canary record found at canonical path {path}")
         if identity_from_eee_record(current_record) != identity:
             raise PublicationError(f"Canonical path collision at {path}")
-
-    def _remote_fingerprints(
-        self, candidates: list[tuple[str, ResultIdentity, bytes, dict[str, object]]]
-    ) -> dict[str, str] | None:
-        """Fetch fresh remote Xet fingerprints for candidate paths.
-
-        Args:
-            candidates: Validated publication candidates.
-
-        Returns:
-            Fingerprints for existing candidates, or None when metadata is unusable.
-        """
-        return self._bucket_fingerprints(paths=[path for path, _, _, _ in candidates])
 
     def _sources_with_pending(
         self, sources: t.Mapping[ResultIdentity, bytes] | None
