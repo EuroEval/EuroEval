@@ -1,7 +1,8 @@
 FROM node:24-slim AS index
 WORKDIR /index
-COPY package.json package-lock.json ./
-RUN npm ci --ignore-scripts
+RUN corepack enable && corepack prepare pnpm@10.8.1 --activate
+COPY package.json pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile --ignore-scripts
 COPY src/scripts/build-seo-files.mjs ./build-seo-files.mjs
 COPY src/frontend/csv/*_simplified.csv ./csv/
 RUN node --input-type=module -e 'import { promises as fs } from "node:fs"; \

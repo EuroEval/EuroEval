@@ -15,7 +15,10 @@ Python package with config in `pyproject.toml` and source code in `src/euroeval`
 
 Vue.js + Typescript + Vite frontend with configs in the repo root (e.g., `package.json`,
 `vite.config.ts`, `tsconfig.json`) and source code in `src/frontend`. Deployment is
-handled with Vercel.
+handled with Vercel. Manage all JavaScript packages and scripts with pnpm; do not use
+npm, npx, or another package manager. The repository pins pnpm in `package.json` and
+commits `pnpm-lock.yaml`. Install with `pnpm install --frozen-lockfile`; run scripts
+with `pnpm run <script>` and package binaries with `pnpm exec <command>`.
 
 To build and deploy the frontend to production, run `make frontend`. This builds the
 project with `vercel build --prod` and deploys it with
@@ -94,8 +97,9 @@ print `.env`; `.env` is the selected local secret store.
 ### Tests
 
 Python tests are in `tests` and can be run with `make test`. This takes a very long
-time, so prefer running tests for the modules you have changed. There are no frontend
-component tests.
+time, so prefer running tests for the modules you have changed. JavaScript API and script
+tests can be run with `pnpm run test:api` and `pnpm run test:scripts`. There are no
+frontend component tests.
 
 Only write tests for public functions and classes. Exercise private helpers through
 public interfaces; do not import them directly in tests.

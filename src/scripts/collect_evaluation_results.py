@@ -459,7 +459,8 @@ def deploy_to_vercel() -> bool:
             subprocess.run(cmd, check=True, cwd=REPO_ROOT)
         except FileNotFoundError:
             logger.error(
-                "`vercel` CLI not found on PATH. Install with `npm i -g vercel`."
+                "`vercel` CLI not found on PATH. Install with "
+                "`pnpm add --global vercel`."
             )
             return False
         except subprocess.CalledProcessError as e:
@@ -744,7 +745,9 @@ def preview_in_dev_server() -> bool:
             text=True,
         )
     except FileNotFoundError:
-        logger.error("`vercel` CLI not found on PATH. Install with `npm i -g vercel`.")
+        logger.error(
+            "`vercel` CLI not found on PATH. Install with `pnpm add --global vercel`."
+        )
         return False
 
     # Wait for dev server to start (watch for ready message or timeout)

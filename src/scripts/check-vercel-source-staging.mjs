@@ -21,7 +21,7 @@ export const REQUIRED_FILES = new Set([
   "index.html",
   "vite.config.js",
   "package.json",
-  "package-lock.json",
+  "pnpm-lock.yaml",
   "tsconfig.json",
   "tsconfig.node.json",
   "vercel.json",

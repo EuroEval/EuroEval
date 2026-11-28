@@ -62,12 +62,12 @@ setup-environment-variables-non-interactive:
 
 install-frontend: ## Install frontend dependencies
 	@echo "Installing frontend dependencies..."
-	@npm install
+	@pnpm install --frozen-lockfile
 	@echo "Installed frontend dependencies."
 
 install-vercel:
 	@if [ "$(shell which vercel)" = "" ]; then \
-		npm install -g vercel; \
+		pnpm add --global vercel; \
 		echo "Installed Vercel CLI."; \
 	fi
 
@@ -97,7 +97,7 @@ tree:  ## Print directory tree
 	@tree -a --gitignore -I .git .
 
 check:  ## Lint, format, and type-check the code
-	@npm run check:vercel-source
+	@pnpm run check:vercel-source
 	@git add . && uv run pre-commit run --all-files
 	@if command -v llama-server >/dev/null 2>&1 && pgrep -x llama-server >/dev/null; then \
 		echo "Running Slopo code duplication detection..."; \
