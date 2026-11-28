@@ -475,11 +475,7 @@ def validate_result_scope(entries: list[ResultEntry], lease: Lease) -> list[str]
             language=lease["language"],
         )
         covered = scope.get("covered_identity_suffixes", [])
-        narrowed = [
-            list(set(items) - set(covered))
-            for items in original
-            if set(items) - set(covered)
-        ]
+        narrowed = {frozenset(items) - frozenset(covered) for items in original}
         if (
             not _alternatives(value=original)
             or {frozenset(items) for items in original}
@@ -487,8 +483,7 @@ def validate_result_scope(entries: list[ResultEntry], lease: Lease) -> list[str]
             or len(set(covered)) != len(covered)
             or not set(covered) <= set(item for items in original for item in items)
             or any(set(items) <= set(covered) for items in original)
-            or {frozenset(items) for items in allowed}
-            != {frozenset(items) for items in narrowed}
+            or {frozenset(items) for items in allowed} != narrowed
         ):
             raise HTTPException(
                 status_code=503, detail="Narrowed scope does not match trusted policy."
