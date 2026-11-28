@@ -1,4 +1,4 @@
-"""Validation for submitted EuroEval Evaluation Exchange records."""
+"""Validation for submitted Every Eval Ever (EEE) records."""
 
 from __future__ import annotations
 
