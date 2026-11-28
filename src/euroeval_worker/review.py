@@ -248,7 +248,7 @@ def _request_reservation(
         raise ReviewError("VOLUNTEER_PROMOTION_SECRET is required")
     endpoint = os.environ.get(
         "VOLUNTEER_BROKER_RESERVATION_URL",
-        "https://euroeval.com/api/worker/promotion-lock",
+        "https://api.euroeval.com/api/worker/promotion-lock",
     )
     request_body: dict[str, object] = {
         "protocol_version": PROTOCOL_VERSION,
@@ -277,9 +277,10 @@ def _request_reservation(
     request = urllib.request.Request(
         endpoint,
         data=payload,
-        headers={"content-type": "application/json", "x-promotion-secret": secret},
+        headers={"content-type": "application/json"},
         method="POST",
     )
+    request.add_unredirected_header("x-promotion-secret", secret)
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             body = json.loads(response.read().decode("utf-8"))
@@ -333,7 +334,7 @@ def inspect_with_broker(
         raise ReviewError("VOLUNTEER_PROMOTION_SECRET is required")
     endpoint = os.environ.get(
         "VOLUNTEER_BROKER_PROMOTION_STATUS_URL",
-        "https://euroeval.com/api/worker/promotion-status",
+        "https://api.euroeval.com/api/worker/promotion-status",
     )
     payload = json.dumps(
         {
@@ -348,9 +349,10 @@ def inspect_with_broker(
     request = urllib.request.Request(
         endpoint,
         data=payload,
-        headers={"content-type": "application/json", "x-promotion-secret": secret},
+        headers={"content-type": "application/json"},
         method="POST",
     )
+    request.add_unredirected_header("x-promotion-secret", secret)
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             body: object = json.loads(response.read().decode("utf-8"))
@@ -404,7 +406,7 @@ def promote_with_broker(
     if not secret:
         raise ReviewError("VOLUNTEER_PROMOTION_SECRET is required")
     endpoint = os.environ.get(
-        "VOLUNTEER_BROKER_PROMOTION_URL", "https://euroeval.com/api/worker/promote"
+        "VOLUNTEER_BROKER_PROMOTION_URL", "https://api.euroeval.com/api/worker/promote"
     )
     payload = json.dumps(
         {
@@ -428,9 +430,10 @@ def promote_with_broker(
     request = urllib.request.Request(
         endpoint,
         data=payload,
-        headers={"content-type": "application/json", "x-promotion-secret": secret},
+        headers={"content-type": "application/json"},
         method="POST",
     )
+    request.add_unredirected_header("x-promotion-secret", secret)
     with urllib.request.urlopen(request, timeout=30) as response:
         body = json.loads(response.read().decode("utf-8"))
     if not isinstance(body, dict) or body.get("status") != outcome:
