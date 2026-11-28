@@ -2078,12 +2078,8 @@ def _request_reservation(
         raise ReviewError("Broker did not return a promotion reservation token")
     if reservation_token is not None:
         return token
-    decision_reviewer = (
-        body.get("decision_reviewer") if isinstance(body, dict) else None
-    )
-    decision_created_at = (
-        body.get("decision_created_at") if isinstance(body, dict) else None
-    )
+    decision_reviewer = body.get("decision_reviewer")
+    decision_created_at = body.get("decision_created_at")
     if not isinstance(decision_reviewer, str) or not decision_reviewer:
         raise ReviewError("Broker did not return a decision reviewer")
     if not isinstance(decision_created_at, str) or not decision_created_at:
