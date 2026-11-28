@@ -824,6 +824,9 @@ class VolunteerReviewer:
     ) -> BrokerReservationResult:
         """Reserve the decision through the broker or locally.
 
+        Local reservations retain recoverable prior decision metadata, otherwise
+        using the supplied reviewer and fixed epoch timestamp.
+
         Args:
             report:
                 Submission report being decided.
@@ -885,8 +888,26 @@ class VolunteerReviewer:
                 evidence,
                 known_digest,
             )
-        return _local_reservation(
-            reviewer=reviewer, existing=existing[0][1] if existing else None
+        existing_content = existing[0][1] if existing else None
+        if existing_content is not None:
+            decision = _load_object(
+                content=existing_content, context="existing volunteer decision artifact"
+            )
+            existing_reviewer = decision.get("reviewer")
+            existing_created_at = decision.get("decided_at")
+            if isinstance(existing_reviewer, str) and isinstance(
+                existing_created_at, str
+            ):
+                return BrokerReservationResult(
+                    token="local-test-reservation",
+                    decision_reviewer=existing_reviewer,
+                    decision_created_at=existing_created_at,
+                    decision_digest=_digest(existing_content),
+                )
+        return BrokerReservationResult(
+            token="local-test-reservation",
+            decision_reviewer=reviewer,
+            decision_created_at=_LOCAL_DECISION_CREATED_AT,
         )
 
     def _write_completion_receipt(
@@ -1730,39 +1751,6 @@ def _predecessor_path(submission_id: str, digest: str | None) -> str:
     if digest is None:
         raise ReviewError("Replacement predecessor digest is missing")
     return f"volunteer/predecessors/{submission_id}/{digest}.json"
-
-
-def _local_reservation(
-    reviewer: str, existing: bytes | None
-) -> BrokerReservationResult:
-    """Create a deterministic local reservation for tests or local use.
-
-    Args:
-        reviewer: Reviewer login to bind when no prior decision exists.
-        existing: Existing decision bytes, if present.
-
-    Returns:
-        A local reservation token plus prior decision metadata when recoverable;
-        otherwise the supplied reviewer and fixed epoch timestamp.
-    """
-    if existing is not None:
-        decision = _load_object(
-            content=existing, context="existing volunteer decision artifact"
-        )
-        existing_reviewer = decision.get("reviewer")
-        existing_created_at = decision.get("decided_at")
-        if isinstance(existing_reviewer, str) and isinstance(existing_created_at, str):
-            return BrokerReservationResult(
-                token="local-test-reservation",
-                decision_reviewer=existing_reviewer,
-                decision_created_at=existing_created_at,
-                decision_digest=_digest(existing),
-            )
-    return BrokerReservationResult(
-        token="local-test-reservation",
-        decision_reviewer=reviewer,
-        decision_created_at=_LOCAL_DECISION_CREATED_AT,
-    )
 
 
 def _promotion_evidence(report: ReviewReport) -> list[dict[str, str]]:
