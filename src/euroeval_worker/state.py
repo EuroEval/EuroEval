@@ -502,13 +502,9 @@ class StateStore:
                 raise RuntimeError(
                     "cannot record failure for a missing or different lease"
                 )
-            updated = ActiveLease(
-                lease=active.lease,
-                records=active.records,
-                github_login=active.github_login,
-                finalised_submission_id=active.finalised_submission_id,
+            updated = dataclasses.replace(
+                active,
                 evaluation_failures=active.evaluation_failures + 1,
-                managed_image_digest=active.managed_image_digest,
                 release_pending=(
                     active.release_pending
                     or active.evaluation_failures + 1 >= max_failures
@@ -533,18 +529,7 @@ class StateStore:
             if active is None or active.lease.lease_id != lease.lease_id:
                 raise RuntimeError("cannot renew a missing or different active lease")
             self._atomic_write(
-                self.active_path,
-                _active_dict(
-                    ActiveLease(
-                        lease=lease,
-                        records=active.records,
-                        github_login=active.github_login,
-                        finalised_submission_id=active.finalised_submission_id,
-                        evaluation_failures=active.evaluation_failures,
-                        release_pending=active.release_pending,
-                        managed_image_digest=active.managed_image_digest,
-                    )
-                ),
+                self.active_path, _active_dict(dataclasses.replace(active, lease=lease))
             )
 
     def save_auth(self, credential: str, github_login: str) -> None:
@@ -642,16 +627,9 @@ def _active_dict(active: ActiveLease) -> JsonObject:
     Returns:
             The JSON-compatible active state.
     """
-    lease = dataclasses.asdict(active.lease)
-    return {
-        "lease": lease,
-        "records": [dataclasses.asdict(record) for record in active.records],
-        "github_login": active.github_login,
-        "finalised_submission_id": active.finalised_submission_id,
-        "evaluation_failures": active.evaluation_failures,
-        "release_pending": active.release_pending,
-        "managed_image_digest": active.managed_image_digest,
-    }
+    value = dataclasses.asdict(active)
+    value["records"] = list(value["records"])
+    return value
 
 
 def _pending_from_dict(value: object) -> PendingRecord:
