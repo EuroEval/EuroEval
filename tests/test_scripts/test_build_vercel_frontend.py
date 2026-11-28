@@ -1,127 +1,165 @@
-"""Tests for production-versioned Vercel frontend builds."""
+"""Production build preparation without contacting Vercel."""
 
+import json
 import subprocess
 from pathlib import Path
 
 import pytest
 
-import src.scripts.build_vercel_frontend as build
+from src.scripts import build_vercel_frontend as build
 
 
-def test_build_refreshes_stale_configuration_and_restores_generated_files(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("outcome", ["success", "build_failure", "wrong_proxy"])
+def test_build_prepares_proxy_and_restores_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outcome: str
 ) -> None:
-    """A stale local file is refreshed before production policies are generated.
+    """Use production authority, verify output, and restore every source artifact.
 
     Args:
         monkeypatch:
-            Pytest fixture for replacing subprocess calls and changing directories.
+            Isolated environment and subprocess adapter.
         tmp_path:
-            Temporary directory for isolated Vercel configuration and policies.
+            Temporary project.
+        outcome:
+            External build outcome.
     """
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".vercel").mkdir()
-    (tmp_path / ".vercel/.env.production.local").write_text(
-        "PRIVATE=must-not-be-printed\n", encoding="utf-8"
-    )
-    original = _write_policies(tmp_path)
-    commands: list[list[str]] = []
+    monkeypatch.delenv("EUROEVAL_VERSION", raising=False)
+    originals = {
+        Path(
+            "vercel.json"
+        ): b'{"rewrites":[{"source":"/(.*)","destination":"/index.html"}]}'
+    }
+    originals.update({path: b"development-policy" for path in build.POLICY_PATHS})
+    for path, content in originals.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
 
-    def fake_run(
-        command: list[str], *, check: bool, **kwargs: object
-    ) -> subprocess.CompletedProcess[str]:
-        """Record commands and emulate a refreshed production config.
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        """Model production config, policy generation and emitted build output.
 
         Args:
             command:
-                Subprocess command under test.
-            check:
-                Whether a failed process raises an exception.
+                External command.
             kwargs:
-                Additional subprocess options.
+                Subprocess options.
 
         Returns:
-            A successful process result.
+            External process completion.
+
+        Raises:
+            AssertionError:
+                For unexpected commands.
         """
-        commands.append(command)
         if command[:3] == ["vercel", "env", "pull"]:
-            Path(command[3]).write_text("EUROEVAL_VERSION=18.4.0\n", encoding="utf-8")
-        if "generate_volunteer_scope_policy.py" in command:
+            path = Path(command[3])
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                "EUROEVAL_VERSION=18.4.0\nEUROEVAL_API_ORIGIN=https://backend.example\n"
+            )
+        elif "src/scripts/generate_volunteer_scope_policy.py" in command:
             assert command[-1] == "18.4.0"
             for path in build.POLICY_PATHS:
-                (tmp_path / path).write_text("production-policy", encoding="utf-8")
-        return subprocess.CompletedProcess(command, 0, "", "")
+                path.write_text("production-policy")
+        elif command == ["vercel", "build", "--prod", "--yes"]:
+            prepared = json.loads(Path("vercel.json").read_text())
+            assert prepared["rewrites"][0] == {
+                "source": "/api/:path*",
+                "destination": "https://backend.example/api/:path*",
+            }
+            destination = (
+                "https://wrong.example"
+                if outcome == "wrong_proxy"
+                else "https://backend.example"
+            )
+            output = Path(".vercel/output/config.json")
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(
+                json.dumps(
+                    {
+                        "version": 3,
+                        "routes": [
+                            {"handle": "filesystem"},
+                            {
+                                "src": r"^/api(?:/((?:[^/]+?)(?:/(?:[^/]+?))*))?$",
+                                "dest": destination + "/api/$1",
+                                "check": True,
+                            },
+                            {
+                                "src": "^(?:/(.*))$",
+                                "dest": "/index.html",
+                                "check": True,
+                            },
+                        ],
+                    }
+                )
+            )
+            return subprocess.CompletedProcess(
+                command, 9 if outcome == "build_failure" else 0
+            )
+        else:
+            raise AssertionError(command)
+        return subprocess.CompletedProcess(command, 0)
 
-    monkeypatch.setattr(build.subprocess, "run", fake_run)
-
-    assert build.main() == 0
-    assert commands[0] == [
-        "vercel",
-        "env",
-        "pull",
-        ".vercel/.env.production.local",
-        "--environment=production",
-        "--yes",
-    ]
-    assert commands[-1] == ["vercel", "build", "--prod", "--yes"]
-    assert [(tmp_path / path).read_bytes() for path in build.POLICY_PATHS] == original
+    monkeypatch.setattr(build.subprocess, "run", run)
+    assert build.main() == {"success": 0, "build_failure": 9, "wrong_proxy": 1}[outcome]
+    assert {path: path.read_bytes() for path in originals} == originals
 
 
-def _write_policies(tmp_path: Path) -> list[bytes]:
-    """Create isolated policy artifacts and return their original contents.
-
-    Args:
-        tmp_path:
-            Temporary directory containing the test repository.
-
-    Returns:
-        Original policy file contents.
-    """
-    original = []
-    for path in build.POLICY_PATHS:
-        target = tmp_path / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("development-policy", encoding="utf-8")
-        original.append(target.read_bytes())
-    return original
-
-
-def test_build_rejects_override_that_differs_from_production(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "version-mismatch",
+        None,
+        "http://backend.example",
+        "https://euroeval.com:443",
+        "https://www.euroeval.com.",
+        "https://user@backend.example",
+        "https://backend.example/path",
+        "https://backend.example:99999",
+        "https://backend.example?token=x",
+    ],
+)
+def test_invalid_backend_stops_before_build(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, origin: str | None
 ) -> None:
-    """An explicit publish version cannot contradict production configuration.
+    """Do not generate or build with missing, looping or malformed backend authority.
 
     Args:
         monkeypatch:
-            Pytest fixture for replacing subprocess calls and changing directories.
+            Isolated environment and external adapter.
         tmp_path:
-            Temporary directory for isolated Vercel configuration.
+            Empty project.
+        origin:
+            Invalid production origin.
     """
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".vercel").mkdir()
-    monkeypatch.setenv("EUROEVAL_VERSION", "18.5.0")
-    original = _write_policies(tmp_path)
+    monkeypatch.delenv("EUROEVAL_VERSION", raising=False)
 
-    def fake_run(
-        command: list[str], *, check: bool, **kwargs: object
-    ) -> subprocess.CompletedProcess[str]:
-        """Write the authoritative production version during pull.
+    if origin == "version-mismatch":
+        monkeypatch.setenv("EUROEVAL_VERSION", "18.5.0")
+        origin = "https://backend.example"
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        """Expose only production environment retrieval.
 
         Args:
             command:
-                Subprocess command under test.
-            check:
-                Whether a failed process raises an exception.
+                Expected environment retrieval.
             kwargs:
-                Additional subprocess options.
+                Subprocess options.
 
         Returns:
-            A successful process result.
+            Successful configuration retrieval.
         """
-        Path(command[3]).write_text("EUROEVAL_VERSION=18.4.0\n", encoding="utf-8")
-        return subprocess.CompletedProcess(command, 0, "", "")
+        assert command[:3] == ["vercel", "env", "pull"]
+        path = Path(command[3])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "EUROEVAL_VERSION=18.4.0\n"
+            + (f"EUROEVAL_API_ORIGIN={origin}\n" if origin else "")
+        )
+        return subprocess.CompletedProcess(command, 0)
 
-    monkeypatch.setattr(build.subprocess, "run", fake_run)
-
+    monkeypatch.setattr(build.subprocess, "run", run)
     assert build.main() == 1
-    assert [(tmp_path / path).read_bytes() for path in build.POLICY_PATHS] == original

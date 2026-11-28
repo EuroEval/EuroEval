@@ -7,7 +7,6 @@ import json
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 from upstash_redis.asyncio import Redis
 
 from euroeval_api.app import create_app
@@ -128,24 +127,29 @@ async def test_release_removes_only_owned_assignment(
     outbound = httpx.AsyncClient(transport=httpx.MockTransport(provider))
     app = create_app(http_client=outbound)
     app.state.redis = upstash_client
-    client = TestClient(app)
-    response = client.post(
-        "/api/worker/release",
-        headers={"Authorization": f"Bearer {credential}"},
-        json={"protocol_version": PROTOCOL_VERSION, "lease_id": lease["lease_id"]},
-    )
-    assert response.status_code == 200, response.text
-    assert [item["login"] for item in issue["assignees"]] == ["manual-user"]
-    signed = parse_volunteer_marker(body=issue["body"])
-    assert signed is not None
-    assert verify_volunteer_marker(issue_number=741, marker=signed)
-    assert signed["public_assignees"] == ["worker-login"]
-    assert not signed["leases"]
-    released = await get_lease_by_id(redis=upstash_client, lease_id=lease["lease_id"])
-    assert released is not None and released.get("released") is True
-    heartbeat = client.post(
-        "/api/worker/heartbeat",
-        headers={"Authorization": f"Bearer {credential}"},
-        json={"protocol_version": PROTOCOL_VERSION, "lease_id": lease["lease_id"]},
-    )
-    assert heartbeat.status_code == 409
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.post(
+            "/api/worker/release",
+            headers={"Authorization": f"Bearer {credential}"},
+            json={"protocol_version": PROTOCOL_VERSION, "lease_id": lease["lease_id"]},
+        )
+        assert response.status_code == 200, response.text
+        assert [item["login"] for item in issue["assignees"]] == ["manual-user"]
+        signed = parse_volunteer_marker(body=issue["body"])
+        assert signed is not None
+        assert verify_volunteer_marker(issue_number=741, marker=signed)
+        assert "worker-login" not in signed.get("public_assignees", [])
+        assert not signed["leases"]
+        released = await get_lease_by_id(
+            redis=upstash_client, lease_id=lease["lease_id"]
+        )
+        assert released is not None and released.get("released") is True
+        heartbeat = await client.post(
+            "/api/worker/heartbeat",
+            headers={"Authorization": f"Bearer {credential}"},
+            json={"protocol_version": PROTOCOL_VERSION, "lease_id": lease["lease_id"]},
+        )
+        assert heartbeat.status_code == 409
+    await outbound.aclose()

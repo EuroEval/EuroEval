@@ -1,9 +1,15 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import {
-  listOpenEvalIssues,
-  toQueueEntry,
-} from "../../src/frontend/services/github.ts";
+import { createServer } from "vite";
+
+const vite = await createServer({
+  configFile: false,
+  server: { middlewareMode: true, hmr: false, watch: null },
+});
+after(() => vite.close());
+const { listOpenEvalIssues, toQueueEntry } = await vite.ssrLoadModule(
+  "/src/frontend/services/github.ts",
+);
 
 const issue = {
   number: 42,
