@@ -30,13 +30,12 @@ def test_build_prepares_proxy_and_restores_source(
             "vercel.json"
         ): b'{"rewrites":[{"source":"/(.*)","destination":"/index.html"}]}'
     }
-    originals.update({path: b"development-policy" for path in build.POLICY_PATHS})
     for path, content in originals.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
 
     def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        """Model production config, policy generation and emitted build output.
+        """Model production config and emitted build output.
 
         Args:
             command:
@@ -57,10 +56,6 @@ def test_build_prepares_proxy_and_restores_source(
             path.write_text(
                 "EUROEVAL_VERSION=18.4.0\nEUROEVAL_API_ORIGIN=https://backend.example\n"
             )
-        elif "src/scripts/generate_volunteer_scope_policy.py" in command:
-            assert command[-1] == "18.4.0"
-            for path in build.POLICY_PATHS:
-                path.write_text("production-policy")
         elif command == ["vercel", "build", "--prod", "--yes"]:
             prepared = json.loads(Path("vercel.json").read_text())
             assert prepared["rewrites"][0] == {
@@ -109,7 +104,6 @@ def test_build_prepares_proxy_and_restores_source(
 @pytest.mark.parametrize(
     "origin",
     [
-        "version-mismatch",
         None,
         "http://backend.example",
         "https://euroeval.com:443",
@@ -134,11 +128,6 @@ def test_invalid_backend_stops_before_build(
             Invalid production origin.
     """
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("EUROEVAL_VERSION", raising=False)
-
-    if origin == "version-mismatch":
-        monkeypatch.setenv("EUROEVAL_VERSION", "18.5.0")
-        origin = "https://backend.example"
 
     def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         """Expose only production environment retrieval.

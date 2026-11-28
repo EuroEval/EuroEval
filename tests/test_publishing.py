@@ -213,13 +213,11 @@ def test_publish_wrapper_orders_all_stages_and_stops_on_release_failure(
         i for i, line in enumerate(commands) if 'package name = "ScandEval"' in line
     )
     dev = next(i for i, line in enumerate(commands) if "--add-dev" in line)
-    sync = next(
-        i for i, line in enumerate(commands) if "sync-production-version" in line
-    )
     frontend = next(
         i for i, line in enumerate(commands) if "deploy_vercel_frontend.py" in line
     )
-    assert euro < scandeval < release < sync < frontend < dev
+    assert euro < scandeval < release < frontend < dev
+    assert not any("sync-production-version" in line for line in commands)
     assert "--release-only 18.4.0" in commands[release]
     assert (tmp_path / "src/euroeval").is_dir()
     assert not (tmp_path / "src/scandeval").exists()
