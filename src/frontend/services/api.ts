@@ -23,7 +23,7 @@ function resolveApiOrigin(configured: string | undefined): string {
   }
   if (
     !import.meta.env.PROD &&
-    !["localhost", "127.0.0.1", "::1"].includes(url.hostname)
+    !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
   ) {
     throw new Error(
       "VITE_API_ORIGIN may only override development with a local origin.",

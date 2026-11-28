@@ -46,7 +46,10 @@ def test_cors_allows_public_sites_and_rejects_hostile_preflights(
         assert actual.json() == {"ok": True}
         assert actual.headers["access-control-allow-origin"] == origin
         assert actual.headers.get_list("access-control-allow-origin") == [origin]
-        assert actual.headers.get_list("vary").count("Origin") == 1
+        assert [
+            value.lower()
+            for value in actual.headers.get_list("vary", split_commas=True)
+        ].count("origin") == 1
         assert "access-control-allow-credentials" not in actual.headers
 
     hostile_method = client.options(
