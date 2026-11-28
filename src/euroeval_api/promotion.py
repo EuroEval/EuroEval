@@ -8,6 +8,7 @@ import re
 import secrets
 import time
 import typing as t
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Request
@@ -30,6 +31,98 @@ _TTL = 48 * 3600
 _TERMINAL_TTL = 30 * 86400
 
 
+def _key(number: int, submission_id: str) -> str:
+    """Locate the existing Node-compatible reservation key.
+
+    Args:
+        number:
+            Issue number.
+        submission_id:
+            Immutable submission identifier.
+
+    Returns:
+        Reservation key.
+    """
+    return f"euroeval:worker:promotion:{number}:{submission_id}"
+
+
+def _metadata(body: dict[str, object], require_digest: bool = False) -> None:
+    """Validate optional immutable decision provenance without conflating null/absent.
+
+    Args:
+        body:
+            Reviewer evidence.
+        require_digest (optional):
+            Require a bound digest, defaulting to false.
+
+    Raises:
+        HTTPException:
+            If provenance is malformed or obsolete nonces are supplied.
+    """
+    digest = body.get("decision_digest")
+    if (require_digest or "decision_digest" in body) and (
+        not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+    ):
+        raise HTTPException(
+            status_code=400, detail="decision_digest must be a SHA256 digest."
+        )
+    for name in ("reviewer", "decision_reviewer"):
+        if name in body and (
+            not isinstance(body[name], str) or not t.cast(str, body[name]).strip()
+        ):
+            raise HTTPException(status_code=400, detail="Reviewer metadata is invalid.")
+    created = body.get("decision_created_at")
+    if "decision_created_at" in body and (
+        not isinstance(created, str)
+        or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T.*Z", created)
+    ):
+        raise HTTPException(
+            status_code=400, detail="Original decision timestamp is invalid."
+        )
+    if ("decision_reviewer" in body) != (
+        "decision_created_at" in body
+    ) or "decision_nonce" in body:
+        raise HTTPException(
+            status_code=400,
+            detail="Original metadata must be paired; decision_nonce is obsolete.",
+        )
+
+
+async def _request(request: Request) -> dict[str, object]:
+    """Authenticate and validate common promotion routing fields.
+
+    Args:
+        request:
+            Incoming reviewer request.
+
+    Returns:
+        Protocol-validated body with an integral issue number.
+
+    Raises:
+        HTTPException:
+            If common fields are absent or malformed.
+    """
+    promotion_secret(request=request)
+    body = await read_json(request=request, limit=128 * 1024)
+    require_protocol(body=body)
+    number = body.get("issue_number")
+    if (
+        isinstance(number, bool)
+        or not isinstance(number, int | float)
+        or not 1 <= number <= 2**53 - 1
+        or int(number) != number
+        or not isinstance(body.get("submission_id"), str)
+        or not body["submission_id"]
+        or body.get("outcome") not in ("accepted", "rejected")
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="issue_number, submission_id and outcome are required.",
+        )
+    body["issue_number"] = int(number)
+    return body
+
+
 class PromotionPlan(t.TypedDict):
     """Signed review projection and its remaining assignment requirements."""
 
@@ -47,6 +140,80 @@ class PromotionRecord(t.TypedDict):
     digest: str
 
 
+def parse_promotion_records(value: object) -> list[PromotionRecord]:
+    """Validate canonical paths and unique identity-bound digests.
+
+    Args:
+        value:
+            Reviewer-supplied record evidence.
+
+    Returns:
+        Deterministically ordered, normalised records.
+
+    Raises:
+        HTTPException:
+            If evidence is malformed, unsafe or duplicates a canonical destination.
+    """
+    if not isinstance(value, list) or not 1 <= len(value) <= 1024:
+        raise HTTPException(
+            status_code=400, detail="records must contain 1 to 1024 items."
+        )
+    result: list[PromotionRecord] = []
+    for record in value:
+        if not isinstance(record, dict):
+            raise HTTPException(status_code=400, detail="Invalid promotion record.")
+        identity, path, digest = (
+            record.get(name) for name in ("identity", "canonical_path", "digest")
+        )
+        if (
+            not isinstance(identity, str)
+            or not 1 <= len(identity) <= 4096
+            or not isinstance(path, str)
+            or len(path) > 1024
+            or "\\" in path
+            or len(path.split("/")) != 2
+            or any(part in {"", ".", ".."} for part in path.split("/"))
+            or any(ord(char) < 32 for char in path)
+            or not isinstance(digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Promotion records require safe paths and SHA256 digests.",
+            )
+        try:
+            parts: object = json.loads(identity)
+        except ValueError:
+            parts = None
+        if (
+            not isinstance(parts, list)
+            or len(parts) != 4
+            or not all(isinstance(item, str) and item for item in parts[:2])
+            or not all(item is None or isinstance(item, bool) for item in parts[2:])
+        ):
+            raise HTTPException(status_code=400, detail="Invalid promotion identity.")
+        split = "val" if parts[2] is True else "test" if parts[2] is False else "none"
+        shot = (
+            "fewshot"
+            if parts[3] is True
+            else "zeroshot"
+            if parts[3] is False
+            else "none"
+        )
+        expected = (
+            f"{parts[0].replace('/', '_')}/{parts[1].replace('/', '_')}"
+            f"__{split}__{shot}.json"
+        )
+        if path != expected:
+            raise HTTPException(
+                status_code=400, detail="Promotion path does not match its identity."
+            )
+        result.append({"identity": identity, "canonical_path": path, "digest": digest})
+    if len({item["canonical_path"] for item in result}) != len(result):
+        raise HTTPException(status_code=409, detail="Promotion paths are not unique.")
+    return sorted(result, key=lambda item: item["identity"])
+
+
 @router.post("/api/worker/promote")
 async def promote(request: Request) -> JSONResponse:
     """Commit a reviewer decision only under its immutable reservation and mutex.
@@ -62,26 +229,24 @@ async def promote(request: Request) -> JSONResponse:
         HTTPException:
             If decision evidence, assignment or signed ownership changes.
     """
-    body = await _request(request=request)
-    _metadata(body=body, require_digest=True)
-    records = parse_promotion_records(value=body.get("records"))
+    context = await PromotionContext.from_request(request=request, require_digest=True)
+    body, records = context.body, context.records
     token = body.get("reservation_token")
     if not isinstance(token, str) or not token:
         raise HTTPException(status_code=400, detail="reservation_token is required.")
-    number = t.cast(int, body["issue_number"])
-    submission_id = t.cast(str, body["submission_id"])
-    redis = await get_redis(request=request)
+    number, submission_id, redis = (
+        context.number,
+        context.submission_id,
+        context.redis,
+    )
     reservation = t.cast(
-        Reservation | None,
-        await state.redis_get_json(
-            redis=redis, key=_key(number=number, submission_id=submission_id)
-        ),
+        Reservation | None, await state.redis_get_json(redis=redis, key=context.key())
     )
     if reservation is None or reservation["token"] != token:
         raise HTTPException(
             status_code=409, detail="Promotion reservation is absent or differs."
         )
-    _same(existing=reservation, body=body, records=records, require_digest=True)
+    context.require_same(existing=reservation, require_digest=True)
     if (
         reservation["outcome"] == "accepted"
         and reservation["status"] != "terminal"
@@ -254,21 +419,6 @@ def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
-def _key(number: int, submission_id: str) -> str:
-    """Locate the existing Node-compatible reservation key.
-
-    Args:
-        number:
-            Issue number.
-        submission_id:
-            Immutable submission identifier.
-
-    Returns:
-        Reservation key.
-    """
-    return f"euroeval:worker:promotion:{number}:{submission_id}"
-
-
 def _marker(number: int, body: str | None) -> markers.VolunteerMarker:
     """Require issue-bound signed review evidence.
 
@@ -293,157 +443,6 @@ def _marker(number: int, body: str | None) -> markers.VolunteerMarker:
             status_code=409, detail="Issue ownership marker is missing or unsigned."
         )
     return marker
-
-
-def _metadata(body: dict[str, object], require_digest: bool = False) -> None:
-    """Validate optional immutable decision provenance without conflating null/absent.
-
-    Args:
-        body:
-            Reviewer evidence.
-        require_digest (optional):
-            Require a bound digest, defaulting to false.
-
-    Raises:
-        HTTPException:
-            If provenance is malformed or obsolete nonces are supplied.
-    """
-    digest = body.get("decision_digest")
-    if (require_digest or "decision_digest" in body) and (
-        not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
-    ):
-        raise HTTPException(
-            status_code=400, detail="decision_digest must be a SHA256 digest."
-        )
-    for name in ("reviewer", "decision_reviewer"):
-        if name in body and (
-            not isinstance(body[name], str) or not t.cast(str, body[name]).strip()
-        ):
-            raise HTTPException(status_code=400, detail="Reviewer metadata is invalid.")
-    created = body.get("decision_created_at")
-    if "decision_created_at" in body and (
-        not isinstance(created, str)
-        or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T.*Z", created)
-    ):
-        raise HTTPException(
-            status_code=400, detail="Original decision timestamp is invalid."
-        )
-    if ("decision_reviewer" in body) != (
-        "decision_created_at" in body
-    ) or "decision_nonce" in body:
-        raise HTTPException(
-            status_code=400,
-            detail="Original metadata must be paired; decision_nonce is obsolete.",
-        )
-
-
-async def _request(request: Request) -> dict[str, object]:
-    """Authenticate and validate common promotion routing fields.
-
-    Args:
-        request:
-            Incoming reviewer request.
-
-    Returns:
-        Protocol-validated body with an integral issue number.
-
-    Raises:
-        HTTPException:
-            If common fields are absent or malformed.
-    """
-    promotion_secret(request=request)
-    body = await read_json(request=request, limit=128 * 1024)
-    require_protocol(body=body)
-    number = body.get("issue_number")
-    if (
-        isinstance(number, bool)
-        or not isinstance(number, int | float)
-        or not 1 <= number <= 2**53 - 1
-        or int(number) != number
-        or not isinstance(body.get("submission_id"), str)
-        or not body["submission_id"]
-        or body.get("outcome") not in ("accepted", "rejected")
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="issue_number, submission_id and outcome are required.",
-        )
-    body["issue_number"] = int(number)
-    return body
-
-
-def parse_promotion_records(value: object) -> list[PromotionRecord]:
-    """Validate canonical paths and unique identity-bound digests.
-
-    Args:
-        value:
-            Reviewer-supplied record evidence.
-
-    Returns:
-        Deterministically ordered, normalised records.
-
-    Raises:
-        HTTPException:
-            If evidence is malformed, unsafe or duplicates a canonical destination.
-    """
-    if not isinstance(value, list) or not 1 <= len(value) <= 1024:
-        raise HTTPException(
-            status_code=400, detail="records must contain 1 to 1024 items."
-        )
-    result: list[PromotionRecord] = []
-    for record in value:
-        if not isinstance(record, dict):
-            raise HTTPException(status_code=400, detail="Invalid promotion record.")
-        identity, path, digest = (
-            record.get(name) for name in ("identity", "canonical_path", "digest")
-        )
-        if (
-            not isinstance(identity, str)
-            or not 1 <= len(identity) <= 4096
-            or not isinstance(path, str)
-            or len(path) > 1024
-            or "\\" in path
-            or len(path.split("/")) != 2
-            or any(part in {"", ".", ".."} for part in path.split("/"))
-            or any(ord(char) < 32 for char in path)
-            or not isinstance(digest, str)
-            or not re.fullmatch(r"[0-9a-f]{64}", digest)
-        ):
-            raise HTTPException(
-                status_code=400,
-                detail="Promotion records require safe paths and SHA256 digests.",
-            )
-        try:
-            parts: object = json.loads(identity)
-        except ValueError:
-            parts = None
-        if (
-            not isinstance(parts, list)
-            or len(parts) != 4
-            or not all(isinstance(item, str) and item for item in parts[:2])
-            or not all(item is None or isinstance(item, bool) for item in parts[2:])
-        ):
-            raise HTTPException(status_code=400, detail="Invalid promotion identity.")
-        split = "val" if parts[2] is True else "test" if parts[2] is False else "none"
-        shot = (
-            "fewshot"
-            if parts[3] is True
-            else "zeroshot"
-            if parts[3] is False
-            else "none"
-        )
-        expected = (
-            f"{parts[0].replace('/', '_')}/{parts[1].replace('/', '_')}"
-            f"__{split}__{shot}.json"
-        )
-        if path != expected:
-            raise HTTPException(
-                status_code=400, detail="Promotion path does not match its identity."
-            )
-        result.append({"identity": identity, "canonical_path": path, "digest": digest})
-    if len({item["canonical_path"] for item in result}) != len(result):
-        raise HTTPException(status_code=409, detail="Promotion paths are not unique.")
-    return sorted(result, key=lambda item: item["identity"])
 
 
 def promotion_plan(
@@ -560,15 +559,14 @@ async def reserve(request: Request) -> JSONResponse:
         HTTPException:
             If evidence, immutable binding or issue ownership conflicts.
     """
-    body = await _request(request=request)
-    number, submission_id = (
-        t.cast(int, body["issue_number"]),
-        t.cast(str, body["submission_id"]),
+    context = await PromotionContext.from_request(request=request, require_digest=False)
+    body, records = context.body, context.records
+    number, submission_id, redis = (
+        context.number,
+        context.submission_id,
+        context.redis,
     )
     outcome = t.cast(t.Literal["accepted", "rejected"], body["outcome"])
-    records = parse_promotion_records(value=body.get("records"))
-    _metadata(body=body)
-    redis = await get_redis(request=request)
     mutex = await state.acquire_renewable_issue_mutex(redis=redis, issue=number)
     if mutex is None:
         raise HTTPException(status_code=409, detail="Issue is busy; retry reservation.")
@@ -621,7 +619,7 @@ async def reserve(request: Request) -> JSONResponse:
                 detail="Reviewer or original decision metadata is required.",
             )
         if existing:
-            _same(existing=existing, body=body, records=records, require_digest=False)
+            context.require_same(existing=existing, require_digest=False)
             if (
                 "reservation_token" in body
                 and body["reservation_token"] != existing["token"]
@@ -744,23 +742,14 @@ async def status(request: Request) -> JSONResponse:
         HTTPException:
             If the persisted decision differs from the supplied evidence.
     """
-    body = await _request(request=request)
-    _metadata(body=body, require_digest=True)
-    records = parse_promotion_records(value=body.get("records"))
-    redis = await get_redis(request=request)
+    context = await PromotionContext.from_request(request=request, require_digest=True)
     existing = t.cast(
         Reservation | None,
-        await state.redis_get_json(
-            redis=redis,
-            key=_key(
-                number=t.cast(int, body["issue_number"]),
-                submission_id=t.cast(str, body["submission_id"]),
-            ),
-        ),
+        await state.redis_get_json(redis=context.redis, key=context.key()),
     )
     if existing is None:
         return JSONResponse({"protocol_version": PROTOCOL_VERSION, "status": "absent"})
-    _same(existing=existing, body=body, records=records, require_digest=True)
+    context.require_same(existing=existing, require_digest=True)
     if existing["status"] not in {"reserved", "terminal"}:
         raise HTTPException(
             status_code=409, detail="Promotion reservation evidence differs."
@@ -788,6 +777,62 @@ class Reservation(t.TypedDict):
     decision_digest: t.NotRequired[str]
     publication_owner: t.NotRequired[str]
     publication_bucket: t.NotRequired[str]
+
+
+@dataclass
+class PromotionContext:
+    """Validated request evidence shared by promotion route transitions."""
+
+    body: dict[str, object]
+    records: list[PromotionRecord]
+    redis: Redis
+    number: int
+    submission_id: str
+
+    @classmethod
+    async def from_request(
+        cls, request: Request, *, require_digest: bool
+    ) -> PromotionContext:
+        """Parse common evidence and acquire the authoritative Redis client.
+
+        Args:
+            request:
+                Authenticated reviewer request.
+            require_digest:
+                Whether the decision digest must already be bound.
+
+        Returns:
+            Validated request context.
+        """
+        body = await _request(request=request)
+        _metadata(body=body, require_digest=require_digest)
+        return cls(
+            body=body,
+            records=parse_promotion_records(value=body.get("records")),
+            redis=await get_redis(request=request),
+            number=t.cast(int, body["issue_number"]),
+            submission_id=t.cast(str, body["submission_id"]),
+        )
+
+    def key(self) -> str:
+        """Return the key for this submission's durable reservation."""
+        return _key(number=self.number, submission_id=self.submission_id)
+
+    def require_same(self, existing: Reservation, *, require_digest: bool) -> None:
+        """Reject evidence that differs from the immutable reservation.
+
+        Args:
+            existing:
+                Persisted reservation.
+            require_digest:
+                Whether an unbound digest is unacceptable.
+        """
+        _same(
+            existing=existing,
+            body=self.body,
+            records=self.records,
+            require_digest=require_digest,
+        )
 
 
 def _same(
