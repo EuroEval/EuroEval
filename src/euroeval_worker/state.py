@@ -421,7 +421,7 @@ class StateStore:
                 ),
             )
 
-    def _atomic_write(self, path: Path, value: JsonObject, mode: int = 0o600) -> None:
+    def _atomic_write(self, path: Path, value: JsonObject) -> None:
         """Atomic write.
 
         Args:
@@ -429,8 +429,6 @@ class StateStore:
                 Path.
             value:
                 Input value being decoded, validated, or serialised.
-            mode (optional):
-                Permissions to apply to the state file.
         """
         self.directory.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(f".{path.name}.tmp")
@@ -445,11 +443,11 @@ class StateStore:
             + "\n",
             encoding="utf-8",
         )
-        os.chmod(temporary, mode)
+        os.chmod(temporary, 0o600)
         with temporary.open("rb") as handle:
             os.fsync(handle.fileno())
         temporary.replace(path)
-        os.chmod(path, mode)
+        os.chmod(path, 0o600)
 
     def mark_release_pending(self, *, lease_id: str, github_login: str) -> bool:
         """Mark only the matching authenticated lease for terminal release.
@@ -542,9 +540,7 @@ class StateStore:
                 Verified account name associated with the broker credential.
         """
         self._atomic_write(
-            self.path,
-            {"credential": credential, "github_login": github_login},
-            mode=0o600,
+            self.path, {"credential": credential, "github_login": github_login}
         )
 
     def save_canary_corpus(self, *, digest: str, content: str) -> Path:
