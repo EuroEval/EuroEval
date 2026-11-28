@@ -47,7 +47,13 @@ def main() -> int:
     vercel_config = Path("vercel.json")
     original_vercel_config = vercel_config.read_bytes()
     try:
-        _prepare_routing_config(path=vercel_config, origin=backend_origin)
+        config = json.loads(vercel_config.read_text(encoding="utf-8"))
+        rewrites = config["rewrites"]
+        config["rewrites"] = [
+            {"source": "/api/:path*", "destination": f"{backend_origin}/api/:path*"},
+            *rewrites,
+        ]
+        vercel_config.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         build = subprocess.run(["vercel", "build", "--prod", "--yes"], check=False)
         if build.returncode:
             return build.returncode
@@ -60,24 +66,6 @@ def main() -> int:
         return 1
     finally:
         vercel_config.write_bytes(original_vercel_config)
-
-
-def _prepare_routing_config(*, path: Path, origin: str) -> None:
-    """Add the backend proxy before the existing SPA fallback.
-
-    Args:
-        path:
-            Temporary Vercel source configuration.
-        origin:
-            Validated backend origin.
-    """
-    config = json.loads(path.read_text(encoding="utf-8"))
-    rewrites = config["rewrites"]
-    config["rewrites"] = [
-        {"source": "/api/:path*", "destination": f"{origin}/api/:path*"},
-        *rewrites,
-    ]
-    path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
