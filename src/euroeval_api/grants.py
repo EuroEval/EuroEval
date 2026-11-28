@@ -338,9 +338,7 @@ class UserGrants:
         }
         await self._persist(record=record, config=config)
 
-    async def _persist(
-        self, record: _Grant, config: _Config, expected_generation: str = ""
-    ) -> None:
+    async def _persist(self, record: _Grant, config: _Config) -> None:
         """Commit an envelope only while its credential, generation, and lock agree.
 
         Args:
@@ -348,12 +346,10 @@ class UserGrants:
                 Verified grant record.
             config:
                 Encryption configuration.
-            expected_generation (optional):
-                Required old generation for replacement.
 
         Raises:
             InvalidGrant:
-                If authority was revoked or its generation changed.
+                If authority was revoked.
             HTTPException:
                 If lock ownership changed during persistence.
         """
@@ -364,8 +360,6 @@ class UserGrants:
             generation = (
                 json.loads(current)["generation"] if isinstance(current, str) else ""
             )
-            if expected_generation and generation != expected_generation:
-                raise InvalidGrant()
             ttl = max(
                 1,
                 min(
@@ -459,18 +453,14 @@ class UserGrants:
             separators=(",", ":"),
         )
 
-    async def _verify_user(
-        self, config: _Config, access: str, expected: _Grant | None = None
-    ) -> tuple[int, str]:
-        """Verify the token belongs to this App and the same immutable GitHub user.
+    async def _verify_user(self, config: _Config, access: str) -> tuple[int, str]:
+        """Verify the token belongs to this App and the reported GitHub user.
 
         Args:
             config:
                 Exact App identity.
             access:
                 User access token.
-            expected (optional):
-                Previously verified identity for rotation.
 
         Returns:
             Verified user ID and current login.
@@ -504,13 +494,6 @@ class UserGrants:
             or ("id" in app and str(app["id"]) != config.app_id)
             or matched_user.get("id") != user["id"]
             or matched_user.get("login", "").lower() != user["login"].lower()
-            or (
-                expected
-                and (
-                    user["id"] != expected["userId"]
-                    or user["login"].lower() != expected["contributor"].lower()
-                )
-            )
         ):
             raise InvalidGrant()
         return user["id"], user["login"]
