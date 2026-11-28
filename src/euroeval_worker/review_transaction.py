@@ -1053,6 +1053,7 @@ class VolunteerReviewer:
                 continue
             current = current_by_path[record.canonical_path]
             replace = False
+            conflict = None
             if current is not None and current != record.content:
                 try:
                     old = json.loads(current)
@@ -1077,10 +1078,6 @@ class VolunteerReviewer:
                         replace = True
                 except (TypeError, ValueError, UnresolvedResultConflictError) as error:
                     conflict = str(error)
-                else:
-                    conflict = None
-            else:
-                conflict = None
             observations.append(
                 CanonicalObservation(
                     identity=record.identity,
