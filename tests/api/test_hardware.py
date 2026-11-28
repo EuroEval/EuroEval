@@ -47,6 +47,21 @@ def test_selected_gpu_binds_explicit_index_and_uuid(index: int | float) -> None:
     )
 
 
+@pytest.mark.parametrize("index", [True, -1, 0.5, float("inf"), float(2**53)])
+def test_selected_gpu_rejects_invalid_inventory_indices(index: int | float) -> None:
+    """An inventory entry cannot legitimise an unsafe selected index."""
+    assert (
+        selected_gpu(
+            {
+                "gpus": [{"index": index, "uuid": "gpu"}],
+                "selected_gpu_index": index,
+                "selected_gpu_uuid": "gpu",
+            }
+        )
+        is None
+    )
+
+
 def test_unselected_gpu_uses_largest_available_memory() -> None:
     """Use the largest GPU when no GPU selection was requested."""
     hardware = {

@@ -36,13 +36,6 @@ class LeaseRecord(TypedDict):
     expires_at: str
 
 
-class ReservationRecord(TypedDict):
-    """Persisted result identity and byte digest."""
-
-    identity: str
-    digest: str
-
-
 async def abort_result_identity(
     redis: Redis, key: str, digest: str, lease_id: str
 ) -> None:

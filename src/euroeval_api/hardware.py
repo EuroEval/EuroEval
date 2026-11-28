@@ -56,7 +56,7 @@ def fits_gpu(
     )
 
 
-def _finite_number(value: object) -> bool:
+def _finite_number(value: object) -> t.TypeGuard[int | float]:
     """Return whether a value is a finite number, excluding booleans."""
     return (
         isinstance(value, (int, float))
@@ -79,7 +79,7 @@ def selected_gpu(hardware: c.Mapping[str, object]) -> dict[str, object] | None:
     uuid = hardware.get("selected_gpu_uuid")
     if (
         not isinstance(gpus, list)
-        or not _safe_index(index)
+        or not _safe_integer(index)
         or not isinstance(uuid, str)
         or not uuid
     ):
@@ -97,18 +97,23 @@ def selected_gpu(hardware: c.Mapping[str, object]) -> dict[str, object] | None:
     return gpu
 
 
-def _safe_index(value: object) -> bool:
-    """Return whether a value is a nonnegative JavaScript-safe integer."""
+def _safe_integer(value: object, minimum: int = 0) -> bool:
+    """Return whether a value is a safe integral number at least the minimum.
+
+    Args:
+        value:
+            Value to check.
+        minimum:
+            Inclusive lower bound.
+
+    Returns:
+        Whether the value is a JavaScript-safe integer.
+    """
     return (
         isinstance(value, (int, float))
         and not isinstance(value, bool)
-        and math.isfinite(value)
-        and value >= 0
-        and value.is_integer()
-        if isinstance(value, float)
-        else isinstance(value, int)
-        and not isinstance(value, bool)
-        and 0 <= value <= 2**53 - 1
+        and minimum <= value <= 2**53 - 1
+        and int(value) == value
     )
 
 
@@ -136,8 +141,8 @@ def valid_hardware(value: object) -> bool:
         or not 0 < utilisation <= 1
         or not isinstance(architecture, str)
         or not architecture.strip()
-        or not _safe_claim_integer(free_disk)
-        or not _safe_claim_integer(selected_index)
+        or not _safe_integer(free_disk)
+        or not _safe_integer(selected_index)
         or not isinstance(selected_uuid, str)
         or not selected_uuid
         or not isinstance(gpus, list)
@@ -153,36 +158,11 @@ def valid_hardware(value: object) -> bool:
         if (
             not isinstance(gpu.get("name"), str)
             or not isinstance(gpu.get("uuid"), str)
-            or not _safe_claim_integer(free_memory)
-            or not _safe_claim_integer(total_memory, minimum=1)
+            or not _safe_integer(free_memory)
+            or not _safe_integer(total_memory, minimum=1)
             or t.cast(int | float, free_memory) > t.cast(int | float, total_memory)
-            or ("index" in gpu and not _safe_claim_integer(gpu["index"]))
+            or ("index" in gpu and not _safe_integer(gpu["index"]))
         ):
             return False
 
     return selected_gpu(value) is not None
-
-
-def _safe_claim_integer(value: object, minimum: int = 0) -> bool:
-    """Return whether a value is a safe integral number at least the minimum.
-
-    Args:
-        value:
-            Value to check.
-        minimum:
-            Inclusive lower bound.
-
-    Returns:
-        Whether the value is a JavaScript-safe integer.
-    """
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-        and minimum <= value <= 2**53 - 1
-        and value.is_integer()
-        if isinstance(value, float)
-        else isinstance(value, int)
-        and not isinstance(value, bool)
-        and minimum <= value <= 2**53 - 1
-    )
