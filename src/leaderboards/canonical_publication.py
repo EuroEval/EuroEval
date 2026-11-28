@@ -1415,14 +1415,11 @@ class PublicationSession:
         current = self._download(path)
         if current != expected:
             raise PublicationError(f"Concurrent change detected for {path}")
-        self._upload(path=path, content=content)
-        if self._download(path) != content:
-            raise PublicationError(f"Uploaded object verification failed for {path}")
-
-    def _upload(self, path: str, content: bytes) -> None:
         with tempfile.TemporaryDirectory(prefix="euroeval-publish-") as directory:
             local = Path(directory) / "object"
             local.write_bytes(content)
             self.publisher.api.batch_bucket_files(
                 bucket_id=self.bucket, add=[(local, path)], token=self.publisher.token
             )
+        if self._download(path) != content:
+            raise PublicationError(f"Uploaded object verification failed for {path}")
