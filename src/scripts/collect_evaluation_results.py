@@ -1096,14 +1096,13 @@ def _extract_identity_key(result: dict) -> ResultIdentity | None:
 
 
 def _load_existing_results(
-    sources: dict[ResultIdentity, bytes] | None = None,
-    decisions: list[ConflictDecision] | None = None,
+    sources: dict[ResultIdentity, bytes], decisions: list[ConflictDecision]
 ) -> dict[ResultIdentity, dict]:
     """Load existing results and capture exact predecessor bytes in one pass.
 
     Args:
-        sources (optional): Output mapping for canonical or winning alias bytes.
-        decisions (optional): Collected explicit choices for durable publication.
+        sources: Output mapping for canonical or winning alias bytes.
+        decisions: Collected explicit choices for durable publication.
 
     Returns:
         Dictionary mapping identity to record.
@@ -1147,8 +1146,7 @@ def _load_existing_results(
                 current_bytes=winning_sources[identity],
                 candidate_bytes=content,
             )
-            if decisions is not None:
-                decisions.append(decision)
+            decisions.append(decision)
         if decision.selected.value == "incoming":
             existing[identity] = record
             winning_sources[identity] = content
@@ -1158,9 +1156,8 @@ def _load_existing_results(
         ):
             existing[identity] = record
             winning_sources[identity] = content
-    if sources is not None:
-        sources.update(winning_sources)
-        sources.update(canonical_sources)
+    sources.update(winning_sources)
+    sources.update(canonical_sources)
     return existing
 
 
