@@ -1714,8 +1714,9 @@ def test_inspect_worker_state_is_readonly(
     }
 
 
+@pytest.mark.parametrize("exit_requested", [False, True])
 def test_interruption_resumes_pre_evaluation_lease(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, exit_requested: bool
 ) -> None:
     """Persist a lease before evaluation and resume it without reclaiming work.
 
@@ -1724,6 +1725,8 @@ def test_interruption_resumes_pre_evaluation_lease(
             Pytest fixture for replacing dependencies during the test.
         tmp_path:
             Temporary directory for files created by the test.
+        exit_requested:
+            Exit the process instead of interrupting it.
     """
     monkeypatch.setattr(
         runtime, "authenticate", lambda client, state: ("cred", "login")
@@ -1746,12 +1749,16 @@ def test_interruption_resumes_pre_evaluation_lease(
 
             Raises:
                 KeyboardInterrupt:
-                    Always, to simulate SIGINT.
+                    To simulate SIGINT.
+                SystemExit:
+                    To simulate a requested process exit.
             """
+            if exit_requested:
+                raise SystemExit(23)
             raise KeyboardInterrupt
 
     broker = Broker()
-    with pytest.raises(KeyboardInterrupt):
+    with pytest.raises(SystemExit if exit_requested else KeyboardInterrupt):
         runtime.Worker(
             client=broker,
             state=StateStore(tmp_path),
@@ -1759,6 +1766,7 @@ def test_interruption_resumes_pre_evaluation_lease(
             hardware_factory=lambda: HARDWARE,
         ).run(once=True)
     assert StateStore(tmp_path).load_active() is not None
+    assert broker.releases == []
 
     worker = runtime.Worker(
         client=broker,

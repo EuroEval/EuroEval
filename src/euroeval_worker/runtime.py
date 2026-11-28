@@ -232,6 +232,8 @@ class Worker:
     def run(self, once: bool = False, launcher_managed: bool = False) -> int | None:
         """Run the worker with the managed process handoff contract.
 
+        Legacy interrupts and process exits propagate without releasing the lease.
+
         Args:
             once (optional):
                 Process at most one response in legacy mode.
@@ -244,17 +246,11 @@ class Worker:
         Raises:
             ValueError:
                 If legacy execution receives invalid configuration.
-            KeyboardInterrupt:
-                If the worker is interrupted in legacy mode.
-            SystemExit:
-                If lease processing requests process exit.
         """
         self._launcher_managed = launcher_managed
         if not launcher_managed:
             try:
                 return self._run(once=once)
-            except (KeyboardInterrupt, SystemExit):
-                raise
             except Exception:
                 self._release_terminal_failure()
                 raise
@@ -601,6 +597,8 @@ class Worker:
     ) -> None:
         """Process lease.
 
+        Interrupts and process exits propagate after stopping the heartbeat.
+
         Args:
                     credential:
                         Credential.
@@ -612,13 +610,9 @@ class Worker:
                         Active.
 
         Raises:
-            KeyboardInterrupt:
-                If the worker is interrupted during lease processing.
             RuntimeError:
                 If persisted evaluation output is inconsistent with the restart
                 snapshot.
-            SystemExit:
-                If the process is asked to exit during lease processing.
             NoGpuError:
                 If no usable GPU is available for evaluation.
             SafetyError:
@@ -737,8 +731,6 @@ class Worker:
                     )
                     try:
                         evaluated = evaluate(**evaluate_kwargs)
-                    except (KeyboardInterrupt, SystemExit):
-                        raise
                     except Exception as error:
                         raise EvaluationFailure("evaluation failed") from error
                 heartbeat.check()
@@ -770,8 +762,6 @@ class Worker:
             logger.info("Volunteer submission completed: %s", submission_id)
             self.state.clear_active()
             completed = True
-        except (KeyboardInterrupt, SystemExit):
-            raise
         finally:
             heartbeat.stop()
             if not completed:
