@@ -1297,14 +1297,6 @@ class VolunteerReviewer:
             Manifest summaries as ``(submission_id, issue_number, contributor,
             language)`` tuples.
         """
-        return self._list_submission_summaries()
-
-    def _list_submission_summaries(self) -> list[tuple[str, int, str, str]]:
-        """Load summaries for every durable manifest.
-
-        Returns:
-            Submission ID, issue, contributor, and language summaries.
-        """
         paths = self.store.list_manifests()
         contents = self.store.read_many(self.store.staging_bucket, paths)
         summaries: list[tuple[str, int, str, str]] = []
