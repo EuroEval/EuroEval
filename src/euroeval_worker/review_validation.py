@@ -313,24 +313,20 @@ def _failed_instance_count(content: bytes) -> int:
         iteration_counts = _nested_failure_counts(value=iteration)
         if iteration_counts:
             raw_counts.append(max(iteration_counts))
-    metric_claims = [
-        t.cast(JsonObject, t.cast(JsonObject, item).get("score_details", {})).get(
-            "details", {}
-        )
-        for item in t.cast(list[object], record.get("evaluation_results", []))
-        if isinstance(item, dict)
-    ]
     claims = [
         value[key]
         for value in (record, details)
         for key in ("num_failed_instances", "failed_instances")
         if key in value
     ]
-    claims.extend(
-        value["num_failed_instances"]
-        for value in metric_claims
-        if isinstance(value, dict) and "num_failed_instances" in value
-    )
+    for item in t.cast(list[object], record.get("evaluation_results", [])):
+        if not isinstance(item, dict):
+            continue
+        value = t.cast(
+            JsonObject, t.cast(JsonObject, item).get("score_details", {})
+        ).get("details", {})
+        if isinstance(value, dict) and "num_failed_instances" in value:
+            claims.append(value["num_failed_instances"])
     parsed_claims: list[int] = []
     for claim in claims:
         if isinstance(claim, bool):
