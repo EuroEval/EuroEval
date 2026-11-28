@@ -1299,15 +1299,12 @@ def _upload_to_bucket(
         return False
 
 
-def _validate_paths(existing: dict[ResultIdentity, dict]) -> dict[Path, ResultIdentity]:
+def _validate_paths(existing: dict[ResultIdentity, dict]) -> None:
     """Validate path->identity mapping before mutation.
 
     Args:
         existing:
             Dictionary mapping identity to record.
-
-    Returns:
-        Dictionary mapping path to identity.
     """
     path_to_identity: dict[Path, ResultIdentity] = {}
     for identity in existing:
@@ -1315,7 +1312,6 @@ def _validate_paths(existing: dict[ResultIdentity, dict]) -> dict[Path, ResultId
         if record_path in path_to_identity:
             raise_on_collision(identity, path_to_identity[record_path])
         path_to_identity[record_path] = identity
-    return path_to_identity
 
 
 def _write_changed_records(existing: dict[ResultIdentity, dict]) -> tuple[int, int]:
