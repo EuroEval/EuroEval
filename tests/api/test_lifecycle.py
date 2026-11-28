@@ -10,6 +10,7 @@ import typing as t
 import httpx
 import pytest
 from huggingface_hub import HfApi
+from support import seed_worker_credential
 from upstash_redis.asyncio import Redis
 
 from euroeval_api.app import create_app
@@ -109,10 +110,8 @@ async def test_upload_finalise_and_review(
         ),
     )
     credential = "test-worker-credential"
-    await upstash_client.set(
-        key="euroeval:worker:credential:"
-        + hashlib.sha256(credential.encode()).hexdigest(),
-        value=json.dumps({"contributor": "Alice"}),
+    await seed_worker_credential(
+        upstash_client, credential=credential, contributor="Alice"
     )
     marker = sign_volunteer_marker(
         issue_number=42,
