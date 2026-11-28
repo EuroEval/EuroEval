@@ -4,7 +4,8 @@ import pytest
 from fastapi import APIRouter, Depends
 from fastapi.testclient import TestClient
 
-from euroeval_api.app import create_app, get_http, read_json
+from euroeval_api.app import create_app
+from euroeval_api.dependencies import get_http, read_json
 
 
 def test_cors_and_bounded_invalid_json() -> None:
