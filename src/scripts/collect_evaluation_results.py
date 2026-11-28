@@ -401,15 +401,12 @@ def _sync_hf_space() -> None:
         logger.warning(f"{models_file} does not exist; skipping HF Space upload.")
 
 
-def _upload_model_list_to_space(models_file: Path) -> bool:
+def _upload_model_list_to_space(models_file: Path) -> None:
     """Upload the generated models.py to the leaderboard HF Space.
 
     Args:
         models_file:
             Path to the generated models.py file.
-
-    Returns:
-        True if upload succeeded, False otherwise.
     """
     api = HfApi()
     try:
@@ -420,12 +417,10 @@ def _upload_model_list_to_space(models_file: Path) -> bool:
             repo_type="space",
         )
         logger.info(f"Uploaded {models_file.name} to {HF_LEADERBOARD_SPACE}.")
-        return True
     except Exception as e:  # noqa: BLE001
         logger.error(
             f"Failed to upload models.py to {HF_LEADERBOARD_SPACE}: {e}", exc_info=True
         )
-        return False
 
 
 def check_required_env_vars() -> None:
