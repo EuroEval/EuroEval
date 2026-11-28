@@ -895,7 +895,6 @@ def upload_results_to_hf(
         _process_new_results(
             new_results_path,
             existing,
-            source_bytes=source_bytes,
             decisions=decisions,
             lines=pending_lines,
             accepted_results=accepted_results,
@@ -1029,9 +1028,7 @@ def upload_results_to_hf(
             "\n".join(staged) + ("\n" if staged else ""), encoding="utf-8"
         )
     # === MUTATE PHASE: only after validation and evidence checkpoint ===
-    records_written, records_unchanged, written_paths = _write_changed_records(
-        existing=existing
-    )
+    records_written, records_unchanged = _write_changed_records(existing=existing)
 
     # Remove stale ROOT-level RESULTS_DIR/*.jsonl artefacts
     _cleanup_stale_artefacts()
@@ -1048,7 +1045,6 @@ def upload_results_to_hf(
 
     return _upload_to_bucket(
         records=existing,
-        written_paths=written_paths,
         source_bytes=source_bytes,
         decisions=decisions,
         accepted_results=accepted_results,
@@ -1177,7 +1173,6 @@ def _process_new_results(
     new_results_path: Path,
     existing: dict[ResultIdentity, dict],
     *,
-    source_bytes: dict[ResultIdentity, bytes] | None = None,
     decisions: list[ConflictDecision] | None = None,
     lines: list[str] | None = None,
     accepted_results: dict[ResultIdentity, str] | None = None,
@@ -1189,7 +1184,6 @@ def _process_new_results(
             Path to the JSONL file with new results.
         existing:
             Existing results dictionary (modified only after successful resolution).
-        source_bytes (optional): Original source bytes indexed by result identity.
         decisions (optional): Output list for explicit owner choices.
         lines (optional): Already harvested lines replacing the on-disk staging file.
         accepted_results (optional): Exact incoming records already chosen by the owner.
@@ -1228,9 +1222,7 @@ def _process_new_results(
                 current_bytes = json.dumps(current, separators=(",", ":")).encode(
                     "utf-8"
                 )
-                candidate_bytes = json.dumps(record, separators=(",", ":")).encode(
-                    "utf-8"
-                )
+                candidate_bytes = candidate_line.encode("utf-8")
                 decision = resolve_result_conflict(
                     current=current,
                     candidate=record,
@@ -1259,7 +1251,6 @@ def _process_new_results(
 
 def _upload_to_bucket(
     records: dict[ResultIdentity, dict],
-    written_paths: list[Path],
     source_bytes: dict[ResultIdentity, bytes],
     decisions: list[ConflictDecision] | None = None,
     accepted_results: dict[ResultIdentity, str] | None = None,
@@ -1270,8 +1261,6 @@ def _upload_to_bucket(
     Args:
         records:
             Reconciled identity-to-record candidates for publication.
-        written_paths:
-            Paths changed locally before publication.
         source_bytes:
             Exact original bytes indexed by result identity.
         decisions (optional): Explicit byte-bound owner choices.
@@ -1334,9 +1323,7 @@ def _validate_paths(existing: dict[ResultIdentity, dict]) -> dict[Path, ResultId
     return path_to_identity
 
 
-def _write_changed_records(
-    existing: dict[ResultIdentity, dict],
-) -> "tuple[int, int, list[Path]]":
+def _write_changed_records(existing: dict[ResultIdentity, dict]) -> tuple[int, int]:
     """Write only records whose content changed.
 
     Args:
@@ -1344,11 +1331,10 @@ def _write_changed_records(
             Dictionary mapping identity to record.
 
     Returns:
-        Tuple of (records_written, records_unchanged, written_paths).
+        Tuple of (records_written, records_unchanged).
     """
     records_written = 0
     records_unchanged = 0
-    written_paths: list[Path] = []
     for identity, record in existing.items():
         record_path = RESULTS_DIR / identity_to_path(identity)
         desired = json.dumps(record, separators=(",", ":"))
@@ -1366,10 +1352,9 @@ def _write_changed_records(
             record_path.parent.mkdir(parents=True, exist_ok=True)
             record_path.write_text(desired, encoding="utf-8")
             records_written += 1
-            written_paths.append(record_path)
         except (ValueError, OSError) as e:
             logger.warning(f"Failed to write record for {identity}: {e}")
-    return records_written, records_unchanged, written_paths
+    return records_written, records_unchanged
 
 
 def verify_leaderboards() -> bool:
