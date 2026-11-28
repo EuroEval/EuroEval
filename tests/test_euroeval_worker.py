@@ -3,6 +3,7 @@
 import dataclasses
 import email.message
 import http.client
+import http.server
 import importlib.metadata
 import io
 import json
@@ -266,6 +267,76 @@ def test_broker_client_drives_canonical_http_lifecycle(
     assert result_payload["digest"] == record.digest
     assert "secret-credential" not in json.dumps(calls)
     assert "secret-credential" not in caplog.text
+
+
+def test_broker_credentials_are_not_forwarded_across_redirects() -> None:
+    """Keep bearer credentials on the broker origin during HTTP redirects."""
+    target_authorization: list[str | None] = []
+
+    class RedirectHandler(http.server.BaseHTTPRequestHandler):
+        """Redirect requests to the other local server."""
+
+        target_url: str
+        received_authorization: list[str | None] = []
+
+        def do_POST(self) -> None:
+            """Record the broker credential and redirect the request."""
+            self.received_authorization.append(self.headers.get("Authorization"))
+            self.send_response(302)
+            self.send_header("Location", self.target_url)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            """Keep local HTTP fixture output out of test logs."""
+
+    class TargetHandler(http.server.BaseHTTPRequestHandler):
+        """Record any forwarded credential and return a valid broker response."""
+
+        def do_GET(self) -> None:
+            """Return the valid redirected broker response."""
+            self._respond()
+
+        def _respond(self) -> None:
+            """Record the received header and return the broker protocol marker."""
+            target_authorization.append(self.headers.get("Authorization"))
+            body = b'{"protocol_version":"volunteer-worker/v1"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:
+            """Return the valid redirected broker response."""
+            self._respond()
+
+        def log_message(self, format: str, *args: object) -> None:
+            """Keep local HTTP fixture output out of test logs."""
+
+    target_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
+    RedirectHandler.target_url = (
+        f"http://127.0.0.1:{target_server.server_port}/redirected"
+    )
+    redirect_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+    target_thread = threading.Thread(target=target_server.serve_forever, daemon=True)
+    redirect_thread = threading.Thread(
+        target=redirect_server.serve_forever, daemon=True
+    )
+    target_thread.start()
+    redirect_thread.start()
+    try:
+        client = BrokerClient(server=f"http://127.0.0.1:{redirect_server.server_port}")
+        client.release(credential="test-token", lease_id="lease", reason="test")
+    finally:
+        redirect_server.shutdown()
+        target_server.shutdown()
+        redirect_server.server_close()
+        target_server.server_close()
+        redirect_thread.join()
+        target_thread.join()
+
+    assert RedirectHandler.received_authorization == ["Bearer test-token"]
+    assert target_authorization == [None]
 
 
 @pytest.mark.parametrize(
