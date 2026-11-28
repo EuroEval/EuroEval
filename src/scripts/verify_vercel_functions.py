@@ -47,7 +47,9 @@ def verify_vercel_routing(*, config_path: Path, origin: str) -> None:
         raise VerificationError(
             f"Invalid emitted routing configuration: {config_path}"
         ) from error
-    api_routes = [route for route in routes if route.get("src") == "/api/(.*)"]
+    api_routes = [
+        route for route in routes if route.get("src") in {"/api/(.*)", "^/api/(.*)$"}
+    ]
     if len(api_routes) != 1 or api_routes[0].get("dest") != f"{origin}/api/$1":
         raise VerificationError(
             "Emitted API route does not match configured backend origin"

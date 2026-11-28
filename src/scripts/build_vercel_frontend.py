@@ -1,13 +1,16 @@
 """Build the frontend against the version configured for Vercel Production."""
 
+import ipaddress
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
+
+from src.scripts.verify_vercel_functions import verify_vercel_routing
 
 POLICY_PATHS = (
     Path("api/worker/scope-policy.json"),
@@ -86,8 +89,13 @@ def main() -> int:
         )
         _prepare_routing_config(path=vercel_config, origin=backend_origin)
         build = subprocess.run(["vercel", "build", "--prod", "--yes"], check=False)
-        return build.returncode
-    except (OSError, subprocess.CalledProcessError) as error:
+        if build.returncode:
+            return build.returncode
+        verify_vercel_routing(
+            config_path=Path(".vercel/output/config.json"), origin=backend_origin
+        )
+        return 0
+    except (OSError, subprocess.CalledProcessError, ValueError) as error:
         print(f"Vercel frontend build preparation failed: {error}", file=sys.stderr)
         return 1
     finally:
@@ -111,11 +119,29 @@ def _valid_backend_origin(origin: str | None) -> bool:
     """Return whether the backend is an isolated HTTPS origin."""
     if not origin:
         return False
-    match = re.fullmatch(r"https://([^/?#@]+)(?::([0-9]+))?", origin)
-    if not match:
+    try:
+        parsed = urlsplit(origin)
+        hostname = parsed.hostname
+    except ValueError:
         return False
-    host = match.group(1).lower().rstrip(".")
-    return host not in {"euroeval.com", "www.euroeval.com"}
+    if (
+        parsed.scheme != "https"
+        or not hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+    ):
+        return False
+    host = hostname.lower().rstrip(".")
+    if host in {"euroeval.com", "www.euroeval.com"}:
+        return False
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return bool(host)
+    return True
 
 
 if __name__ == "__main__":
