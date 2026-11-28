@@ -13,7 +13,7 @@ async function loadApiUrl({ production, configuredOrigin }) {
   const vite = await createServer({
     configFile: false,
     define,
-    server: { middlewareMode: true, hmr: false, watch: null },
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   });
   try {
     return (await vite.ssrLoadModule("/src/frontend/services/api.ts")).apiUrl;
