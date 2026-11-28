@@ -14,8 +14,26 @@ from euroeval_api.markers import sign_volunteer_marker
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("assignees", "avatar"),
+    [
+        ([], "https://github.com/trusted-user.png?size=64"),
+        (
+            [
+                {"login": "TRUSTED-USER"},
+                {"login": "trusted-user", "avatar_url": ""},
+                {"login": "Trusted-User", "avatar_url": "first-avatar"},
+                {"login": "trusted-user", "avatar_url": "later-avatar"},
+            ],
+            "first-avatar",
+        ),
+    ],
+)
 async def test_public_queue_and_contributor_credits_require_signed_evidence(
-    upstash_client: Redis, monkeypatch: pytest.MonkeyPatch
+    upstash_client: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+    assignees: list[dict[str, str]],
+    avatar: str,
 ) -> None:
     """Return queue data while excluding spoofed contributor submissions."""
     monkeypatch.setenv("VOLUNTEER_MARKER_SECRET", "marker-secret")
@@ -63,6 +81,7 @@ async def test_public_queue_and_contributor_credits_require_signed_evidence(
             ),
             "state": "open",
             "labels": [],
+            "assignees": assignees,
         },
         {
             "number": 502,
@@ -105,6 +124,11 @@ async def test_public_queue_and_contributor_credits_require_signed_evidence(
     credit_data = json.dumps(credits.json())
     assert "trusted-user" in credit_data
     assert "spoofed-user" not in credit_data
+    trusted_credit = next(
+        item for item in credits.json() if item["login"] == "trusted-user"
+    )
+    assert trusted_credit["count"] == 1
+    assert trusted_credit["avatarUrl"] == avatar
 
 
 @pytest.mark.anyio

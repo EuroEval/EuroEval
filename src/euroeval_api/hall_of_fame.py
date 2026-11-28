@@ -99,6 +99,10 @@ async def hall_of_fame(request: Request, projection: str | None = None) -> JSONR
                     or ([issue["assignee"]] if issue.get("assignee") else []),
                 )
                 credited = {item["login"].lower(): item["login"] for item in assignees}
+                avatars: dict[str, str] = {}
+                for item in assignees:
+                    if avatar := item.get("avatar_url"):
+                        avatars.setdefault(item["login"].lower(), avatar)
                 if marker:
                     credited.update(
                         {
@@ -117,19 +121,10 @@ async def hall_of_fame(request: Request, projection: str | None = None) -> JSONR
                     if key in counts:
                         counts[key]["count"] = t.cast(int, counts[key]["count"]) + 1
                     else:
-                        avatar = next(
-                            (
-                                item.get("avatar_url")
-                                for item in assignees
-                                if item["login"].lower() == key
-                                and item.get("avatar_url")
-                            ),
-                            None,
-                        )
                         counts[key] = {
                             "login": login,
                             "count": 1,
-                            "avatarUrl": avatar or _avatar(login=login),
+                            "avatarUrl": avatars.get(key) or _avatar(login=login),
                         }
             if len(issues) < 100:
                 break
