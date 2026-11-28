@@ -364,59 +364,6 @@ class PublicationSession:
         self.owner = secrets.token_urlsafe(32)
         self.bucket = publisher.bucket
 
-    def _source_authorises_transform(
-        self,
-        identity: ResultIdentity,
-        current: bytes,
-        current_record: dict[str, object],
-        record: dict[str, object],
-        sources: t.Mapping[ResultIdentity, bytes] | None,
-    ) -> bool:
-        """Check exact predecessor provenance for a metadata-only update.
-
-        Args:
-            identity: Candidate result identity.
-            current: Exact current remote bytes.
-            current_record: Decoded current record.
-            record: Candidate decoded record.
-            sources: Caller or checkpoint source evidence.
-
-        Returns:
-            Whether exact evidence authorises this transform.
-        """
-        return (
-            sources is not None
-            and sources.get(identity) == current
-            and is_metadata_only_transform(current_record, record)
-        )
-
-    def delete_empty(self, paths: t.Sequence[str]) -> None:
-        """Delete only objects that still exist and are currently empty.
-
-        Args:
-            paths: Bucket-relative object paths to inspect.
-        """
-        for path in paths:
-            current = self._download(path)
-            if current == b"":
-                self.publisher.api.batch_bucket_files(
-                    bucket_id=self.bucket, delete=[path], token=self.publisher.token
-                )
-
-    def _download(self, path: str) -> bytes | None:
-        with tempfile.TemporaryDirectory(prefix="euroeval-publish-") as directory:
-            local = Path(directory) / "object"
-            try:
-                self.publisher.api.download_bucket_files(
-                    bucket_id=self.bucket,
-                    files=[(path, local)],
-                    raise_on_missing_files=False,
-                    token=self.publisher.token,
-                )
-            except FileNotFoundError:
-                return None
-            return local.read_bytes() if local.exists() else None
-
     def prepare(
         self,
         records: t.Sequence[bytes],
@@ -1435,6 +1382,20 @@ class PublicationSession:
             Object bytes, or None if absent.
         """
         return self._download(path)
+
+    def _download(self, path: str) -> bytes | None:
+        with tempfile.TemporaryDirectory(prefix="euroeval-publish-") as directory:
+            local = Path(directory) / "object"
+            try:
+                self.publisher.api.download_bucket_files(
+                    bucket_id=self.bucket,
+                    files=[(path, local)],
+                    raise_on_missing_files=False,
+                    token=self.publisher.token,
+                )
+            except FileNotFoundError:
+                return None
+            return local.read_bytes() if local.exists() else None
 
     def write_verified(self, path: str, content: bytes, expected: bytes | None) -> None:
         """Write only if the actual current object equals expected, then verify.
