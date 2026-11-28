@@ -502,8 +502,32 @@ def test_docker_inspection_preserves_safe_environment(
     assert captured["DOCKER_CONFIG"] != "/host/config"
 
 
+@pytest.mark.parametrize(
+    ("metadata", "failed"),
+    [
+        (
+            '[{"key":"EUROEVAL_API_ORIGIN","type":"plain","target":["production"]}]',
+            False,
+        ),
+        (
+            '{"envs":[{"name":"EUROEVAL_API_ORIGIN","type":"plain","targets":["production"]}]}',
+            False,
+        ),
+        ("not-json", True),
+        ('{"unexpected":[]}', True),
+        ("[]", True),
+        (
+            '[{"key":"EUROEVAL_API_ORIGIN","type":"secret","target":["production"]}]',
+            True,
+        ),
+        (
+            '[null,{"key":"EUROEVAL_API_ORIGIN","type":"plain","target":["preview"]}]',
+            True,
+        ),
+    ],
+)
 def test_frontend_vercel_check_requires_only_public_origin(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, metadata: str, failed: bool
 ) -> None:
     """Frontend diagnostics do not require backend credentials in Vercel.
 
@@ -512,6 +536,10 @@ def test_frontend_vercel_check_requires_only_public_origin(
             Isolate the working directory and external commands.
         tmp_path:
             Temporary linked frontend project.
+        metadata:
+            Vercel environment metadata response.
+        failed:
+            Whether the metadata should produce a failure diagnostic.
     """
     monkeypatch.chdir(tmp_path)
     _vercel_link(tmp_path)
@@ -532,12 +560,11 @@ def test_frontend_vercel_check_requires_only_public_origin(
         if command[:3] == ["vercel", "project", "inspect"]:
             return operations.CommandResult(0, '{"id":"project-id","name":"euroeval"}')
         assert command == ["vercel", "env", "ls", "production", "--format=json"]
-        return operations.CommandResult(
-            0, '[{"key":"EUROEVAL_API_ORIGIN","type":"plain","target":["production"]}]'
-        )
+        return operations.CommandResult(0, metadata)
 
     monkeypatch.setattr(operations, "run_command", provider)
-    assert not any(item.failed for item in operations.check_vercel(environment={}))
+    diagnostics = operations.check_vercel(environment={})
+    assert any(item.failed for item in diagnostics) is failed
 
 
 def _vercel_link(tmp_path: Path) -> None:

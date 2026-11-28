@@ -259,29 +259,16 @@ def _json_names(value: str) -> set[str]:
     Returns:
         Names found in the response.
     """
-    return {str(item.get("name", "")) for item in _json_list(value)}
-
-
-def _json_list(value: str) -> list[dict[str, object]]:
-    """Decode a JSON list of objects.
-
-    Args:
-        value:
-            JSON response text to decode.
-
-    Returns:
-        Decoded object list.
-    """
     try:
         decoded = json.loads(value)
     except json.JSONDecodeError:
-        return []
+        return set()
     if isinstance(decoded, dict) and isinstance(decoded.get("envs"), list):
         decoded = decoded["envs"]
     return (
-        [item for item in decoded if isinstance(item, dict)]
+        {str(item.get("name", "")) for item in decoded if isinstance(item, dict)}
         if isinstance(decoded, list)
-        else []
+        else set()
     )
 
 
@@ -1303,20 +1290,12 @@ def check_vercel(*, environment: dict[str, str]) -> list[Diagnostic]:
     try:
         decoded_metadata = json.loads(variables.stdout)
     except json.JSONDecodeError:
-        result.append(
-            Diagnostic(
-                "vercel",
-                "service failure",
-                "Production environment metadata is malformed",
-                True,
-            )
-        )
-        return result
-    if not (
-        isinstance(decoded_metadata, list)
-        or isinstance(decoded_metadata, dict)
-        and isinstance(decoded_metadata.get("envs"), list)
+        decoded_metadata = None
+    if isinstance(decoded_metadata, dict) and isinstance(
+        decoded_metadata.get("envs"), list
     ):
+        decoded_metadata = decoded_metadata["envs"]
+    if not isinstance(decoded_metadata, list):
         result.append(
             Diagnostic(
                 "vercel",
@@ -1326,25 +1305,27 @@ def check_vercel(*, environment: dict[str, str]) -> list[Diagnostic]:
             )
         )
         return result
-    metadata = _json_list(variables.stdout)
-    by_name = {str(item.get("key", item.get("name", ""))): item for item in metadata}
-    production_variables = ("EUROEVAL_API_ORIGIN",)
-    for name in production_variables:
-        item = by_name.get(name)
-        target = item.get("target", item.get("targets")) if item else None
-        variable_type = str(item.get("type", "")) if item else ""
-        target_ok = isinstance(target, list) and "production" in target
-        type_ok = variable_type == "plain"
-        valid = item is not None and target_ok and type_ok
-        variable_state = "present" if valid else "missing or wrong type/target"
-        result.append(
-            Diagnostic(
-                "vercel",
-                "ok" if valid else "drift",
-                f"Production variable {name}: {variable_state}",
-                not valid,
-            )
+    by_name = {
+        str(item.get("key", item.get("name", ""))): item
+        for item in decoded_metadata
+        if isinstance(item, dict)
+    }
+    name = "EUROEVAL_API_ORIGIN"
+    item = by_name.get(name)
+    target = item.get("target", item.get("targets")) if item else None
+    variable_type = str(item.get("type", "")) if item else ""
+    target_ok = isinstance(target, list) and "production" in target
+    type_ok = variable_type == "plain"
+    valid = item is not None and target_ok and type_ok
+    variable_state = "present" if valid else "missing or wrong type/target"
+    result.append(
+        Diagnostic(
+            "vercel",
+            "ok" if valid else "drift",
+            f"Production variable {name}: {variable_state}",
+            not valid,
         )
+    )
     return result
 
 
