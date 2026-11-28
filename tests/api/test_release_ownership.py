@@ -1,0 +1,151 @@
+"""Public HTTP coverage for worker release assignment cleanup."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from upstash_redis.asyncio import Redis
+
+from euroeval_api.app import create_app
+from euroeval_api.dependencies import PROTOCOL_VERSION
+from euroeval_api.github import GithubIssue
+from euroeval_api.leases import Lease
+from euroeval_api.markers import (
+    parse_volunteer_marker,
+    replace_volunteer_marker,
+    sign_volunteer_marker,
+    verify_volunteer_marker,
+)
+from euroeval_api.state import get_lease_by_id, put_lease
+
+
+@pytest.mark.anyio
+async def test_release_removes_only_owned_assignment(
+    upstash_client: Redis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Release worker-owned assignment while retaining manual assignment and fence."""
+    monkeypatch.setenv("GITHUB_TOKEN", "test-github")
+    monkeypatch.setenv("VOLUNTEER_MARKER_SECRET", "marker-secret")
+    credential = "release-credential"
+    await upstash_client.set(
+        key="euroeval:worker:credential:"
+        + hashlib.sha256(credential.encode()).hexdigest(),
+        value=json.dumps({"contributor": "worker-login"}),
+    )
+    lease = Lease(
+        lease_id="release-lease",
+        issue_number=741,
+        language="da",
+        worker="worker-id",
+        contributor="worker-login",
+        ownership_mode="public",
+        expires_at="2099-01-01T00:00:00Z",
+        model_id="org/model",
+        model_revision="a" * 40,
+        model_type="encoder",
+        model_metadata={
+            "architectures": [],
+            "is_encoder_decoder": False,
+            "model_type": "encoder",
+            "pipeline_tag": "text-classification",
+        },
+        euroeval_version="1.0",
+        worker_version="1.0",
+        image_digest="sha256:" + "a" * 64,
+        gpu_memory_utilisation=0.8,
+        selected_gpu_index=0,
+        selected_gpu_uuid="gpu",
+        record_revision_required=True,
+        expected_scope={
+            "policy_version": "test",
+            "language_group": "Scandinavian",
+            "task_groups": ["classification"],
+            "warnings": [],
+        },
+    )
+    assert await put_lease(redis=upstash_client, lease=lease)
+    marker = sign_volunteer_marker(
+        issue_number=741,
+        marker={
+            "protocol_version": PROTOCOL_VERSION,
+            "coordinator": "coordinator",
+            "submission": "active",
+            "public_assignees": ["worker-login"],
+            "leases": [
+                {
+                    "lease_id": lease["lease_id"],
+                    "language": "da",
+                    "worker": "worker-id",
+                    "contributor": "worker-login",
+                    "expires_at": lease["expires_at"],
+                    "ownership_mode": "public",
+                }
+            ],
+        },
+    )
+    issue: GithubIssue = {
+        "number": 741,
+        "title": "[MODEL EVALUATION REQUEST] org/model",
+        "body": replace_volunteer_marker(body="- [X] Danish", marker=marker),
+        "state": "open",
+        "labels": [],
+        "assignees": [{"login": "worker-login"}, {"login": "manual-user"}],
+    }
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        """Model GitHub reads and apply actual issue/assignment mutations.
+
+        Args:
+            request: Outbound GitHub HTTP operation.
+
+        Returns:
+            The resulting GitHub response.
+
+        Raises:
+            AssertionError: If an unexpected operation is attempted.
+        """
+        path = request.url.path
+        if path.endswith("/assignees") and request.method == "DELETE":
+            payload = json.loads(request.content)
+            issue["assignees"] = [
+                item
+                for item in issue["assignees"]
+                if item["login"] not in payload["assignees"]
+            ]
+            return httpx.Response(200, json=issue)
+        if path.endswith("/issues/741"):
+            if request.method == "PATCH":
+                payload = json.loads(request.content)
+                issue["body"] = payload["body"]
+            assert request.method in {"GET", "PATCH"}
+            return httpx.Response(200, json=issue)
+        raise AssertionError(f"Unexpected GitHub operation: {request.method} {path}")
+
+    outbound = httpx.AsyncClient(transport=httpx.MockTransport(provider))
+    app = create_app(http_client=outbound)
+    app.state.redis = upstash_client
+    client = TestClient(app)
+    response = client.post(
+        "/api/worker/release",
+        headers={"Authorization": f"Bearer {credential}"},
+        json={"protocol_version": PROTOCOL_VERSION, "lease_id": lease["lease_id"]},
+    )
+    assert response.status_code == 200, response.text
+    assert [item["login"] for item in issue["assignees"]] == ["manual-user"]
+    signed = parse_volunteer_marker(body=issue["body"])
+    assert signed is not None
+    assert verify_volunteer_marker(issue_number=741, marker=signed)
+    assert signed["public_assignees"] == ["worker-login"]
+    assert not signed["leases"]
+    released = await get_lease_by_id(redis=upstash_client, lease_id=lease["lease_id"])
+    assert released is not None and released.get("released") is True
+    heartbeat = client.post(
+        "/api/worker/heartbeat",
+        headers={"Authorization": f"Bearer {credential}"},
+        json={"protocol_version": PROTOCOL_VERSION, "lease_id": lease["lease_id"]},
+    )
+    assert heartbeat.status_code == 409
