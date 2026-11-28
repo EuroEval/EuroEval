@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import euroeval_worker.review_transaction as review_transaction
+import euroeval_worker.review as review_transaction
 from euroeval.canary_evidence import status_evidence
 from euroeval_worker.review import (
     BrokerReservationResult,
@@ -26,8 +26,8 @@ from euroeval_worker.review import (
     ReviewError,
     VolunteerReviewer,
     inspect_with_broker,
+    renew_with_broker,
 )
-from euroeval_worker.review_transaction import renew_with_broker
 from leaderboards.canonical_publication import BucketApi as CanonicalBucketApi
 from leaderboards.canonical_publication import CanonicalPublisher
 from leaderboards.eee_validation import validate_eee_record
