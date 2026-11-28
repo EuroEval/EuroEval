@@ -10,7 +10,6 @@ from fastapi import FastAPI
 from upstash_redis.asyncio import Redis
 
 from euroeval_api.app import create_app
-from euroeval_api.coordinator import router
 from euroeval_worker import PROTOCOL_VERSION
 
 
@@ -24,7 +23,6 @@ async def test_coordinator_lock_ownership_lifecycle(
         http_client=httpx.AsyncClient(), evaluated_models={}
     )
     application.state.redis = upstash_client
-    application.include_router(router)
     transport = httpx.ASGITransport(app=application)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         headers = {"x-coordinator-secret": "coordinator-secret"}

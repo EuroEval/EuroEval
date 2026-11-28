@@ -11,7 +11,6 @@ import pytest
 from upstash_redis.asyncio import Redis
 
 from euroeval_api.app import create_app
-from euroeval_api.auth import router
 from euroeval_api.dependencies import PROTOCOL_VERSION
 
 _APP_SETTINGS = (
@@ -45,7 +44,6 @@ async def auth_client(
     provider = httpx.MockTransport(_github_response)
     async with httpx.AsyncClient(transport=provider) as outbound:
         application = create_app(http_client=outbound, evaluated_models={})
-        application.include_router(router)
         application.state.redis = upstash_client
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=application), base_url="http://testserver"
@@ -127,7 +125,6 @@ async def test_failed_provider_revocation_never_issues_credential(
         transport=httpx.MockTransport(failed_revoke)
     ) as outbound:
         application = create_app(http_client=outbound, evaluated_models={})
-        application.include_router(router)
         application.state.redis = upstash_client
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=application), base_url="http://testserver"

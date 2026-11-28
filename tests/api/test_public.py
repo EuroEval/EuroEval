@@ -10,8 +10,6 @@ from fastapi import FastAPI
 from upstash_redis.asyncio import Redis
 
 from euroeval_api.app import create_app
-from euroeval_api.hall_of_fame import router as hall_of_fame_router
-from euroeval_api.issues import router as issues_router
 from euroeval_api.markers import sign_volunteer_marker
 
 
@@ -95,8 +93,6 @@ async def test_public_queue_and_contributor_credits_require_signed_evidence(
     outbound = httpx.AsyncClient(transport=httpx.MockTransport(github))
     application: FastAPI = create_app(http_client=outbound, evaluated_models={})
     application.state.redis = upstash_client
-    application.include_router(issues_router)
-    application.include_router(hall_of_fame_router)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=application), base_url="http://test"
     ) as client:
