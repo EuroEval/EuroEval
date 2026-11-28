@@ -766,12 +766,10 @@ class PublicationSession:
         else:
             logger.info("Remote comparison complete: no writes required.")
         # Every predecessor is archived and verified before the first overwrite.
-        predecessors = [
-            (path, previous) for path, _, previous in writes if previous is not None
-        ]
         archives = {
             f"_history/{hashlib.sha256(previous).hexdigest()}.bin": previous
-            for _, previous in predecessors
+            for _, _, previous in writes
+            if previous is not None
         }
         archive_paths = list(archives)
         archive_fingerprints = self._hash_bytes(
