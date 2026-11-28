@@ -326,9 +326,7 @@ class Worker:
                     LeaseLost:
                         If broker ownership is lost.
                     OSError:
-                        If a broker network operation fails in once mode.
-                    TimeoutError:
-                        If a broker network operation times out in once mode.
+                        If a broker network operation fails or times out in once mode.
                     RuntimeError:
                         If active worker state is inconsistent.
         """
@@ -408,7 +406,7 @@ class Worker:
                     ) from error
                 self._recover_evaluation_failure(active=failed, error=error, once=False)
                 continue
-            except (BrokerError, LeaseLost, OSError, TimeoutError) as error:
+            except (BrokerError, LeaseLost, OSError) as error:
                 if _lease_lost(error):
                     self.state.archive_active()
                     if not once:
@@ -444,15 +442,13 @@ class Worker:
             BrokerError:
                 If claiming fails permanently or in once mode.
             OSError:
-                If claim transport fails in once mode.
-            TimeoutError:
-                If claim transport times out in once mode.
+                If claim transport fails or times out in once mode.
         """
         try:
             result = self._claim_with_reauthentication(
                 credential=self._credential, hardware=hardware
             )
-        except (BrokerError, OSError, TimeoutError) as error:
+        except (BrokerError, OSError) as error:
             if once or not _recoverable_broker_error(error):
                 raise
             logger.warning("Broker claim retries exhausted; retrying", exc_info=True)
@@ -510,7 +506,7 @@ class Worker:
                     raise
                 retry_after = error.retry_after
                 retry_error: Exception = error
-            except (OSError, TimeoutError) as error:
+            except OSError as error:
                 retry_after = None
                 retry_error = error
 
@@ -1037,9 +1033,7 @@ class Worker:
             BrokerError:
                 If release fails permanently or in once mode.
             OSError:
-                If release transport fails in once mode.
-            TimeoutError:
-                If release transport times out in once mode.
+                If release transport fails or times out in once mode.
         """
         if not _lease_is_valid(active.lease):
             self.state.archive_active()
@@ -1050,7 +1044,7 @@ class Worker:
                 lease_id=active.lease.lease_id,
                 reason="evaluation_failed",
             )
-        except (BrokerError, OSError, TimeoutError) as error:
+        except (BrokerError, OSError) as error:
             if once or not _recoverable_broker_error(error):
                 raise
             logger.warning(
@@ -1085,9 +1079,7 @@ class Worker:
             LeaseLost:
                 If lease ownership is lost in once mode.
             OSError:
-                If broker transport fails in once mode.
-            TimeoutError:
-                If broker transport times out in once mode.
+                If broker transport fails or times out in once mode.
         """
         selected = _gpu_for_lease(hardware.gpus, active.lease)
         pinned = self._hardware_with_selected(hardware, selected)
@@ -1101,7 +1093,7 @@ class Worker:
         except EvaluationFailure as error:
             self._recover_evaluation_failure(active=active, error=error, once=once)
             return False
-        except (BrokerError, LeaseLost, OSError, TimeoutError) as error:
+        except (BrokerError, LeaseLost, OSError) as error:
             if _lease_lost(error):
                 self.state.archive_active()
                 if not once:

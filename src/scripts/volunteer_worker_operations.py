@@ -508,7 +508,7 @@ def apply_local_secrets(*, env_file: Path = Path(".env")) -> list[Diagnostic]:
                 "permissions: 0600",
             )
         ]
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, ValueError):
         return [
             Diagnostic(
                 "local-secrets",
@@ -1235,14 +1235,7 @@ def request_http(
         except (OSError, http.client.HTTPException):
             body = b""
         return HttpResult(error.code, body)
-    except (
-        ValueError,
-        TypeError,
-        TimeoutError,
-        OSError,
-        http.client.HTTPException,
-        urllib.error.URLError,
-    ):
+    except (ValueError, TypeError, OSError, http.client.HTTPException):
         return HttpResult(0, b"")
 
 

@@ -1361,7 +1361,7 @@ def _write_changed_records(
                     if existing_content == record:
                         records_unchanged += 1
                         continue
-                except (json.JSONDecodeError, ValueError):
+                except ValueError:
                     pass
             record_path.parent.mkdir(parents=True, exist_ok=True)
             record_path.write_text(desired, encoding="utf-8")

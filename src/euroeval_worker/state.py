@@ -278,13 +278,7 @@ class StateStore:
             value = json.loads(self.submission_path.read_text(encoding="utf-8"))[
                 "submission_id"
             ]
-        except (
-            OSError,
-            KeyError,
-            TypeError,
-            ValueError,
-            json.JSONDecodeError,
-        ) as error:
+        except (OSError, KeyError, TypeError, ValueError) as error:
             raise RuntimeError(
                 f"invalid submission state: {self.submission_path}"
             ) from error
@@ -368,13 +362,7 @@ class StateStore:
                 release_pending=release_pending,
                 managed_image_digest=managed_image_digest,
             )
-        except (
-            OSError,
-            KeyError,
-            TypeError,
-            ValueError,
-            json.JSONDecodeError,
-        ) as error:
+        except (OSError, KeyError, TypeError, ValueError) as error:
             raise RuntimeError(
                 f"invalid active worker state: {self.active_path}"
             ) from error

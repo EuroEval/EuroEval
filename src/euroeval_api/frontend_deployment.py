@@ -27,7 +27,7 @@ def verify_vercel_routing(*, config_path: Path, origin: str) -> None:
         routes = config["routes"]
         if not isinstance(routes, list) or not all(isinstance(r, dict) for r in routes):
             raise VerificationError("Invalid routes")
-    except (OSError, UnicodeError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ValueError, KeyError, TypeError) as error:
         raise VerificationError("Invalid emitted routing configuration") from error
     api_indices = [
         i for i, route in enumerate(routes) if route.get("src") == _API_PATTERN
