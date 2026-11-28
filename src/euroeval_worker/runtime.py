@@ -687,7 +687,15 @@ class Worker:
                 heartbeat.start()
                 output = self.state.directory / "results" / f"{lease.lease_id}.jsonl"
                 corpus_path = self._canary_corpus_path(lease=lease)
-                with _pin_gpu(selected_gpu), _pin_canary_corpus(corpus_path):
+                with (
+                    _pin_environment(
+                        name="CUDA_VISIBLE_DEVICES", value=selected_gpu.uuid
+                    ),
+                    _pin_environment(
+                        name=CANARY_CORPUS_PATH_ENV,
+                        value=str(corpus_path) if corpus_path is not None else None,
+                    ),
+                ):
                     evaluate_parameters = inspect.signature(
                         self.evaluator.evaluate
                     ).parameters
@@ -1226,48 +1234,28 @@ def _lease_lost(error: BaseException) -> bool:
 
 
 @contextlib.contextmanager
-def _pin_canary_corpus(path: Path | None) -> c.Iterator[None]:
-    """Pin canary corpus.
+def _pin_environment(name: str, value: str | None) -> c.Iterator[None]:
+    """Temporarily set an environment variable and restore its original state.
 
     Args:
-        path:
-            Path.
+        name:
+            Environment variable to pin.
+        value:
+            Value to set, or ``None`` to leave it unchanged.
 
     Yields:
-        Values produced by this iterator.
+        Control while the environment is pinned.
     """
-    previous = os.environ.get(CANARY_CORPUS_PATH_ENV)
-    if path is not None:
-        os.environ[CANARY_CORPUS_PATH_ENV] = str(path)
-    try:
-        yield
-    finally:
-        if previous is None:
-            os.environ.pop(CANARY_CORPUS_PATH_ENV, None)
-        else:
-            os.environ[CANARY_CORPUS_PATH_ENV] = previous
-
-
-@contextlib.contextmanager
-def _pin_gpu(gpu: Gpu) -> c.Iterator[None]:
-    """Expose only ``gpu`` to CUDA for the duration of one evaluation.
-
-    Args:
-        gpu:
-            Gpu.
-
-    Yields:
-        Values produced by this iterator.
-    """
-    original = os.environ.get("CUDA_VISIBLE_DEVICES")
-    os.environ["CUDA_VISIBLE_DEVICES"] = gpu.uuid
+    original = os.environ.get(name)
+    if value is not None:
+        os.environ[name] = value
     try:
         yield
     finally:
         if original is None:
-            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            os.environ.pop(name, None)
         else:
-            os.environ["CUDA_VISIBLE_DEVICES"] = original
+            os.environ[name] = original
 
 
 def _recoverable_broker_error(error: BaseException) -> bool:
