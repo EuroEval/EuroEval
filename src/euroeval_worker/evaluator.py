@@ -14,15 +14,6 @@ from euroeval.languages import get_all_languages, get_correct_language_codes
 from .types import EEERecord, JsonValue, Lease, canonical_json
 
 
-def _canary_tasks() -> list[str]:
-    """Return the dedicated benchmark task used for contamination canaries.
-
-    Returns:
-        The contamination-canary task selector.
-    """
-    return ["contamination-detection"]
-
-
 def _evaluate_missing_scope(
     benchmarker: Benchmarker,
     lease: Lease,
@@ -222,7 +213,6 @@ class EuroEvalEvaluator(Evaluator):
             lease.contamination_canary is not None
             and lease.contamination_canary.status == "required"
         )
-        tasks = _canary_tasks() if canary_required else None
         datasets = _official_dataset_configs(lease.language)
         benchmarker = Benchmarker(
             progress_bar=False,
@@ -270,7 +260,7 @@ class EuroEvalEvaluator(Evaluator):
             results.extend(
                 benchmarker.benchmark(
                     model=f"{lease.model_id}@{lease.model_revision}",
-                    task=tasks,
+                    task=["contamination-detection"],
                     dataset=None,
                     language=lease.language,
                     progress_bar=False,
