@@ -679,7 +679,12 @@ class PublicationSession:
         remote_fingerprints = self._bucket_fingerprints(
             paths=[path for path, _, _, _ in candidates]
         )
-        cached = self._cached_receipts()
+        with self._database() as connection:
+            rows = connection.execute(
+                "SELECT path, fingerprint, digest FROM receipts WHERE scope = ?",
+                (self.publisher.scope,),
+            )
+            cached = {path: (fingerprint, digest) for path, fingerprint, digest in rows}
         warm_paths = {
             path
             for path, _, _, record in candidates
@@ -875,19 +880,6 @@ class PublicationSession:
             return fingerprints
         except Exception:
             return None
-
-    def _cached_receipts(self) -> dict[str, tuple[str, str]]:
-        """Load successful semantic publication receipts.
-
-        Returns:
-            Path-keyed remote fingerprint and semantic digest pairs.
-        """
-        with self._database() as connection:
-            rows = connection.execute(
-                "SELECT path, fingerprint, digest FROM receipts WHERE scope = ?",
-                (self.publisher.scope,),
-            )
-            return {path: (fingerprint, digest) for path, fingerprint, digest in rows}
 
     def _clear_decisions(self, identities: set[ResultIdentity]) -> None:
         """Remove completed manual proofs from the retry checkpoint.
