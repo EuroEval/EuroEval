@@ -166,16 +166,11 @@ def _validate_manifest(
         or claimed_failures != failed_instances
     ):
         raise ReviewError("Manifest failed_instances count is inconsistent")
-    failure_warning = (
-        {f"{failed_instances} failed instances (informational)"}
-        if failed_instances
-        else set()
-    )
-    warnings = sorted(
-        {warning for record in records for warning in record.warnings}
-        | set(_string_list(automated.get("warnings"), "automated warnings"))
-        | failure_warning
-    )
+    all_warnings = {warning for record in records for warning in record.warnings}
+    all_warnings.update(_string_list(automated.get("warnings"), "automated warnings"))
+    if failed_instances:
+        all_warnings.add(f"{failed_instances} failed instances (informational)")
+    warnings = sorted(all_warnings)
     provenance = {
         key: manifest[key]
         for key in (
