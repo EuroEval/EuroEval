@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
         reviewer = arguments.reviewer or os.environ.get("GITHUB_ACTOR", "")
         if arguments.command in {"approve", "reject"} and not reviewer:
             raise ReviewError("Set --reviewer or GITHUB_ACTOR to a verified login")
-        service = _service()
+        service = reviewer_from_environment()
         if arguments.command == "list":
             submissions = (
                 service.list_submissions()
@@ -392,15 +392,6 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _service() -> VolunteerReviewer:
-    """Return the reviewer service configured from the environment.
-
-    Returns:
-        A reviewer service backed by the configured durable submission store.
-    """
-    return reviewer_from_environment()
-
-
 def configure_colours(*, no_colour: bool = False) -> None:
     """Configure muted status colours for terminal output only.
 
@@ -456,7 +447,7 @@ def show_and_render(
     Returns:
         The rendered report, including its confirmation fingerprint.
     """
-    service = reviewer or _service()
+    service = reviewer or reviewer_from_environment()
     report = (
         service.show(submission_id=submission_id, replace_existing=True)
         if replace_existing
