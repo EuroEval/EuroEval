@@ -854,6 +854,8 @@ def _validate_record_contract(
 ) -> None:
     """Check an EEE record against manifest model, language, version, and failure data.
 
+    Language lists may be JSON-encoded or already decoded.
+
     Args:
         record: EEE record to validate.
         model_id: Expected model identifier.
@@ -915,24 +917,12 @@ def _validate_record_contract(
     raw_results = _json_value(details.get("raw_results"), f"raw_results in {path}")
     if not isinstance(raw_results, list):
         raise ReviewError(f"raw_results is not a list in {path}")
-    languages = _json_string_list(details.get("languages"), f"languages in {path}")
+    languages_value = details.get("languages")
+    context = f"languages in {path}"
+    languages = _string_list(_json_value(languages_value, context), context)
     record_language = details.get("language", record.get("language"))
     if language not in languages or record_language not in {None, language}:
         raise ReviewError(f"Language mismatch in {path}")
-
-
-def _json_string_list(value: object, context: str) -> list[str]:
-    """Decode an optional JSON string and validate it as a list of strings.
-
-    Args:
-        value: Encoded or already-decoded list value.
-        context: Description used in validation errors.
-
-    Returns:
-        The decoded list of strings.
-    """
-    parsed = _json_value(value, context)
-    return _string_list(parsed, context)
 
 
 def _normalise_version(value: str) -> str:
