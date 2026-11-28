@@ -170,6 +170,8 @@ async def _get_json(
 async def resolve_model(http: httpx.AsyncClient, model_id: str) -> ResolvedModel:
     """Resolve a public, safe model at an immutable revision.
 
+    Classify the pipeline and reject contradictory encoder-decoder evidence.
+
     Args:
         http:
             Shared asynchronous HTTP client.
@@ -223,9 +225,19 @@ async def resolve_model(http: httpx.AsyncClient, model_id: str) -> ResolvedModel
         raise ValueError("The model config has no unambiguous architectures.")
     if "is_encoder_decoder" in config and not isinstance(encoder_decoder, bool):
         raise ValueError("The model config has an invalid encoder-decoder flag.")
-    model_type = _model_type_for(pipeline, encoder_decoder)
-    if model_type is None:
+    if pipeline in {
+        "text-generation",
+        "text2text-generation",
+        "conversational",
+        "image-text-to-text",
+        "text-to-audio",
+        "automatic-speech-recognition",
+    }:
+        model_type: ModelType = "generative"
+    elif encoder_decoder is True:
         raise ValueError("The model has contradictory capability metadata.")
+    else:
+        model_type = "encoder"
 
     weights = [
         file for file in files if file["rfilename"].lower().endswith(".safetensors")
@@ -324,28 +336,3 @@ def _model_info(*, info: dict[str, object], model_id: str) -> list[dict[str, obj
     if not any(file["rfilename"].lower().endswith(".safetensors") for file in files):
         raise ValueError("The model must contain safetensors weights.")
     return files
-
-
-def _model_type_for(pipeline_tag: str, is_encoder_decoder: object) -> ModelType | None:
-    """Classify a pipeline tag while rejecting contradictory config evidence.
-
-    Args:
-        pipeline_tag:
-            Hugging Face pipeline tag.
-        is_encoder_decoder:
-            Optional encoder-decoder config value.
-
-    Returns:
-        Model type, or None when evidence contradicts.
-    """
-    generative_tags = {
-        "text-generation",
-        "text2text-generation",
-        "conversational",
-        "image-text-to-text",
-        "text-to-audio",
-        "automatic-speech-recognition",
-    }
-    if pipeline_tag in generative_tags:
-        return "generative"
-    return None if is_encoder_decoder is True else "encoder"
