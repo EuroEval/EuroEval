@@ -502,50 +502,23 @@ def test_docker_inspection_preserves_safe_environment(
     assert captured["DOCKER_CONFIG"] != "/host/config"
 
 
-@pytest.mark.parametrize(
-    ("metadata", "failed"),
-    [
-        (
-            '[{"key":"EUROEVAL_API_ORIGIN","type":"plain","target":["production"]}]',
-            False,
-        ),
-        (
-            '{"envs":[{"name":"EUROEVAL_API_ORIGIN","type":"plain","targets":["production"]}]}',
-            False,
-        ),
-        ("not-json", True),
-        ('{"unexpected":[]}', True),
-        ("[]", True),
-        (
-            '[{"key":"EUROEVAL_API_ORIGIN","type":"secret","target":["production"]}]',
-            True,
-        ),
-        (
-            '[null,{"key":"EUROEVAL_API_ORIGIN","type":"plain","target":["preview"]}]',
-            True,
-        ),
-    ],
-)
-def test_frontend_vercel_check_requires_only_public_origin(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, metadata: str, failed: bool
+def test_frontend_vercel_check_verifies_project_without_backend_configuration(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Frontend diagnostics do not require backend credentials in Vercel.
+    """The read-only frontend check only inspects the linked Vercel project.
 
     Args:
         monkeypatch:
             Isolate the working directory and external commands.
         tmp_path:
             Temporary linked frontend project.
-        metadata:
-            Vercel environment metadata response.
-        failed:
-            Whether the metadata should produce a failure diagnostic.
     """
     monkeypatch.chdir(tmp_path)
     _vercel_link(tmp_path)
+    inspected: list[list[str]] = []
 
     def provider(command: list[str], **kwargs: object) -> operations.CommandResult:
-        """Model read-only project inspection and public environment metadata.
+        """Return frontend project identity and reject unexpected provider calls.
 
         Args:
             command:
@@ -555,13 +528,10 @@ def test_frontend_vercel_check_requires_only_public_origin(
 
         Returns:
             The selected project's public metadata.
-
         """
-        if command[:3] == ["vercel", "project", "inspect"]:
-            assert kwargs["environment"] == {"VERCEL_TOKEN": "test-token"}
-            return operations.CommandResult(0, '{"id":"project-id","name":"euroeval"}')
-        assert command == ["vercel", "env", "ls", "production", "--format=json"]
-        return operations.CommandResult(0, metadata)
+        inspected.append(command)
+        assert kwargs["environment"] == {"VERCEL_TOKEN": "test-token"}
+        return operations.CommandResult(0, '{"id":"project-id","name":"euroeval"}')
 
     monkeypatch.setattr(operations, "run_command", provider)
     diagnostics = operations.check_vercel(
@@ -571,7 +541,9 @@ def test_frontend_vercel_check_requires_only_public_origin(
             "WORKER_COORDINATOR_SECRET": "excluded-secret",
         }
     )
-    assert any(item.failed for item in diagnostics) is failed
+
+    assert not any(item.failed for item in diagnostics)
+    assert inspected == [["vercel", "project", "inspect", "--format", "json"]]
 
 
 def _vercel_link(tmp_path: Path) -> None:
@@ -1231,6 +1203,58 @@ def test_retired_backend_operations_cannot_mutate_vercel(
     with pytest.raises(SystemExit) as error:
         operations.main(arguments)
     assert error.value.code == 2
+
+
+def test_route_diagnostics_use_official_api_origin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read-only route checks target the standalone API host.
+
+    Args:
+        monkeypatch:
+            Replace outbound requests with successful harmless probe responses.
+    """
+    requested: list[str] = []
+
+    def respond(
+        url: str,
+        *,
+        method: str = "GET",
+        headers: dict[str, str] | None = None,
+        body: bytes | None = None,
+    ) -> operations.HttpResult:
+        """Model the expected method guards and unauthenticated protections.
+
+        Args:
+            url:
+                Requested route URL.
+            method (optional):
+                HTTP method. Defaults to GET.
+            headers (optional):
+                Request headers.
+            body (optional):
+                Request body.
+
+        Returns:
+            Harmless response matching the route probe contract.
+        """
+        requested.append(url)
+        if method == "GET":
+            return operations.HttpResult(405, b'{"error":"Method not allowed"}')
+        if method == "OPTIONS":
+            return operations.HttpResult(204, b"")
+        if url.endswith("/claim"):
+            return operations.HttpResult(401, b'{"error":"authentication failed"}')
+        return operations.HttpResult(503, b'{"error":"missing configuration"}')
+
+    monkeypatch.setattr(operations, "request_http", respond)
+    diagnostics = operations.check(
+        environment={}, components={"routes"}, route_probes=False
+    )
+
+    assert not any(diagnostic.failed for diagnostic in diagnostics)
+    assert requested
+    assert all(url.startswith("https://api.euroeval.com/") for url in requested)
 
 
 def test_run_command_isolates_tool_environment(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -25,7 +25,7 @@ import urllib.request
 from pathlib import Path
 
 REPOSITORY = "EuroEval/EuroEval"
-PRODUCTION_BASE_URL = "https://euroeval.com"
+PRODUCTION_API_BASE_URL = "https://api.euroeval.com"
 RESULTS_BUCKET = "EuroEval/results"
 IMAGE_REPOSITORY = "ghcr.io/euroeval/euroeval-worker"
 LABELS = ("model evaluation request", "community-review-ready", "results-ready")
@@ -773,7 +773,7 @@ def check(
     if route_probes or "routes" in components:
         diagnostics.extend(
             smoke(
-                base_url=PRODUCTION_BASE_URL,
+                base_url=PRODUCTION_API_BASE_URL,
                 routes=list(ROUTES),
                 environment=environment,
             )
@@ -1254,7 +1254,7 @@ def check_tools() -> list[Diagnostic]:
 
 
 def check_vercel(*, environment: dict[str, str]) -> list[Diagnostic]:
-    """Check the exact linked Vercel project and Production variable metadata.
+    """Check the identity of the linked static frontend project.
 
     Args:
         environment:
@@ -1263,59 +1263,7 @@ def check_vercel(*, environment: dict[str, str]) -> list[Diagnostic]:
     Returns:
         Vercel diagnostics.
     """
-    result, identity_ok = _check_vercel_project(environment=environment)
-    if not identity_ok:
-        return result
-    variables = run_command(["vercel", "env", "ls", "production", "--format=json"])
-    if variables.returncode:
-        result.append(
-            Diagnostic(
-                "vercel",
-                "service failure",
-                "Production environment metadata cannot be read",
-                True,
-            )
-        )
-        return result
-    try:
-        decoded_metadata = json.loads(variables.stdout)
-    except json.JSONDecodeError:
-        decoded_metadata = None
-    if isinstance(decoded_metadata, dict) and isinstance(
-        decoded_metadata.get("envs"), list
-    ):
-        decoded_metadata = decoded_metadata["envs"]
-    if not isinstance(decoded_metadata, list):
-        result.append(
-            Diagnostic(
-                "vercel",
-                "service failure",
-                "Production environment metadata is malformed",
-                True,
-            )
-        )
-        return result
-    by_name = {
-        str(item.get("key", item.get("name", ""))): item
-        for item in decoded_metadata
-        if isinstance(item, dict)
-    }
-    name = "EUROEVAL_API_ORIGIN"
-    item = by_name.get(name)
-    target = item.get("target", item.get("targets")) if item else None
-    variable_type = str(item.get("type", "")) if item else ""
-    target_ok = isinstance(target, list) and "production" in target
-    type_ok = variable_type == "plain"
-    valid = item is not None and target_ok and type_ok
-    variable_state = "present" if valid else "missing or wrong type/target"
-    result.append(
-        Diagnostic(
-            "vercel",
-            "ok" if valid else "drift",
-            f"Production variable {name}: {variable_state}",
-            not valid,
-        )
-    )
+    result, _ = _check_vercel_project(environment=environment)
     return result
 
 
@@ -1579,7 +1527,7 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         "--routes", action="store_true", help="Include deployed route probes in check."
     )
     parser.add_argument(
-        "--base-url", default=PRODUCTION_BASE_URL, help="Deployed broker base URL."
+        "--base-url", default=PRODUCTION_API_BASE_URL, help="Deployed API base URL."
     )
     parser.add_argument("--route", action="append", help="Smoke only this route.")
     return parser.parse_args(argv)
@@ -1617,7 +1565,7 @@ def print_plan(*, environment: dict[str, str]) -> None:
         "4. MANUAL: publish/canary/promote the immutable GPU image and deploy Vercel."
     )
     print("5. AUTOMATED CHECK: run safe GET/OPTIONS and unauthenticated POST probes.")
-    print(f"Defaults: repository={REPOSITORY}; base_url={PRODUCTION_BASE_URL};")
+    print(f"Defaults: repository={REPOSITORY}; api_base_url={PRODUCTION_API_BASE_URL};")
     print(f"  results_bucket={RESULTS_BUCKET}; image={IMAGE_REPOSITORY};")
     print(
         f"  euroeval_version={normalise_version(euroeval_version)}; "
