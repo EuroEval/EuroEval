@@ -107,8 +107,7 @@ def expected_scope(
                 detail="Trusted expected scope contains duplicate identities.",
             )
         clean.append(suffixes)
-    keys = [tuple(sorted(item)) for item in clean]
-    if len(set(keys)) != len(keys):
+    if len({tuple(sorted(item)) for item in clean}) != len(clean):
         raise HTTPException(
             status_code=503,
             detail="Trusted expected scope contains duplicate identity alternatives.",
