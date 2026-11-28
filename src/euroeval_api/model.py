@@ -62,7 +62,7 @@ async def model_may_fit(
         HTTPException:
             If Hugging Face cannot supply complete metadata or file sizes.
     """
-    encoded = "/".join(quote(part, safe="") for part in model_id.split("/"))
+    encoded = quote(model_id, safe="/")
     info = await _get_json(
         http=http,
         url=f"https://huggingface.co/api/models/{encoded}?blobs=true",
@@ -183,7 +183,7 @@ async def resolve_model(http: httpx.AsyncClient, model_id: str) -> ResolvedModel
         ValueError:
             If metadata is incomplete, unsafe, or contradictory.
     """
-    encoded = "/".join(quote(part, safe="") for part in model_id.split("/"))
+    encoded = quote(model_id, safe="/")
     info = await _get_json(
         http=http,
         url=f"https://huggingface.co/api/models/{encoded}?blobs=true",

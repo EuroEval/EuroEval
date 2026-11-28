@@ -23,6 +23,7 @@ ucloud*_results.jsonl
 tests
 docs
 site
+api
 __pycache__
 
 # Dotfiles & misc

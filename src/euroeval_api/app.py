@@ -168,11 +168,10 @@ async def _evaluated_index(request: Request) -> JSONResponse:
     Returns:
         Cacheable generated index, or an unavailable response.
     """
-    try:
-        index = get_evaluated_models(request=request)
-    except HTTPException as error:
-        return JSONResponse({"error": error.detail}, status_code=error.status_code)
-    return JSONResponse(index, headers={"cache-control": "public, max-age=300"})
+    return JSONResponse(
+        get_evaluated_models(request=request),
+        headers={"cache-control": "public, max-age=300"},
+    )
 
 
 async def _invalid_request(request: Request, error: Exception) -> JSONResponse:
@@ -266,7 +265,7 @@ def create_app(
     application.add_api_route(
         "/evaluated-models.json", _evaluated_index, methods=["GET"]
     )
-    routers = (
+    for router in (
         release_router,
         auth_router,
         coordinator_router,
@@ -274,10 +273,6 @@ def create_app(
         claim_router,
         result_router,
         release_lease_router,
-    )
-    for router in routers:
-        application.include_router(router)
-    for router in (
         corpus_router,
         finalise_router,
         promotion_router,

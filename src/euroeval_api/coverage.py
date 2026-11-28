@@ -151,7 +151,7 @@ async def _lookup(
         ValueError: If the persisted version is invalid.
         asyncio.CancelledError: If this check is cancelled.
     """
-    url = _BUCKET_URL + _encode_path(key)
+    url = _BUCKET_URL + quote(key, safe="/")
     try:
         async with http.stream(
             "GET",
@@ -266,15 +266,6 @@ def _compare_version(left: str, right: str) -> int | None:
     first.extend([0] * (width - len(first)))
     second.extend([0] * (width - len(second)))
     return (first > second) - (first < second)
-
-
-def _encode_path(path: str) -> str:
-    """URI-encode each path segment while retaining separators.
-
-    Returns:
-        URI-encoded path.
-    """
-    return "/".join(quote(part, safe="") for part in path.split("/"))
 
 
 async def _read_bounded(response: httpx.Response) -> bytes:

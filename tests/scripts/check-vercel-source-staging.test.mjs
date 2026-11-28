@@ -28,12 +28,12 @@ test("an excluded parent directory hides a build input", () => {
   );
 });
 
-test("excluding api hides every tracked API source", () => {
+test("frontend staging does not require the standalone backend policy", () => {
   const errors = errorsFor("api/\n", [
     "src/frontend/App.vue",
-    "api/worker/result.ts",
+    "api/worker/scope-policy.json",
   ]);
-  assert.match(errors.join("\n"), /build input is ignored.*api\/worker\/result\.ts/);
+  assert.deepEqual(errors, []);
 });
 
 test("excluding the Vercel entrypoint is rejected", () => {
