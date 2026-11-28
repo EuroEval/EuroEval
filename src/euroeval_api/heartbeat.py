@@ -15,11 +15,12 @@ from .dependencies import (
     read_json,
     require_protocol,
 )
-from .github import GitHub, GithubIssue, require_lease_ownership
+from .github import GitHub, require_lease_ownership
 from .leases import require_live_lease
 from .markers import (
     VolunteerMarker,
     parse_volunteer_marker,
+    replace_volunteer_marker,
     sign_volunteer_marker,
     verify_volunteer_marker,
 )
@@ -117,26 +118,12 @@ async def heartbeat(request: Request) -> dict[str, object]:
                 status_code=409,
                 detail="Lease is absent, expired, or belongs to another contributor.",
             )
-
-        def is_renewed(candidate: GithubIssue) -> bool:
-            observed_marker = parse_volunteer_marker(body=candidate.get("body"))
-            return bool(
-                observed_marker
-                and verify_volunteer_marker(
-                    issue_number=lease["issue_number"], marker=observed_marker
-                )
-                and any(
-                    item["lease_id"] == lease_id and item["expires_at"] == expires_at
-                    for item in observed_marker["leases"]
-                )
-            )
-
-        fenced_issue = await github.write_signed_projection(
+        await mutex.assert_owned()
+        await github.patch_issue(
             number=lease["issue_number"],
-            marker=signed,
-            assert_owned=mutex.assert_owned,
-            verify_observed=is_renewed,
+            body=replace_volunteer_marker(body=issue.get("body") or "", marker=signed),
         )
+        fenced_issue = await github.get_issue(number=lease["issue_number"])
         fenced = parse_volunteer_marker(body=fenced_issue.get("body"))
         if (
             fenced is None

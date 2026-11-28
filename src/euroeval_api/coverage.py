@@ -12,7 +12,6 @@ import httpx
 from fastapi import HTTPException
 
 from .policy import TrustedScope
-from .structural import parse_identity
 
 OBJECT_LIMIT_BYTES = 1_048_576
 COVERAGE_PARALLELISM = 6
@@ -118,10 +117,16 @@ def _identity(suffix: str) -> tuple[str, bool | None, bool | None]:
     Raises:
         _CoverageError: If the suffix is malformed.
     """
-    try:
-        return parse_identity(suffix, require_canonical=False, require_dataset=True)
-    except (ValueError, TypeError):
-        raise _CoverageError("Malformed identity") from None
+    parts = json.loads(suffix)
+    if (
+        not isinstance(parts, list)
+        or len(parts) != 3
+        or not isinstance(parts[0], str)
+        or not parts[0]
+        or any(item is not None and not isinstance(item, bool) for item in parts[1:])
+    ):
+        raise _CoverageError("Malformed identity")
+    return parts[0], parts[1], parts[2]
 
 
 class _CoverageError(Exception):

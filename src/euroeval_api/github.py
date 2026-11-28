@@ -410,50 +410,6 @@ class GitHub:
             if error.status_code != 404:
                 raise
 
-    async def write_signed_projection(
-        self,
-        *,
-        number: int,
-        marker: VolunteerMarker,
-        assert_owned: c.Callable[[], c.Awaitable[None]],
-        verify_observed: c.Callable[[GithubIssue], bool],
-    ) -> GithubIssue:
-        """Write and observe a signed issue projection under its ownership fence.
-
-        The issue body is fetched immediately before mutation so unrelated edits are
-        preserved. Ambiguous writes are resolved by observing GitHub, never replayed.
-
-        Args:
-            number: Issue to update.
-            marker: Signed projection to publish.
-            assert_owned: Current mutex/token fence.
-            verify_observed: Predicate identifying the requested projection.
-
-        Returns:
-            The observed issue containing the requested projection.
-
-        Raises:
-            RuntimeError: If the requested projection is not observed.
-        """
-        fresh = await self.get_issue(number=number)
-        await assert_owned()
-        try:
-            await self.patch_issue(
-                number=number,
-                body=replace_volunteer_marker(
-                    body=fresh.get("body") or "", marker=marker
-                ),
-            )
-        except Exception:
-            observed = await self.get_issue(number=number)
-            if not verify_observed(observed):
-                raise
-            return observed
-        observed = await self.get_issue(number=number)
-        if not verify_observed(observed):
-            raise RuntimeError("Signed GitHub projection was not observed.")
-        return observed
-
 
 def require_lease_ownership(issue: GithubIssue, lease: c.Mapping[str, object]) -> None:
     """Bind mutations to the signed lease, retaining public/legacy ownership modes.
