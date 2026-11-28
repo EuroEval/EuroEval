@@ -9,39 +9,9 @@ import pytest
 from euroeval_api.frontend_deployment import build_frontend
 
 
-def test_build_leaves_existing_vercel_directory_untouched(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Preserve a pre-existing local Vercel directory during preparation.
-
-    Args:
-        monkeypatch:
-            Isolated subprocess adapter.
-        tmp_path:
-            Temporary project.
-    """
-    vercel = tmp_path / ".vercel"
-    vercel.mkdir()
-    project_file = vercel / "project.json"
-    project_file.write_text('{"projectId":"local"}')
-
-    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        """Fail if preparation proceeds beyond the existing local state.
-
-        Raises:
-            AssertionError:
-                If an external command is attempted.
-        """
-        raise AssertionError(command)
-
-    monkeypatch.setattr(subprocess, "run", run)
-    assert build_frontend(project_dir=tmp_path) == 1
-    assert not vercel.is_symlink()
-    assert project_file.read_text() == '{"projectId":"local"}'
-
-
+@pytest.mark.parametrize("directory_kind", ["symlink", "directory"])
 def test_build_localises_linked_vercel_configuration(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, directory_kind: str
 ) -> None:
     """Copy linkage and environment only, preserving shared output through build.
 
@@ -50,6 +20,8 @@ def test_build_localises_linked_vercel_configuration(
             Isolated subprocess adapter.
         tmp_path:
             Temporary project and linked Vercel directory.
+        directory_kind:
+            Linked or existing local Vercel configuration.
     """
     shared = tmp_path / "shared-vercel"
     shared.mkdir()
@@ -59,16 +31,27 @@ def test_build_localises_linked_vercel_configuration(
     shared_output = shared / "output"
     shared_output.mkdir()
     (shared_output / "marker").write_text("shared output")
-    (tmp_path / ".vercel").symlink_to(shared, target_is_directory=True)
-    (tmp_path / "vercel.json").write_text('{"rewrites":[]}')
+    local = tmp_path / ".vercel"
+    if directory_kind == "symlink":
+        local.symlink_to(shared, target_is_directory=True)
+    else:
+        local.mkdir()
+        (local / "project.json").write_text(json.dumps(project))
+    original_config = b'{"rewrites":[]}'
+    (tmp_path / "vercel.json").write_bytes(original_config)
 
     def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        """Return a safe origin and build output for the public workflow."""
+        """Return a safe origin and build output for the public workflow.
+
+        Raises:
+            AssertionError:
+                If the workflow invokes an unexpected command.
+        """
         if command[:3] == ["vercel", "env", "pull"]:
             path = Path(command[3])
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("EUROEVAL_API_ORIGIN=https://backend.example\n")
-        else:
+        elif command == ["vercel", "build", "--prod", "--yes"]:
             output = tmp_path / ".vercel/output/config.json"
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_text(
@@ -91,6 +74,8 @@ def test_build_localises_linked_vercel_configuration(
                     }
                 )
             )
+        else:
+            raise AssertionError(command)
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -98,8 +83,13 @@ def test_build_localises_linked_vercel_configuration(
     local = tmp_path / ".vercel"
     assert local.is_dir() and not local.is_symlink()
     assert json.loads((local / "project.json").read_text()) == project
-    assert (local / ".env.production.local").read_text() == "SECRET=value"
-    assert not (local / "output").exists()
+    assert (local / ".env.production.local").read_text() == (
+        "EUROEVAL_API_ORIGIN=https://backend.example\n"
+    )
+    assert (local / "output/config.json").is_file()
+    assert not (local / "output/marker").exists()
+    assert (shared / ".env.production.local").read_text() == "SECRET=value"
+    assert (tmp_path / "vercel.json").read_bytes() == original_config
     assert (shared_output / "marker").read_text() == "shared output"
 
 

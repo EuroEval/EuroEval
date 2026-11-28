@@ -45,8 +45,7 @@ from .review_models import (
     ReviewReport,
     ValidatedRecord,
 )
-from .review_storage import BucketStore
-from .review_storage import digest as content_digest
+from .review_storage import BucketStore, content_digest
 from .review_validation import (
     load_object,
     load_scope_policy,
@@ -847,7 +846,7 @@ class VolunteerReviewer:
                     {
                         "canonical_path": observation.canonical_path,
                         "identity": list(observation.identity),
-                        "stageddigest": next(
+                        "staged_digest": next(
                             record.digest
                             for record in report.records
                             if record.canonical_path == observation.canonical_path
@@ -2022,7 +2021,7 @@ def _validate_existing_decision(
                 record is None
                 or path in seen_plan
                 or item.get("identity") != list(record.identity)
-                or item.get("stageddigest") != record.digest
+                or item.get("staged_digest") != record.digest
                 or item.get("disposition") not in {"replace", "write"}
                 or (
                     predecessor_digest is not None

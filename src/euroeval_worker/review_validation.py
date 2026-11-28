@@ -23,8 +23,7 @@ from leaderboards.result_identity import (
 )
 
 from .review_models import JsonObject, ReviewError, ReviewReport, ValidatedRecord
-from .review_storage import BucketStore
-from .review_storage import digest as content_digest
+from .review_storage import BucketStore, content_digest
 from .types import PROTOCOL_VERSION
 
 _VERSION_SUFFIX_RE = re.compile(r"\.dev\d*$")
@@ -103,7 +102,7 @@ def validate_manifest(
     model_type = _required_string(manifest, "model_type")
     if model_type not in {"encoder", "generative"}:
         raise ReviewError("Manifest model_type is unsupported")
-    for field in ("worker_version", "imagedigest", "created_at"):
+    for field in ("worker_version", "image_digest", "created_at"):
         _required_string(manifest, field)
     expected_scope = _required_object(manifest, "expected_scope")
     _required_string(expected_scope, "policy_version")
@@ -219,7 +218,7 @@ def validate_manifest(
             "model_type",
             "language_group",
             "worker_version",
-            "imagedigest",
+            "image_digest",
             "hardware",
             "created_at",
         )

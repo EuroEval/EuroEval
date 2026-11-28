@@ -249,11 +249,13 @@ class BucketStore:
         if entry.path != path or entry.size != len(content) or not entry.xet_hash:
             raise ReviewError(f"Upload metadata is inconsistent for {bucket}/{path}")
         downloaded = self.read(bucket=bucket, path=path)
-        if downloaded != content or digest(downloaded) != digest(content):
+        if downloaded != content or content_digest(downloaded) != content_digest(
+            content
+        ):
             raise ReviewError(f"Upload verification failed for {bucket}/{path}")
 
 
-def digest(content: bytes) -> str:
+def content_digest(content: bytes) -> str:
     """Return the lowercase hexadecimal SHA-256 digest of bytes.
 
     Args:
