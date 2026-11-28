@@ -497,6 +497,8 @@ def _http_request(
 ) -> JsonObject:
     """Send an HTTP request and decode the broker's JSON response.
 
+    HTTP error objects are redacted; invalid JSON and non-object bodies are omitted.
+
     Args:
         method:
             HTTP method to use.
@@ -525,7 +527,12 @@ def _http_request(
         with urllib.request.urlopen(request, timeout=30) as response:
             decoded = json.loads(response.read())
     except urllib.error.HTTPError as error:
-        body = _error_body(error)
+        try:
+            value = json.loads(error.read())
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            body = None
+        else:
+            body = _redact(value) if isinstance(value, dict) else None
         raise BrokerError(
             f"broker returned HTTP {error.code}",
             status=error.code,
@@ -537,24 +544,6 @@ def _http_request(
     if not isinstance(decoded, dict):
         raise BrokerError("broker response was not a JSON object")
     return decoded
-
-
-def _error_body(error: urllib.error.HTTPError) -> JsonObject | None:
-    """Decode an error response without exposing request headers or credentials.
-
-    Args:
-        error:
-            HTTP error whose response body should be decoded.
-
-    Returns:
-        The redacted JSON response object, or ``None`` if it is not valid JSON
-        or is not an object.
-    """
-    try:
-        value = json.loads(error.read())
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    return _redact(value) if isinstance(value, dict) else None
 
 
 def _retry_after(value: str | None) -> float | None:
