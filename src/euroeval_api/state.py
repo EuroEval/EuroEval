@@ -432,18 +432,7 @@ async def put_lease(
         Whether the operation succeeded without losing ownership.
     """
     async with asyncio.timeout(timeout):
-        ttl = (
-            max(
-                60,
-                math.ceil(
-                    datetime.fromisoformat(
-                        lease["expires_at"].replace("Z", "+00:00")
-                    ).timestamp()
-                    - time.time()
-                ),
-            )
-            + LEASE_TOMBSTONE_TTL
-        )
+        ttl = _lease_storage_ttl(lease=lease)
         script = (
             "local issue=redis.call('GET',KEYS[1]); local "
             "byid=redis.call('GET',KEYS[2]); if issue or byid then if not "
@@ -471,6 +460,21 @@ async def put_lease(
             )
             == "1"
         )
+
+
+def _lease_storage_ttl(lease: LeaseRecord) -> int:
+    """Retain a lease tombstone beyond its remaining lifetime.
+
+    Args:
+        lease: Persisted lease record.
+
+    Returns:
+        Storage lifetime in seconds, including the tombstone retention period.
+    """
+    expires_at = datetime.fromisoformat(lease["expires_at"].replace("Z", "+00:00"))
+    return (
+        max(60, math.ceil(expires_at.timestamp() - time.time())) + LEASE_TOMBSTONE_TTL
+    )
 
 
 async def reclaim_expired_lease(redis: Redis, lease: LeaseRecord) -> bool:
@@ -714,18 +718,7 @@ async def save_lease(redis: Redis, lease: LeaseRecord) -> bool:
     Returns:
         Whether the operation succeeded without losing ownership.
     """
-    ttl = (
-        max(
-            60,
-            math.ceil(
-                datetime.fromisoformat(
-                    lease["expires_at"].replace("Z", "+00:00")
-                ).timestamp()
-                - time.time()
-            ),
-        )
-        + LEASE_TOMBSTONE_TTL
-    )
+    ttl = _lease_storage_ttl(lease=lease)
     script = (
         "local current=redis.call('GET',KEYS[1]); if not current then "
         "return 0 end; local item=cjson.decode(current); if item.lease_id "
