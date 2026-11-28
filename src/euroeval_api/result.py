@@ -52,46 +52,6 @@ class StoredIdentity(t.TypedDict, total=False):
     warnings: list[str]
 
 
-def _receipt(
-    status: str,
-    digest: str,
-    identity: str,
-    path: str,
-    warnings: list[str],
-    status_code: int = 200,
-) -> JSONResponse:
-    """Build a protocol-compatible receipt.
-
-    Args:
-        status:
-            Upload or duplicate outcome.
-        digest:
-            Exact content digest.
-        identity:
-            Canonical record identity.
-        path:
-            Private staging location.
-        warnings:
-            Validation findings.
-        status_code (optional):
-            HTTP outcome, defaulting to 200.
-
-    Returns:
-        Worker-facing receipt.
-    """
-    return JSONResponse(
-        status_code=status_code,
-        content={
-            "protocol_version": PROTOCOL_VERSION,
-            "status": status,
-            "digest": digest,
-            "identity": identity,
-            "path": path,
-            "warnings": warnings,
-        },
-    )
-
-
 @router.post("/api/worker/result")
 async def result(request: Request) -> JSONResponse:
     """Validate and stage one exact worker result record.
@@ -185,32 +145,23 @@ async def result(request: Request) -> JSONResponse:
             status_code=409,
             detail="This canonical record identity already has a different digest.",
         )
-    if existing and existing.get("status") == "uploaded":
-        warnings = existing.get("warnings")
-        if not isinstance(warnings, list):
-            warnings = checked["warnings"]
-        context = UploadContext(
-            redis=redis,
-            lease=lease,
-            github=github,
-            digest=digest,
-            identity=checked["identity"],
-            path=t.cast(str, existing.get("path") or path),
-            failed=checked["failed"],
-            warnings=warnings,
-        )
-        await context.track()
-        return context.receipt(status="duplicate")
     context = UploadContext(
         redis=redis,
         lease=lease,
-        github=github,
         digest=digest,
         identity=checked["identity"],
         path=path,
         failed=checked["failed"],
         warnings=checked["warnings"],
     )
+    if existing and existing.get("status") == "uploaded":
+        warnings = existing.get("warnings")
+        if not isinstance(warnings, list):
+            warnings = checked["warnings"]
+        context.path = t.cast(str, existing.get("path") or path)
+        context.warnings = warnings
+        await context.track()
+        return context.receipt(status="duplicate")
     reservation: StoredIdentity = {
         "digest": digest,
         "lease_id": lease_id,
@@ -323,11 +274,10 @@ async def result(request: Request) -> JSONResponse:
 
 @dataclass
 class UploadContext:
-    """Immutable evidence and clients for one validated result upload."""
+    """Validated evidence and storage for one result upload."""
 
     redis: Redis
     lease: Lease
-    github: GitHub
     digest: str
     identity: str
     path: str
@@ -336,6 +286,12 @@ class UploadContext:
 
     def receipt(self, *, status: str, status_code: int = 200) -> JSONResponse:
         """Build the protocol receipt from captured upload evidence.
+
+        Args:
+            status:
+                Upload or duplicate outcome.
+            status_code:
+                HTTP outcome, defaulting to success.
 
         Returns:
             Worker-facing receipt.
@@ -353,92 +309,55 @@ class UploadContext:
         )
 
     async def track(self, *, expiry: bool = False) -> None:
-        """Record the result and reservation using captured evidence."""
-        await _track(
-            redis=self.redis,
-            lease=self.lease,
-            digest=self.digest,
-            identity=self.identity,
-            path=self.path,
-            failed=self.failed,
-            warnings=self.warnings,
-            expiry=expiry,
+        """Record uploaded evidence and extend its retention after completion.
+
+        Args:
+            expiry:
+                Whether completion extends the result index retention.
+        """
+        entry = json.dumps(
+            {
+                "digest": self.digest,
+                "identity": self.identity,
+                "path": self.path,
+                "failed": self.failed,
+                "warnings": self.warnings,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
         )
-
-
-async def _track(
-    redis: Redis,
-    lease: Lease,
-    digest: str,
-    identity: str,
-    path: str,
-    failed: int,
-    warnings: list[str],
-    expiry: bool = False,
-) -> None:
-    """Record result and reservation set members in Node-compatible JSON.
-
-    Args:
-        redis:
-            Authoritative result index.
-        lease:
-            Current lease.
-        digest:
-            Content hash.
-        identity:
-            Canonical result identity.
-        path:
-            Private staging location.
-        failed:
-            Failed instance count.
-        warnings:
-            Validation findings.
-        expiry (optional):
-            Whether to extend result index lifetimes, defaulting to false.
-    """
-    entry = json.dumps(
-        {
-            "digest": digest,
-            "identity": identity,
-            "path": path,
-            "failed": failed,
-            "warnings": warnings,
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-        allow_nan=False,
-    )
-    reservation = json.dumps(
-        {"digest": digest, "identity": identity},
-        ensure_ascii=False,
-        separators=(",", ":"),
-        allow_nan=False,
-    )
-    await redis.execute(
-        command=["SADD", f"euroeval:worker:results:{lease['lease_id']}", entry]
-    )
-    await redis.execute(
-        command=[
-            "SADD",
-            f"euroeval:worker:reservations:{lease['lease_id']}",
-            reservation,
-        ]
-    )
-    if expiry:
-        await redis.execute(
+        reservation = json.dumps(
+            {"digest": self.digest, "identity": self.identity},
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        await self.redis.execute(
+            command=["SADD", f"euroeval:worker:results:{self.lease['lease_id']}", entry]
+        )
+        await self.redis.execute(
             command=[
-                "EXPIRE",
-                f"euroeval:worker:results:{lease['lease_id']}",
-                "2592000",
+                "SADD",
+                f"euroeval:worker:reservations:{self.lease['lease_id']}",
+                reservation,
             ]
         )
-        await redis.execute(
-            command=[
-                "EXPIRE",
-                f"euroeval:worker:reservations:{lease['lease_id']}",
-                "2592000",
-            ]
-        )
+        if expiry:
+            await self.redis.execute(
+                command=[
+                    "EXPIRE",
+                    f"euroeval:worker:results:{self.lease['lease_id']}",
+                    "2592000",
+                ]
+            )
+            await self.redis.execute(
+                command=[
+                    "EXPIRE",
+                    f"euroeval:worker:reservations:{self.lease['lease_id']}",
+                    "2592000",
+                ]
+            )
 
 
 def _check_expiry(lease: Lease) -> None:
