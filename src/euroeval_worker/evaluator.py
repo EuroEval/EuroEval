@@ -160,19 +160,6 @@ def _official_dataset_configs(language: str) -> list[DatasetConfig]:
     ]
 
 
-def _record(record: dict[str, JsonValue]) -> EEERecord:
-    """Create a record with the one canonical Python JSON representation.
-
-    Args:
-        record:
-            JSON-compatible EEE record.
-
-    Returns:
-        The exact JSON text and its digest.
-    """
-    return EEERecord(record_json=canonical_json(record))
-
-
 class Evaluator(t.Protocol):
     """Protocol implemented by concrete evaluation runners."""
 
@@ -298,8 +285,12 @@ class EuroEvalEvaluator(Evaluator):
                 )
             )
         records = [
-            _record(
-                _normalise_record(benchmark_result_to_eee_dict(result=result), lease)
+            EEERecord(
+                record_json=canonical_json(
+                    _normalise_record(
+                        benchmark_result_to_eee_dict(result=result), lease
+                    )
+                )
             )
             for result in results
         ]

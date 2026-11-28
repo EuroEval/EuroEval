@@ -1249,7 +1249,7 @@ def test_evaluator_uses_validation_and_remote_code_flags(
     records = evaluator.EuroEvalEvaluator(tmp_path).evaluate(
         lease=LEASE, output_path=tmp_path / "isolated.jsonl"
     )
-    assert records[0].sha256 == records[0].sha256
+    assert records[0].record_json == '{"evaluation_id":"one","result":1}'
     benchmark_kwargs = calls["benchmark"]
     assert isinstance(benchmark_kwargs, dict)
     assert benchmark_kwargs == {
@@ -1272,7 +1272,7 @@ def test_evaluator_uses_validation_and_remote_code_flags(
         config.task.name != "contamination-detection"
         for config in benchmark_kwargs["dataset"]
     )
-    assert len((tmp_path / "isolated.jsonl").read_text().splitlines()) == 1
+    assert (tmp_path / "isolated.jsonl").read_text() == records[0].record_json + "\n"
 
 
 def test_expired_active_lease_is_archived_before_new_claim(
