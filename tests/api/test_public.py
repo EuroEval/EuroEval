@@ -35,7 +35,18 @@ async def test_public_queue_and_contributor_credits_require_signed_evidence(
     assignees: list[dict[str, str]],
     avatar: str,
 ) -> None:
-    """Return queue data while excluding spoofed contributor submissions."""
+    """Return queue data while excluding spoofed contributor submissions.
+
+    Args:
+        upstash_client:
+            Disposable Redis SDK.
+        monkeypatch:
+            Isolated marker signing secret.
+        assignees:
+            Historical credits and provider avatar metadata.
+        avatar:
+            Expected avatar for the verified contributor.
+    """
     monkeypatch.setenv("VOLUNTEER_MARKER_SECRET", "marker-secret")
     signed = sign_volunteer_marker(
         issue_number=501,
