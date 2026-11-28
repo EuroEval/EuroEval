@@ -164,8 +164,6 @@ class Heartbeat:
         """Propagate the exception recorded by the heartbeat thread, if any."""
         if self.failed is None:
             return
-        if isinstance(self.failed, LeaseLost):
-            raise self.failed
         raise self.failed
 
     def start(self) -> None:
