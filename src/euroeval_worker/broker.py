@@ -522,7 +522,13 @@ def _http_request(
         if payload is None
         else json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
     )
-    request = urllib.request.Request(url, data=body, headers=headers, method=method)
+    request_headers = headers.copy()
+    authorization = request_headers.pop("Authorization", None)
+    request = urllib.request.Request(
+        url, data=body, headers=request_headers, method=method
+    )
+    if authorization is not None:
+        request.add_unredirected_header("Authorization", authorization)
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             decoded = json.loads(response.read())
