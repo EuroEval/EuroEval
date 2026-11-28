@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import typing as t
@@ -12,6 +11,7 @@ from fastapi import HTTPException
 from pydantic_core import from_json
 
 from .markers import GROUPS
+from .structural import parse_identity
 
 ModelType = t.Literal["encoder", "generative"]
 
@@ -168,24 +168,19 @@ def _canonical_suffix(value: object) -> str:
             detail="Trusted expected scope contains a non-canonical identity.",
         )
     try:
-        parsed = from_json(value, allow_inf_nan=False)
+        from_json(value, allow_inf_nan=False)
     except ValueError as error:
         raise HTTPException(
             status_code=503,
             detail="Trusted expected scope contains invalid identity JSON.",
         ) from error
-    if (
-        not isinstance(parsed, list)
-        or len(parsed) != 3
-        or not isinstance(parsed[0], str)
-        or (parsed[1] is not None and not isinstance(parsed[1], bool))
-        or (parsed[2] is not None and not isinstance(parsed[2], bool))
-        or json.dumps(parsed, ensure_ascii=False, separators=(",", ":")) != value
-    ):
+    try:
+        parse_identity(value, require_canonical=True, require_dataset=False)
+    except ValueError as error:
         raise HTTPException(
             status_code=503,
             detail="Trusted expected scope contains a non-canonical identity.",
-        )
+        ) from error
     return value
 
 
