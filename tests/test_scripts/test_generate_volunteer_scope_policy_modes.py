@@ -46,7 +46,7 @@ def test_policy_modes(
         "policies": [],
     }
     monkeypatch.setattr(module, "build_policy", lambda **_: policy)
-    monkeypatch.setattr(module, "official_pairs", lambda: set())
+    monkeypatch.setattr(module, "official_dataset_language_pairs", lambda: set())
     output = tmp_path / "scope-policy.json"
     original = module.encode_policy(policy) if state == "current" else b"stale\n"
     if state != "missing":

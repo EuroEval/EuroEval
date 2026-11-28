@@ -14,9 +14,7 @@ from euroeval.data_models import DatasetConfig
 from euroeval.dataset_configs import get_all_dataset_configs
 from euroeval.enums import GenerativeType, ModelType, ShotMode
 from euroeval.shot_modes import effective_shot_mode, result_identity_values
-from leaderboards.evaluation_common import (
-    official_dataset_language_pairs as official_pairs,
-)
+from leaderboards.evaluation_common import official_dataset_language_pairs
 
 MODEL_TYPES = ("encoder", "generative")
 DEFAULT_OUTPUT = Path("api/worker/scope-policy.json")
@@ -46,7 +44,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     version = args.version or importlib.metadata.version("euroeval")
-    policy = build_policy(euroeval_version=version, pairs=official_pairs())
+    policy = build_policy(
+        euroeval_version=version, pairs=official_dataset_language_pairs()
+    )
     encoded = encode_policy(policy)
     current = args.output.read_bytes() if args.output.is_file() else None
     changed = current != encoded

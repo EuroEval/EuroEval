@@ -54,7 +54,7 @@ def test_checked_in_policy_matches_all_official_datasets() -> None:
     )
     expected = build_policy(
         euroeval_version=importlib.metadata.version("euroeval"),
-        pairs=policy_module.official_pairs(),
+        pairs=policy_module.official_dataset_language_pairs(),
     )
 
     assert checked_in == expected

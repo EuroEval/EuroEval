@@ -16,8 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import euroeval_worker.review as review_transaction
 from euroeval.canary_evidence import status_evidence
+from euroeval_worker import review
 from euroeval_worker.review import (
     BrokerReservationResult,
     BrokerStatus,
@@ -690,11 +690,9 @@ def test_collected_canary_must_be_privately_scoreable_before_approval(
             report, records=(canary,)
         ),
     )
+    monkeypatch.setattr(review, "_has_collected_canary", lambda records: True)
     monkeypatch.setattr(
-        review_transaction, "_has_collected_canary", lambda records: True
-    )
-    monkeypatch.setattr(
-        review_transaction,
+        review,
         "process_contamination_canaries",
         lambda records: ([], records, set(), {"status": "unavailable", "models": []}),
     )
