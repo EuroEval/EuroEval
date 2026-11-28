@@ -964,9 +964,6 @@ def upload_results_to_hf(
         ]
         if prior.selected is ConflictChoice.STORED:
             existing[identity] = original_record
-            decisions[:] = [
-                item for item in decisions if item.evidence.identity != identity
-            ]
         elif prior.selected is ConflictChoice.INCOMING:
             decisions.append(
                 resolve_result_conflict(
