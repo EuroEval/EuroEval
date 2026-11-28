@@ -1,4 +1,4 @@
-"""Public JSON policy generation modes preserve existing files."""
+"""Public JSON policy generation modes write or preserve policy files."""
 
 from pathlib import Path
 
@@ -15,16 +15,19 @@ from src.scripts import generate_volunteer_scope_policy as module
         ("--check", "missing", 1),
         ("--dry-run", "missing", 0),
         ("--dry-run", "stale", 0),
+        ("", "current", 0),
+        ("", "stale", 0),
+        ("", "missing", 0),
     ],
 )
-def test_read_only_policy_modes(
+def test_policy_modes(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     mode: str,
     state: str,
     expected: int,
 ) -> None:
-    """Check and preview modes never mutate or create policy output.
+    """Generation writes exact bytes; check and preview leave output untouched.
 
     Args:
         monkeypatch:
@@ -32,7 +35,7 @@ def test_read_only_policy_modes(
         tmp_path:
             Isolated output directory.
         mode:
-            Read-only command mode.
+            Command mode, or an empty string for generation.
         state:
             Existing output state.
         expected:
@@ -49,9 +52,14 @@ def test_read_only_policy_modes(
     if state != "missing":
         output.write_bytes(original)
     assert (
-        module.main(["--output", str(output), mode, "--version", "1.0.0"]) == expected
+        module.main(
+            ["--output", str(output), "--version", "1.0.0", *([mode] if mode else [])]
+        )
+        == expected
     )
-    if state == "missing":
+    if state == "missing" and mode:
         assert not output.exists()
     else:
-        assert output.read_bytes() == original
+        assert output.read_bytes() == (
+            original if mode else module.encode_policy(policy)
+        )
