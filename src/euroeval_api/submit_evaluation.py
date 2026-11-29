@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import os
 import re
 import time
@@ -10,8 +9,7 @@ import time
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
-from upstash_ratelimit import SlidingWindow
-from upstash_ratelimit.asyncio import Ratelimit
+from redis.asyncio import Redis
 
 from .dependencies import (
     fetch_with_retry,
@@ -22,6 +20,20 @@ from .dependencies import (
 )
 
 router = APIRouter()
+_RATE_LIMIT = 60
+_RATE_WINDOW_SECONDS = 3600
+_RATE_LIMIT_SCRIPT = """
+local previous = tonumber(redis.call('GET', KEYS[1]) or '0')
+local current = tonumber(redis.call('GET', KEYS[2]) or '0')
+local elapsed = tonumber(ARGV[1])
+local limit = tonumber(ARGV[2])
+local weighted = math.floor(previous * (1 - elapsed / 3600)) + current
+if weighted >= limit then return {0, weighted} end
+current = redis.call('INCR', KEYS[2])
+redis.call('EXPIRE', KEYS[2], 7201)
+if redis.call('TTL', KEYS[1]) == -1 then redis.call('EXPIRE', KEYS[1], 7201) end
+return {1, weighted}
+"""
 REPOSITORY = "EuroEval/EuroEval"
 LABEL = "model evaluation request"
 TITLE_PREFIX = "[MODEL EVALUATION REQUEST]"
@@ -61,16 +73,19 @@ async def submit_evaluation(request: Request) -> JSONResponse:
         return _json(500, {"error": "Server is missing GITHUB_TOKEN"})
     redis = await get_redis(request=request)
     ip = request.client.host if request.client else "unknown"
-    result = await Ratelimit(
-        redis=redis,
-        limiter=SlidingWindow(max_requests=60, window=1, unit="h"),
-        prefix="euroeval:submit",
-    ).limit(identifier=ip)
-    if not result.allowed:
+    now = time.time()
+    bucket = int(now // _RATE_WINDOW_SECONDS)
+    current_key = f"euroeval:submit:{ip}:{bucket}"
+    previous_key = f"euroeval:submit:{ip}:{bucket - 1}"
+    elapsed = int(now % _RATE_WINDOW_SECONDS)
+    allowed, _ = await _submission_rate_limit(
+        redis=redis, previous_key=previous_key, current_key=current_key, elapsed=elapsed
+    )
+    if not allowed:
         return _json(
             429,
             {"error": "Too many submissions. Try again later."},
-            {"retry-after": str(max(1, math.ceil(result.reset - time.time())))},
+            {"retry-after": str(max(1, _RATE_WINDOW_SECONDS - elapsed))},
         )
 
     try:
@@ -214,3 +229,23 @@ def _json(
             **(headers or {}),
         },
     )
+
+
+async def _submission_rate_limit(
+    *, redis: Redis, previous_key: str, current_key: str, elapsed: int
+) -> tuple[bool, int]:
+    """Apply the deployed sliding-window counter atomically.
+
+    Args:
+        redis: Native asynchronous Redis client.
+        previous_key: Prior hour's deployed counter key.
+        current_key: Current hour's deployed counter key.
+        elapsed: Seconds elapsed in the current hour.
+
+    Returns:
+        Whether this request is admitted and its prior weighted count.
+    """
+    allowed, count = await redis.eval(
+        _RATE_LIMIT_SCRIPT, 2, previous_key, current_key, elapsed, _RATE_LIMIT
+    )
+    return bool(allowed), int(count)

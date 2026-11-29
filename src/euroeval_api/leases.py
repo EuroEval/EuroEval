@@ -7,7 +7,7 @@ import time
 import typing as t
 
 from fastapi import HTTPException
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 from . import markers, state
 from .model import ModelMetadataEvidence

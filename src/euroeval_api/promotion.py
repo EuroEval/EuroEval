@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 from . import markers, state
 from .auth import promotion_secret
@@ -238,7 +238,7 @@ async def _eval(redis: Redis, key: str, script: str, args: list[str]) -> str:
     Returns:
         Redis transition result.
     """
-    return str(await redis.execute(command=["EVAL", script, "1", key, *args]))
+    return str(await redis.execute_command(*["EVAL", script, "1", key, *args]))
 
 
 def _json(value: object) -> str:
@@ -881,7 +881,7 @@ async def _store(redis: Redis, reservation: Reservation, fresh: bool) -> None:
     )
     if reservation["outcome"] == "rejected":
         if not await redis.set(
-            key=key, value=_json(value=reservation), ex=_TTL, nx=fresh
+            name=key, value=_json(value=reservation), ex=_TTL, nx=fresh
         ):
             raise HTTPException(
                 status_code=409, detail="Concurrent promotion reservation won."

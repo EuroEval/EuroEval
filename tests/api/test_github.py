@@ -5,7 +5,7 @@ import json
 import httpx
 import pytest
 from fastapi import HTTPException
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 from euroeval_api.github import GitHub, GithubIssue, require_lease_ownership
 from euroeval_api.markers import (
@@ -83,19 +83,19 @@ def test_lease_ownership_distinguishes_public_and_legacy(
 @pytest.mark.anyio
 @pytest.mark.parametrize("replacement_live", [True, False])
 async def test_reconciliation_protects_replacement_and_manual_assignees(
-    monkeypatch: pytest.MonkeyPatch, upstash_client: Redis, replacement_live: bool
+    monkeypatch: pytest.MonkeyPatch, native_redis_client: Redis, replacement_live: bool
 ) -> None:
     """Retain stale ownership when Redis has a different live lease owner.
 
     Args:
         monkeypatch:
             Supplies fabricated GitHub and marker credentials.
-        upstash_client:
-            Real Redis-backed Upstash client fixture.
+        native_redis_client:
+            Native Redis client connected to the isolated server.
         replacement_live:
             Whether another authoritative lease protects the old assignment.
     """
-    redis = upstash_client
+    redis = native_redis_client
     monkeypatch.setenv("VOLUNTEER_MARKER_SECRET", "fabricated-marker-secret")
     monkeypatch.setenv("GITHUB_TOKEN", "fabricated-github-token")
     old_lease: MarkerLease = {
