@@ -613,6 +613,53 @@ def result_reservations_key(lease_id: str) -> str:
     return f"euroeval:worker:reservations:{lease_id}"
 
 
+async def record_worker_decline(
+    *, redis: Redis, worker: str, model_id: str, revision: str, reason: str
+) -> None:
+    """Remember an allowed worker decline for seven days.
+
+    Args:
+        redis:
+            Official asynchronous Redis client.
+        worker:
+            Authenticated worker credential hash prefix.
+        model_id:
+            Resolved model identifier.
+        revision:
+            Resolved model revision.
+        reason:
+            Supported decline cause.
+    """
+    if reason not in {"unsafe_model", "evaluation_failed"}:
+        return
+    await redis.execute(
+        command=[
+            "SET",
+            worker_decline_key(worker=worker, model_id=model_id, revision=revision),
+            reason,
+            "EX",
+            str(7 * 24 * 60 * 60),
+        ]
+    )
+
+
+def worker_decline_key(*, worker: str, model_id: str, revision: str) -> str:
+    """Locate one worker's decline for a resolved model revision.
+
+    Args:
+        worker:
+            Authenticated worker credential hash prefix.
+        model_id:
+            Resolved model identifier.
+        revision:
+            Resolved model revision.
+
+    Returns:
+        Redis key for the decline record.
+    """
+    return f"euroeval:worker:declined:{worker}:{model_id.lower()}@{revision}"
+
+
 async def release_result_reservation(
     redis: Redis, key: str, digest: str, lease_id: str
 ) -> bool:
@@ -819,3 +866,36 @@ async def track_result_upload(
     if expiry:
         for key in (results_key, reservations_key):
             await redis.execute(command=["EXPIRE", key, str(LEASE_TOMBSTONE_TTL)])
+
+
+async def worker_declined(
+    *, redis: Redis, worker: str, model_id: str, revision: str
+) -> bool:
+    """Read whether a worker declined this exact model revision.
+
+    Args:
+        redis:
+            Official asynchronous Redis client.
+        worker:
+            Authenticated worker credential hash prefix.
+        model_id:
+            Resolved model identifier.
+        revision:
+            Resolved model revision.
+
+    Returns:
+        Whether an unexpired decline exists.
+    """
+    return (
+        str(
+            await redis.execute(
+                command=[
+                    "EXISTS",
+                    worker_decline_key(
+                        worker=worker, model_id=model_id, revision=revision
+                    ),
+                ]
+            )
+        )
+        == "1"
+    )

@@ -150,7 +150,11 @@ async def finalise(request: Request) -> JSONResponse:
             "euroeval_version": lease["euroeval_version"],
             "worker_version": lease["worker_version"],
             "image_digest": lease["image_digest"],
-            "image_digest_provenance": "configured-required-not-runtime-attested",
+            "image_digest_provenance": (
+                "unattested"
+                if lease["image_digest"] == "unattested"
+                else "configured-required-not-runtime-attested"
+            ),
             "gpu_memory_utilisation": lease["gpu_memory_utilisation"],
             "selected_gpu_index": lease["selected_gpu_index"],
             "selected_gpu_uuid": lease["selected_gpu_uuid"],
