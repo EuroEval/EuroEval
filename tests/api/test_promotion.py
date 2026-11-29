@@ -7,21 +7,21 @@ import json
 import httpx
 import pytest
 from fastapi import FastAPI
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 from euroeval_api.app import create_app
 
 
 @pytest.mark.anyio
 async def test_promotion_status_is_authenticated_read_only_lookup(
-    upstash_client: Redis, monkeypatch: pytest.MonkeyPatch
+    native_redis_client: Redis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Report reservation state without exposing or refreshing authority."""
     monkeypatch.setenv("VOLUNTEER_PROMOTION_SECRET", "promotion-secret")
     application: FastAPI = create_app(
         http_client=httpx.AsyncClient(), evaluated_models={}
     )
-    application.state.redis = upstash_client
+    application.state.redis = native_redis_client
     transport = httpx.ASGITransport(app=application)
     records = [
         {
@@ -66,7 +66,9 @@ async def test_promotion_status_is_authenticated_read_only_lookup(
             "decision_created_at": "2026-01-01T00:00:00.000Z",
             "status": "reserved",
         }
-        await upstash_client.set(key, __import__("json").dumps(reservation), ex=300)
+        await native_redis_client.set(
+            key, __import__("json").dumps(reservation), ex=300
+        )
         reserved = await client.post(
             "/api/worker/promotion-status", json=decision, headers=headers
         )
@@ -76,7 +78,7 @@ async def test_promotion_status_is_authenticated_read_only_lookup(
             "status": "reserved",
             "decision_digest": "d" * 64,
         }
-        ttl_before = await upstash_client.ttl(key)
+        ttl_before = await native_redis_client.ttl(key)
         for overrides in (
             {"outcome": "rejected"},
             {"decision_digest": "e" * 64},
@@ -98,15 +100,15 @@ async def test_promotion_status_is_authenticated_read_only_lookup(
         assert (await client.get("/api/worker/promotion-status")).status_code == 405
 
         reservation["status"] = "terminal"
-        await upstash_client.set(key, json.dumps(reservation), ex=300)
-        ttl_before = await upstash_client.ttl(key)
+        await native_redis_client.set(key, json.dumps(reservation), ex=300)
+        ttl_before = await native_redis_client.ttl(key)
         terminal = await client.post(
             "/api/worker/promotion-status", json=decision, headers=headers
         )
         assert terminal.status_code == 200
         assert terminal.json()["status"] == "terminal"
         assert "token" not in terminal.json()
-        stored = await upstash_client.get(key)
+        stored = await native_redis_client.get(key)
         assert stored is not None
         assert json.loads(stored)["status"] == "terminal"
-        assert await upstash_client.ttl(key) <= ttl_before
+        assert await native_redis_client.ttl(key) <= ttl_before

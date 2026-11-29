@@ -1,9 +1,8 @@
-"""Real Redis and REST fixtures for the native API's public workflows."""
+"""Isolated native Redis fixtures for the API's public workflows."""
 
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import tempfile
 import threading
@@ -13,12 +12,14 @@ from pathlib import Path
 
 import pytest
 import redis
-from upstash_redis.asyncio import Redis as UpstashRedis
+from redis.asyncio import Redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 
 
 @pytest.fixture
 def anyio_backend() -> str:
-    """Select the asyncio backend used by the SDK.
+    """Select the asyncio backend used by the native client.
 
     Returns:
         Backend name.
@@ -27,11 +28,36 @@ def anyio_backend() -> str:
 
 
 @pytest.fixture
-def redis_client() -> t.Iterator[redis.Redis]:
-    """Run Redis on a short Unix socket rather than macOS's long pytest temp path.
+async def native_redis_client(redis_client: redis.Redis) -> t.AsyncIterator[Redis]:
+    """Connect the native async client directly to the isolated Redis server.
+
+    Args:
+        redis_client: Synchronous client owning the isolated server lifecycle.
 
     Yields:
-        Official client connected to an isolated server.
+        Native async Redis client with decoded string responses.
+    """
+    client = Redis(
+        unix_socket_path=redis_client.connection_pool.connection_kwargs[
+            "unix_socket_path"
+        ],
+        decode_responses=True,
+        socket_connect_timeout=2,
+        socket_timeout=2,
+        retry=Retry(backoff=NoBackoff(), retries=0),
+    )
+    try:
+        yield client
+    finally:
+        await client.aclose()
+
+
+@pytest.fixture
+def redis_client() -> t.Iterator[redis.Redis]:
+    """Run Redis on a short Unix socket for isolated workflow tests.
+
+    Yields:
+        Synchronous client connected to the isolated server.
 
     Raises:
         RuntimeError: If Redis exits or cannot become ready.
@@ -74,23 +100,22 @@ def redis_client() -> t.Iterator[redis.Redis]:
 
 
 @pytest.fixture
-async def upstash_client(redis_client: redis.Redis) -> t.AsyncIterator[UpstashRedis]:
-    """Connect the official async SDK to real Redis through its REST contract.
+def redis_rest_url(redis_client: redis.Redis) -> t.Iterator[str]:
+    """Expose isolated Redis over REST only for archived JS interop coverage.
 
     Args:
-        redis_client: Official synchronous client for the isolated server.
+        redis_client: Synchronous client connected to the isolated server.
 
     Yields:
-        Official SDK using plain-JSON REST responses.
+        Local REST endpoint consumed by the archived coordinator fixture.
     """
 
     class Handler(BaseHTTPRequestHandler):
-        """Translate REST command arrays without emulating Redis operations."""
+        """Translate REST command arrays into Redis operations."""
 
         def do_POST(self) -> None:
-            """Execute the actual Redis command and return its REST representation."""
-            length = int(self.headers["Content-Length"])
-            command = json.loads(self.rfile.read(length))
+            """Execute a command against the real isolated Redis server."""
+            command = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             try:
                 result = redis_client.execute_command(*command)
                 if isinstance(result, set):
@@ -110,30 +135,14 @@ async def upstash_client(redis_client: redis.Redis) -> t.AsyncIterator[UpstashRe
             self.wfile.write(body)
 
         def log_message(self, format: str, *args: object) -> None:
-            """Suppress local fixture access logging.
-
-            Args:
-                format: HTTP server log template.
-                args: Template arguments.
-            """
+            """Suppress local fixture access logging."""
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    rest_url = f"http://127.0.0.1:{server.server_port}"
-    prior_rest_url = os.environ.get("EUROEVAL_TEST_REDIS_REST_URL")
-    os.environ["EUROEVAL_TEST_REDIS_REST_URL"] = rest_url
-    client = UpstashRedis(
-        url=rest_url, token="fixture-token", rest_encoding=None, rest_retries=0
-    )
     try:
-        yield client
+        yield f"http://127.0.0.1:{server.server_port}"
     finally:
-        await client.close()
-        if prior_rest_url is None:
-            os.environ.pop("EUROEVAL_TEST_REDIS_REST_URL", None)
-        else:
-            os.environ["EUROEVAL_TEST_REDIS_REST_URL"] = prior_rest_url
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)

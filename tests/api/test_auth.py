@@ -8,7 +8,7 @@ import json
 
 import httpx
 import pytest
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 from euroeval_api.app import create_app
 from euroeval_api.dependencies import PROTOCOL_VERSION
@@ -26,13 +26,13 @@ _APP_SETTINGS = (
 
 @pytest.fixture
 async def auth_client(
-    monkeypatch: pytest.MonkeyPatch, upstash_client: Redis
+    monkeypatch: pytest.MonkeyPatch, native_redis_client: Redis
 ) -> c.AsyncIterator[httpx.AsyncClient]:
     """Provide the public auth routes, real Redis, and a mocked GitHub transport.
 
     Args:
         monkeypatch: Isolated process environment updates.
-        upstash_client: Official async SDK connected to real local Redis.
+        native_redis_client: Official async Native client connected to real local Redis.
 
     Yields:
         HTTP client dispatching requests through the ASGI application.
@@ -44,7 +44,7 @@ async def auth_client(
     provider = httpx.MockTransport(_github_response)
     async with httpx.AsyncClient(transport=provider) as outbound:
         application = create_app(http_client=outbound, evaluated_models={})
-        application.state.redis = upstash_client
+        application.state.redis = native_redis_client
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=application), base_url="http://testserver"
         ) as client:
@@ -53,13 +53,13 @@ async def auth_client(
 
 @pytest.mark.anyio
 async def test_authorisation_is_single_use_and_revocable(
-    auth_client: httpx.AsyncClient, upstash_client: Redis
+    auth_client: httpx.AsyncClient, native_redis_client: Redis
 ) -> None:
     """Issue only a hashed opaque credential and revoke its local authority.
 
     Args:
         auth_client: Public HTTP workflow client.
-        upstash_client: Real Redis SDK for observable credential storage.
+        native_redis_client: Real Redis SDK for observable credential storage.
     """
     started = await auth_client.post(
         "/api/worker/auth/start", json={"protocol_version": PROTOCOL_VERSION}
@@ -76,7 +76,7 @@ async def test_authorisation_is_single_use_and_revocable(
     assert result["status"] == "authorised"
     assert len(credential) == 43
     digest = hashlib.sha256(credential.encode()).hexdigest()
-    stored = await upstash_client.get(f"euroeval:worker:credential:{digest}")
+    stored = await native_redis_client.get(f"euroeval:worker:credential:{digest}")
     assert stored is not None
     assert credential not in str(stored)
 
@@ -89,18 +89,18 @@ async def test_authorisation_is_single_use_and_revocable(
         "/api/worker/auth/revoke", headers={"authorization": f"Bearer {credential}"}
     )
     assert revoked.status_code == 200
-    assert await upstash_client.get(f"euroeval:worker:credential:{digest}") is None
+    assert await native_redis_client.get(f"euroeval:worker:credential:{digest}") is None
 
 
 @pytest.mark.anyio
 async def test_failed_provider_revocation_never_issues_credential(
-    monkeypatch: pytest.MonkeyPatch, upstash_client: Redis
+    monkeypatch: pytest.MonkeyPatch, native_redis_client: Redis
 ) -> None:
     """Fail closed if GitHub does not revoke its temporary OAuth grant.
 
     Args:
         monkeypatch: Isolated process environment updates.
-        upstash_client: Real Redis SDK for the public workflow.
+        native_redis_client: Real Redis SDK for the public workflow.
     """
     for name in _APP_SETTINGS:
         monkeypatch.delenv(name, raising=False)
@@ -125,7 +125,7 @@ async def test_failed_provider_revocation_never_issues_credential(
         transport=httpx.MockTransport(failed_revoke)
     ) as outbound:
         application = create_app(http_client=outbound, evaluated_models={})
-        application.state.redis = upstash_client
+        application.state.redis = native_redis_client
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=application), base_url="http://testserver"
         ) as client:
@@ -141,7 +141,7 @@ async def test_failed_provider_revocation_never_issues_credential(
             )
     assert result.status_code == 503
     assert "credential" not in result.json()
-    assert await upstash_client.keys("euroeval:worker:credential:*") == []
+    assert await native_redis_client.keys("euroeval:worker:credential:*") == []
 
 
 def _github_response(request: httpx.Request) -> httpx.Response:

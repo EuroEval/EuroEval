@@ -15,7 +15,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi import HTTPException
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 from euroeval_api.grants import UserGrants, WorkerIdentity
 
@@ -232,14 +232,16 @@ def github(monkeypatch: pytest.MonkeyPatch) -> GitHub:
 
 
 @pytest.fixture
-async def grants(github: GitHub, upstash_client: Redis) -> c.AsyncIterator[UserGrants]:
+async def grants(
+    github: GitHub, native_redis_client: Redis
+) -> c.AsyncIterator[UserGrants]:
     """Provide the public manager using real Redis and provider HTTP contracts.
 
     Args:
         github:
             Isolated GitHub provider.
-        upstash_client:
-            Official SDK connected to real Redis.
+        native_redis_client:
+            Native client connected to real Redis.
 
     Yields:
         Public grant manager.
@@ -247,14 +249,14 @@ async def grants(github: GitHub, upstash_client: Redis) -> c.AsyncIterator[UserG
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(handler=github)
     ) as client:
-        yield UserGrants(http=client, redis=upstash_client)
+        yield UserGrants(http=client, redis=native_redis_client)
 
 
 @pytest.mark.anyio
 async def test_config_loss_still_revokes_local_authority(
     grants: UserGrants,
     github: GitHub,
-    upstash_client: Redis,
+    native_redis_client: Redis,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Retain encrypted cleanup when configuration disappears during revocation.
@@ -264,17 +266,17 @@ async def test_config_loss_still_revokes_local_authority(
             Public grant manager.
         github:
             Provider's observable revocation state.
-        upstash_client:
+        native_redis_client:
             Real Redis SDK.
         monkeypatch:
             Simulated partial configuration loss.
     """
-    identity = await retain(grants=grants, redis=upstash_client)
+    identity = await retain(grants=grants, redis=native_redis_client)
     monkeypatch.delenv("VOLUNTEER_GITHUB_APP_ID")
     await grants.revoke_user_grant(identity=identity)
-    assert await upstash_client.get(_CREDENTIAL_KEY) is None
-    assert await upstash_client.get(_GRANT_KEY) is None
-    assert isinstance(await upstash_client.get(f"{_GRANT_KEY}:revocation"), str)
+    assert await native_redis_client.get(_CREDENTIAL_KEY) is None
+    assert await native_redis_client.get(_GRANT_KEY) is None
+    assert isinstance(await native_redis_client.get(f"{_GRANT_KEY}:revocation"), str)
     assert not github.revoked
     monkeypatch.setenv("VOLUNTEER_GITHUB_APP_ID", "1")
     await grants.revoke_user_grant(identity=identity)
@@ -298,7 +300,7 @@ async def retain(
         Verified identity.
     """
     await redis.set(
-        key=_CREDENTIAL_KEY,
+        name=_CREDENTIAL_KEY,
         value=json.dumps({"contributor": "volunteer", "grant_mode": "app"}),
         ex=3600,
     )
@@ -316,7 +318,7 @@ async def retain(
 
 @pytest.mark.anyio
 async def test_deployed_typescript_envelope_remains_revocable(
-    grants: UserGrants, github: GitHub, upstash_client: Redis
+    grants: UserGrants, github: GitHub, native_redis_client: Redis
 ) -> None:
     """Revoke independently generated WebCrypto ciphertext without exposing its token.
 
@@ -325,30 +327,30 @@ async def test_deployed_typescript_envelope_remains_revocable(
             Public grant manager.
         github:
             Provider enforcing the decrypted user's access token.
-        upstash_client:
+        native_redis_client:
             Real Redis SDK.
     """
     vector = json.loads(
         (Path(__file__).parent / "fixtures/typescript-user-grant.json").read_text()
     )
     identity: WorkerIdentity = {"hash": vector["hash"], "contributor": "volunteer"}
-    await upstash_client.set(
-        key=_CREDENTIAL_KEY,
+    await native_redis_client.set(
+        name=_CREDENTIAL_KEY,
         value=json.dumps({"contributor": "volunteer", "grant_mode": "app"}),
         ex=3600,
     )
-    await upstash_client.set(
-        key=_GRANT_KEY, value=json.dumps(vector["envelope"]), ex=3600
+    await native_redis_client.set(
+        name=_GRANT_KEY, value=json.dumps(vector["envelope"]), ex=3600
     )
     await grants.revoke_user_grant(identity=identity)
     assert github.revoked
-    assert await upstash_client.get(_CREDENTIAL_KEY) is None
-    assert await upstash_client.get(_GRANT_KEY) is None
+    assert await native_redis_client.get(_CREDENTIAL_KEY) is None
+    assert await native_redis_client.get(_GRANT_KEY) is None
 
 
 @pytest.mark.anyio
 async def test_encrypted_retention_and_retryable_revoke(
-    grants: UserGrants, github: GitHub, upstash_client: Redis
+    grants: UserGrants, github: GitHub, native_redis_client: Redis
 ) -> None:
     """Keep encrypted retry state while removing local authority before remote retry.
 
@@ -357,11 +359,11 @@ async def test_encrypted_retention_and_retryable_revoke(
             Public grant manager.
         github:
             Provider failure controls and observable remote state.
-        upstash_client:
+        native_redis_client:
             Real Redis SDK.
     """
-    identity = await retain(grants=grants, redis=upstash_client)
-    encrypted = await upstash_client.get(_GRANT_KEY)
+    identity = await retain(grants=grants, redis=native_redis_client)
+    encrypted = await native_redis_client.get(_GRANT_KEY)
     assert isinstance(encrypted, str)
     assert "access.token" not in encrypted and "refresh.token" not in encrypted
     assert not github.installation_tokens
@@ -369,18 +371,18 @@ async def test_encrypted_retention_and_retryable_revoke(
     with pytest.raises(HTTPException) as failure:
         await grants.revoke_user_grant(identity=identity)
     assert failure.value.status_code == 503
-    assert await upstash_client.get(_CREDENTIAL_KEY) is None
-    assert await upstash_client.get(_GRANT_KEY) is None
-    assert isinstance(await upstash_client.get(f"{_GRANT_KEY}:revocation"), str)
+    assert await native_redis_client.get(_CREDENTIAL_KEY) is None
+    assert await native_redis_client.get(_GRANT_KEY) is None
+    assert isinstance(await native_redis_client.get(f"{_GRANT_KEY}:revocation"), str)
     assert not github.revoked
     await grants.revoke_user_grant(identity=identity)
     assert github.revoked
-    assert await upstash_client.get(f"{_GRANT_KEY}:revocation") is None
+    assert await native_redis_client.get(f"{_GRANT_KEY}:revocation") is None
 
 
 @pytest.mark.anyio
 async def test_invalid_repository_still_revokes_temporary_token(
-    grants: UserGrants, github: GitHub, upstash_client: Redis
+    grants: UserGrants, github: GitHub, native_redis_client: Redis
 ) -> None:
     """Reject expanded installation scope without retaining temporary authority.
 
@@ -389,12 +391,12 @@ async def test_invalid_repository_still_revokes_temporary_token(
             Public grant manager.
         github:
             Provider exposing an incorrectly selected repository.
-        upstash_client:
+        native_redis_client:
             Real Redis SDK.
     """
     github.repositories.append({"id": 99, "full_name": "EuroEval/another"})
     with pytest.raises(HTTPException) as failure:
-        await retain(grants=grants, redis=upstash_client)
+        await retain(grants=grants, redis=native_redis_client)
     assert failure.value.status_code == 503
-    assert await upstash_client.get(_GRANT_KEY) is None
+    assert await native_redis_client.get(_GRANT_KEY) is None
     assert not github.installation_tokens

@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 import pytest
 from fastapi import FastAPI
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 from euroeval_api.app import create_app
 from euroeval_api.dependencies import PROTOCOL_VERSION
@@ -39,7 +39,8 @@ def legacy_broker(tmp_path: Path) -> Path:
 @pytest.mark.anyio
 @pytest.mark.parametrize("legacy_acquires", [True, False])
 async def test_coordinator_lock_is_shared_across_cutover(
-    upstash_client: Redis,
+    native_redis_client: Redis,
+    redis_rest_url: str,
     monkeypatch: pytest.MonkeyPatch,
     legacy_broker: Path,
     legacy_acquires: bool,
@@ -47,8 +48,10 @@ async def test_coordinator_lock_is_shared_across_cutover(
     """Share lock ownership, fencing and reacquisition across both handlers.
 
     Args:
-        upstash_client:
-            Official SDK connected to disposable Redis.
+        native_redis_client:
+            Native client connected to disposable Redis.
+        redis_rest_url:
+            Local REST adapter reserved for the archived JavaScript coordinator.
         monkeypatch:
             Isolated coordinator credentials.
         legacy_broker:
@@ -59,9 +62,9 @@ async def test_coordinator_lock_is_shared_across_cutover(
     secret = "fixture-coordinator-secret"
     monkeypatch.setenv("WORKER_COORDINATOR_SECRET", secret)
     application: FastAPI = create_app(evaluated_models={})
-    application.state.redis = upstash_client
+    application.state.redis = native_redis_client
     transport = httpx.ASGITransport(app=application)
-    redis_url = os.environ["EUROEVAL_TEST_REDIS_REST_URL"]
+    redis_url = redis_rest_url
     runner = _FIXTURES / "legacy-coordinator-runner.mjs"
 
     async with httpx.AsyncClient(

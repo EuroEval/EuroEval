@@ -8,7 +8,7 @@ import json
 import httpx
 import pytest
 from fastapi import FastAPI
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 from euroeval_api.app import create_app
 from euroeval_api.markers import sign_volunteer_marker
@@ -31,7 +31,7 @@ from euroeval_api.markers import sign_volunteer_marker
     ],
 )
 async def test_public_queue_and_contributor_credits_require_signed_evidence(
-    upstash_client: Redis,
+    native_redis_client: Redis,
     monkeypatch: pytest.MonkeyPatch,
     assignees: list[dict[str, str]],
     avatar: str,
@@ -39,7 +39,7 @@ async def test_public_queue_and_contributor_credits_require_signed_evidence(
     """Return queue data while excluding spoofed contributor submissions.
 
     Args:
-        upstash_client:
+        native_redis_client:
             Disposable Redis SDK.
         monkeypatch:
             Isolated marker signing secret.
@@ -123,7 +123,7 @@ async def test_public_queue_and_contributor_credits_require_signed_evidence(
 
     outbound = httpx.AsyncClient(transport=httpx.MockTransport(github))
     application: FastAPI = create_app(http_client=outbound, evaluated_models={})
-    application.state.redis = upstash_client
+    application.state.redis = native_redis_client
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=application), base_url="http://test"
     ) as client:
@@ -146,14 +146,14 @@ async def test_public_queue_and_contributor_credits_require_signed_evidence(
 @pytest.mark.anyio
 @pytest.mark.parametrize("stage", ["queue", "model", "label"])
 async def test_queue_cancellation_propagates(
-    stage: str, monkeypatch: pytest.MonkeyPatch, upstash_client: Redis
+    stage: str, monkeypatch: pytest.MonkeyPatch, native_redis_client: Redis
 ) -> None:
     """Propagate cancellation during queue reads and best-effort classification.
 
     Args:
         stage: Provider operation to cancel.
         monkeypatch: Isolated bot credential.
-        upstash_client: Disposable Redis SDK.
+        native_redis_client: Disposable Redis SDK.
     """
     monkeypatch.setenv("GITHUB_TOKEN", "test-bot")
     issue = {"number": 42, "title": "org/model", "labels": []}
@@ -183,7 +183,7 @@ async def test_queue_cancellation_propagates(
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as outbound:
         app = create_app(http_client=outbound, evaluated_models={})
-        app.state.redis = upstash_client
+        app.state.redis = native_redis_client
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
@@ -213,7 +213,7 @@ async def test_queue_labels_preserve_mixed_format_models(
     metadata: dict[str, object],
     expected: str,
     monkeypatch: pytest.MonkeyPatch,
-    upstash_client: Redis,
+    native_redis_client: Redis,
 ) -> None:
     """Keep safetensors repositories visible while excluding GGUF-only models.
 
@@ -224,7 +224,7 @@ async def test_queue_labels_preserve_mixed_format_models(
             Required persistent queue classification.
         monkeypatch:
             Isolated bot credential.
-        upstash_client:
+        native_redis_client:
             Disposable Redis SDK.
     """
     monkeypatch.setenv("GITHUB_TOKEN", "test-bot")
@@ -261,10 +261,186 @@ async def test_queue_labels_preserve_mixed_format_models(
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as outbound:
         app = create_app(http_client=outbound, evaluated_models={})
-        app.state.redis = upstash_client
+        app.state.redis = native_redis_client
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
             response = await client.get("/api/issues")
     assert response.status_code == 200, response.text
     assert {item["name"] for item in response.json()[0]["labels"]} == {expected}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("redis_url", [None, "redis://user:secret@127.0.0.1:1/0"])
+async def test_submission_fails_closed_without_exposing_redis_configuration(
+    redis_url: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Return a sanitised service failure when Redis is missing or unreachable.
+
+    Args:
+        redis_url: Optional unreachable URL including credentials.
+        monkeypatch: Isolated runtime configuration.
+    """
+    monkeypatch.setenv("GITHUB_TOKEN", "test-bot")
+    if redis_url is None:
+        monkeypatch.delenv("REDIS_URL", raising=False)
+    else:
+        monkeypatch.setenv("REDIS_URL", redis_url)
+    provider_calls = 0
+
+    async def provider(request: httpx.Request) -> httpx.Response:
+        """Record any provider work attempted before Redis admission.
+
+        Args:
+            request: Unexpected outbound provider request.
+
+        Returns:
+            A valid failure response for the provider contract.
+        """
+        nonlocal provider_calls
+        provider_calls += 1
+        return httpx.Response(503)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as outbound:
+        app = create_app(http_client=outbound, evaluated_models={})
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.post(
+                "/api/submit-evaluation",
+                json={"model_id": "org/model", "language_groups": ["Greek"]},
+            )
+        if app.state.redis is not None:
+            await app.state.redis.aclose()
+
+    assert response.status_code == 503
+    assert response.json() == {"error": "Redis is unavailable."}
+    assert "secret" not in response.text
+    assert "127.0.0.1" not in response.text
+    assert provider_calls == 0
+
+
+@pytest.mark.anyio
+async def test_submission_limit_is_atomic_and_isolated_by_peer(
+    monkeypatch: pytest.MonkeyPatch, native_redis_client: Redis
+) -> None:
+    """Admit sixty submissions per peer and block the next before issue creation.
+
+    Args:
+        monkeypatch: Isolated GitHub bot credential.
+        native_redis_client: Native client connected to the isolated Redis server.
+    """
+    monkeypatch.setenv("GITHUB_TOKEN", "test-bot")
+    created: list[str] = []
+
+    async def provider(request: httpx.Request) -> httpx.Response:
+        """Serve public model metadata and accept issue creation.
+
+        Args:
+            request: Outbound Hub or GitHub request.
+
+        Returns:
+            Provider response matching the requested public operation.
+        """
+        if request.url.host == "huggingface.co":
+            return httpx.Response(200, json={"private": False})
+        if request.method == "GET":
+            return httpx.Response(200, json={"items": []})
+        created.append(request.url.path)
+        number = len(created)
+        return httpx.Response(
+            201,
+            json={
+                "html_url": f"https://github.com/EuroEval/EuroEval/issues/{number}",
+                "number": number,
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as outbound:
+        app = create_app(http_client=outbound, evaluated_models={})
+        app.state.redis = native_redis_client
+        payload = {"model_id": "org/model", "language_groups": ["Greek"]}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("192.0.2.10", 1234)),
+            base_url="http://test",
+        ) as client:
+            responses = await asyncio.gather(
+                *(
+                    client.post("/api/submit-evaluation", json=payload)
+                    for _ in range(61)
+                )
+            )
+            rejected = next(
+                response for response in responses if response.status_code == 429
+            )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("192.0.2.11", 1234)),
+            base_url="http://test",
+        ) as other_peer:
+            isolated = await other_peer.post("/api/submit-evaluation", json=payload)
+
+    assert sum(response.status_code == 200 for response in responses) == 60
+    assert rejected.status_code == 429
+    assert int(rejected.headers["retry-after"]) > 0
+    assert isolated.status_code == 200
+    assert len(created) == 61
+
+
+@pytest.mark.anyio
+async def test_submission_uses_deployed_weighted_window_counters(
+    monkeypatch: pytest.MonkeyPatch, native_redis_client: Redis
+) -> None:
+    """Honor deployed counters and expire new hourly buckets after two hours.
+
+    Args:
+        monkeypatch: Fixed clock and isolated GitHub bot credential.
+        native_redis_client: Native client connected to the isolated Redis server.
+    """
+    monkeypatch.setenv("GITHUB_TOKEN", "test-bot")
+    bucket = 500
+    now = bucket * 3600 + 1800
+    monkeypatch.setattr("euroeval_api.submit_evaluation.time.time", lambda: now)
+    previous_key = f"euroeval:submit:198.51.100.3:{bucket - 1}"
+    current_key = f"euroeval:submit:198.51.100.3:{bucket}"
+    await native_redis_client.set(previous_key, "119", ex=7201)
+    created = 0
+
+    async def provider(request: httpx.Request) -> httpx.Response:
+        """Serve the model and create the single admitted issue.
+
+        Args:
+            request: Outbound Hub or GitHub request.
+
+        Returns:
+            Provider response for this public submission workflow.
+        """
+        nonlocal created
+        if request.url.host == "huggingface.co":
+            return httpx.Response(200, json={"private": False})
+        if request.method == "GET":
+            return httpx.Response(200, json={"items": []})
+        created += 1
+        return httpx.Response(
+            201,
+            json={
+                "html_url": "https://github.com/EuroEval/EuroEval/issues/1",
+                "number": 1,
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as outbound:
+        app = create_app(http_client=outbound, evaluated_models={})
+        app.state.redis = native_redis_client
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("198.51.100.3", 1234)),
+            base_url="http://test",
+        ) as client:
+            payload = {"model_id": "org/model", "language_groups": ["Greek"]}
+            first = await client.post("/api/submit-evaluation", json=payload)
+            second = await client.post("/api/submit-evaluation", json=payload)
+
+    assert first.status_code == 200
+    assert second.status_code == 429
+    assert created == 1
+    assert await native_redis_client.get(current_key) == "1"
+    assert 0 < await native_redis_client.ttl(current_key) <= 7201

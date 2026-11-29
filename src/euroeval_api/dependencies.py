@@ -9,8 +9,10 @@ from pathlib import Path
 import httpx
 from fastapi import HTTPException, Request
 from pydantic_core import from_json
+from redis.asyncio import Redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 from starlette.requests import ClientDisconnect
-from upstash_redis.asyncio import Redis
 
 from euroeval_worker import PROTOCOL_VERSION
 
@@ -135,34 +137,29 @@ async def get_redis(request: Request) -> Redis:
         request: Incoming request.
 
     Returns:
-        Official asynchronous Upstash client.
-    """
-    if request.app.state.redis is None:
-        request.app.state.redis = Redis(
-            url=require_env(name="UPSTASH_REDIS_REST_URL"),
-            token=require_env(name="UPSTASH_REDIS_REST_TOKEN"),
-            rest_retries=2,
-            rest_retry_interval=0.1,
-        )
-    return request.app.state.redis
-
-
-def require_env(name: str) -> str:
-    """Read required configuration without loading credential files.
-
-    Args:
-        name: Environment variable name.
-
-    Returns:
-        Configured non-empty value.
+        Native asynchronous Redis client.
 
     Raises:
-        HTTPException: If configuration is absent.
+        HTTPException: If Redis configuration is missing or invalid.
     """
-    value = os.getenv(name)
-    if not value:
-        raise HTTPException(status_code=503, detail=f"Deployment is missing {name}.")
-    return value
+    if request.app.state.redis is None:
+        url = os.environ.get("REDIS_URL")
+        if not url:
+            raise HTTPException(status_code=503, detail="Redis is unavailable.")
+        try:
+            request.app.state.redis = Redis.from_url(
+                url,
+                decode_responses=True,
+                socket_connect_timeout=2,
+                socket_timeout=2,
+                retry_on_timeout=False,
+                retry=Retry(backoff=NoBackoff(), retries=0),
+            )
+        except (ValueError, TypeError):
+            raise HTTPException(
+                status_code=503, detail="Redis is unavailable."
+            ) from None
+    return request.app.state.redis
 
 
 async def read_json(request: Request, limit: int = 8192) -> dict[str, object]:
@@ -190,6 +187,24 @@ async def read_json(request: Request, limit: int = 8192) -> dict[str, object]:
             status_code=400, detail="Request body must be a JSON object."
         )
     return t.cast(dict[str, object], parsed)
+
+
+def require_env(name: str) -> str:
+    """Read required configuration without loading credential files.
+
+    Args:
+        name: Environment variable name.
+
+    Returns:
+        Configured non-empty value.
+
+    Raises:
+        HTTPException: If configuration is absent.
+    """
+    value = os.getenv(name)
+    if not value:
+        raise HTTPException(status_code=503, detail=f"Deployment is missing {name}.")
+    return value
 
 
 def require_protocol(body: dict[str, object]) -> None:

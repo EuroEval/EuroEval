@@ -6,7 +6,7 @@ import math
 import time
 import typing as t
 
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 from .github import GitHub, GithubIssue, Reconciliation
 from .markers import (
