@@ -28,19 +28,18 @@ def anyio_backend() -> str:
 
 
 @pytest.fixture
-async def native_redis_client(redis_client: redis.Redis) -> t.AsyncIterator[Redis]:
+async def native_redis_client(redis_socket_path: Path) -> t.AsyncIterator[Redis]:
     """Connect the native async client directly to the isolated Redis server.
 
     Args:
-        redis_client: Synchronous client owning the isolated server lifecycle.
+        redis_socket_path:
+            Socket owned by the isolated server fixture.
 
     Yields:
         Native async Redis client with decoded string responses.
     """
     client = Redis(
-        unix_socket_path=redis_client.connection_pool.connection_kwargs[
-            "unix_socket_path"
-        ],
+        unix_socket_path=str(redis_socket_path),
         decode_responses=True,
         socket_connect_timeout=2,
         socket_timeout=2,
@@ -53,50 +52,21 @@ async def native_redis_client(redis_client: redis.Redis) -> t.AsyncIterator[Redi
 
 
 @pytest.fixture
-def redis_client() -> t.Iterator[redis.Redis]:
-    """Run Redis on a short Unix socket for isolated workflow tests.
+def redis_client(redis_socket_path: Path) -> t.Iterator[redis.Redis]:
+    """Connect the synchronous client to the isolated Redis server.
+
+    Args:
+        redis_socket_path:
+            Socket owned by the isolated server fixture.
 
     Yields:
         Synchronous client connected to the isolated server.
-
-    Raises:
-        RuntimeError: If Redis exits or cannot become ready.
     """
-    with tempfile.TemporaryDirectory(prefix="ee-redis-", dir="/tmp") as directory:
-        socket_path = Path(directory) / "redis.sock"
-        process = subprocess.Popen(
-            [
-                "redis-server",
-                "--port",
-                "0",
-                "--unixsocket",
-                str(socket_path),
-                "--unixsocketperm",
-                "700",
-                "--save",
-                "",
-                "--appendonly",
-                "no",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        client = redis.Redis(unix_socket_path=str(socket_path), decode_responses=True)
-        try:
-            for _ in range(100):
-                if process.poll() is not None:
-                    raise RuntimeError("Redis exited before creating its test socket")
-                if socket_path.exists():
-                    client.ping()
-                    break
-                threading.Event().wait(0.02)
-            else:
-                raise RuntimeError("Redis test socket did not become ready")
-            yield client
-        finally:
-            client.close()
-            process.terminate()
-            process.wait(timeout=5)
+    client = redis.Redis(unix_socket_path=str(redis_socket_path), decode_responses=True)
+    try:
+        yield client
+    finally:
+        client.close()
 
 
 @pytest.fixture
@@ -146,3 +116,51 @@ def redis_rest_url(redis_client: redis.Redis) -> t.Iterator[str]:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.fixture
+def redis_socket_path() -> t.Iterator[Path]:
+    """Run Redis on a short Unix socket for isolated workflow tests.
+
+    Yields:
+        Socket path shared by synchronous and asynchronous clients.
+
+    Raises:
+        RuntimeError:
+            If Redis exits or cannot become ready.
+    """
+    with tempfile.TemporaryDirectory(prefix="ee-redis-", dir="/tmp") as directory:
+        socket_path = Path(directory) / "redis.sock"
+        process = subprocess.Popen(
+            [
+                "redis-server",
+                "--port",
+                "0",
+                "--unixsocket",
+                str(socket_path),
+                "--unixsocketperm",
+                "700",
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        client = redis.Redis(unix_socket_path=str(socket_path), decode_responses=True)
+        try:
+            for _ in range(100):
+                if process.poll() is not None:
+                    raise RuntimeError("Redis exited before creating its test socket")
+                if socket_path.exists():
+                    client.ping()
+                    break
+                threading.Event().wait(0.02)
+            else:
+                raise RuntimeError("Redis test socket did not become ready")
+            yield socket_path
+        finally:
+            client.close()
+            process.terminate()
+            process.wait(timeout=5)
