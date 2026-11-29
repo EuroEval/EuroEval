@@ -4,7 +4,30 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { validateLeaderboardCsvs } from "../../src/scripts/build-seo-files.mjs";
+import {
+  buildEvaluatedModelsIndex,
+  validateLeaderboardCsvs,
+} from "../../src/scripts/build-seo-files.mjs";
+
+const REQUIRED_STEMS = [
+  "albanian", "belarusian", "bosnian", "bulgarian", "catalan", "croatian",
+  "czech", "danish", "dutch", "english", "estonian", "faroese", "finnish",
+  "french", "german", "greek", "hungarian", "icelandic", "italian",
+  "luxembourgish", "latvian", "lithuanian", "norwegian", "polish",
+  "portuguese", "romanian", "serbian", "slovak", "slovene", "spanish",
+  "swedish", "ukrainian",
+];
+
+async function writeRequiredIndexCsvs(csvDir) {
+  for (const stem of REQUIRED_STEMS) {
+    for (const kind of ["generative", "all_models"]) {
+      await writeFile(
+        path.join(csvDir, `${stem}_${kind}_simplified.csv`),
+        "model,score\nrepresentative-model,0.75\n",
+      );
+    }
+  }
+}
 
 async function temporaryCsvDir() {
   const root = await mkdtemp(path.join(os.tmpdir(), "euroeval-seo-"));
@@ -24,7 +47,7 @@ test("static builds reject missing or empty CSV directories", async () => {
       await assert.rejects(
         validateLeaderboardCsvs({ csvDir }),
         createDirectory
-          ? /contains no required leaderboard CSV files/
+          ? /is missing required evaluated-model CSV files/
           : /is missing.*Generate leaderboard CSVs/,
       );
     } finally {
@@ -37,6 +60,7 @@ test("static builds reject zero-byte leaderboard CSVs", async () => {
   const { root, csvDir } = await temporaryCsvDir();
   try {
     await mkdir(csvDir);
+    await writeRequiredIndexCsvs(csvDir);
     await writeFile(path.join(csvDir, "leaderboard.csv"), "");
     await assert.rejects(
       validateLeaderboardCsvs({ csvDir }),
@@ -47,14 +71,26 @@ test("static builds reject zero-byte leaderboard CSVs", async () => {
   }
 });
 
-test("builds accept an existing user-facing CSV", async () => {
+test("builds accept complete index data and optional user-facing variants", async () => {
   const { root, csvDir } = await temporaryCsvDir();
   try {
     await mkdir(csvDir);
-    await writeFile(path.join(csvDir, "leaderboard.csv"), "model,score\n");
+    await writeRequiredIndexCsvs(csvDir);
+    await writeFile(
+      path.join(csvDir, "danish_generative.csv"),
+      "model,score\nrepresentative-model,0.75\n",
+    );
     assert.deepEqual(
-      await      validateLeaderboardCsvs({ csvDir }),
-["leaderboard.csv"],
+      await validateLeaderboardCsvs({ csvDir }),
+      ["danish_generative.csv"],
+    );
+    assert.deepEqual(
+      await buildEvaluatedModelsIndex(csvDir),
+      {
+        "representative-model": [
+          "Scandinavian languages (Danish, Faroese, Icelandic, Norwegian, Swedish)",
+        ],
+      },
     );
   } finally {
     await removeTemporaryDir(root);
