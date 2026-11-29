@@ -76,17 +76,37 @@ export async function listLeaderboardCsvs(csvDir = CSV_DIR) {
  */
 export async function validateLeaderboardCsvs({ csvDir = CSV_DIR } = {}) {
   const csvs = await listLeaderboardCsvs(csvDir);
+  const requiredIndexCsvs = Object.keys(STEM_TO_GROUP).flatMap((stem) => [
+    `${stem}_generative_simplified.csv`,
+    `${stem}_all_models_simplified.csv`,
+  ]);
+  const missingIndexCsvs = await Promise.all(
+    requiredIndexCsvs.map(async (filename) => {
+      try {
+        const stat = await fs.stat(path.join(csvDir, filename));
+        return stat.isFile() && stat.size > 0 ? null : filename;
+      } catch (error) {
+        if (error?.code === "ENOENT") return filename;
+        throw error;
+      }
+    }),
+  );
+  const missing = missingIndexCsvs.filter(Boolean);
   const nonEmptyCsvs = await Promise.all(
     csvs.map(async (filename) => {
       const stat = await fs.stat(path.join(csvDir, filename));
       return stat.size > 0;
     }),
   );
-  if (csvs.length > 0 && nonEmptyCsvs.every(Boolean)) return csvs;
+  if (csvs.length > 0 && nonEmptyCsvs.every(Boolean) && missing.length === 0) {
+    return csvs;
+  }
 
-  let reason = csvs.length > 0
-    ? "contains empty required leaderboard CSV files"
-    : "contains no required leaderboard CSV files";
+  let reason = missing.length > 0
+    ? `is missing required evaluated-model CSV files: ${missing.join(", ")}`
+    : csvs.length > 0
+      ? "contains empty required leaderboard CSV files"
+      : "contains no required leaderboard CSV files";
   try {
     const stat = await fs.stat(csvDir);
     if (!stat.isDirectory()) reason = "is not a directory";
@@ -325,15 +345,21 @@ async function modelsInSimplifiedCsv(filePath) {
 
 /** Build the model id -> array of fully-evaluated language groups map. */
 export async function buildEvaluatedModelsIndex(
-  csvDir = CSV_DIR, { requireComplete = false } = {},
+  csvDir = CSV_DIR, { requireComplete = true } = {},
 ) {
   // For each monolingual stem we care about, get the set of evaluated
   // models (union of generative + all_models simplified CSVs).
   const stemModels = {};
   for (const stem of Object.keys(STEM_TO_GROUP)) {
     if (requireComplete) {
-      await Promise.all(["generative", "all_models"].map((kind) =>
-        fs.access(path.join(csvDir, `${stem}_${kind}_simplified.csv`))));
+      await Promise.all(["generative", "all_models"].map(async (kind) => {
+        const filename = `${stem}_${kind}_simplified.csv`;
+        const filePath = path.join(csvDir, filename);
+        const stat = await fs.stat(filePath);
+        if (!stat.isFile() || stat.size === 0) {
+          throw new Error(`[seo-files] Required evaluated-model CSV is empty: ${filePath}`);
+        }
+      }));
     }
     const gen = await modelsInSimplifiedCsv(
       path.join(csvDir, `${stem}_generative_simplified.csv`),

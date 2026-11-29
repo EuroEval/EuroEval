@@ -4,6 +4,7 @@ import {
   mkdir,
   mkdtemp,
   realpath,
+  readFile,
   rm,
   symlink,
   writeFile,
@@ -43,7 +44,10 @@ async function createFixture({ csvTarget, createCsv = true } = {}) {
   );
   await symlink(NODE_MODULES, path.join(root, "node_modules"), "dir");
   await writeFile(path.join(root, "package.json"), '{"type":"module"}\n');
-  await writeFile(path.join(root, "src/frontend/config.yaml"), "title: Test\n");
+  await writeFile(
+    path.join(root, "src/frontend/config.yaml"),
+    await readFile(path.join(REPO_ROOT, "src/frontend/config.yaml"), "utf8"),
+  );
   await writeFile(
     path.join(root, "src/scripts/build_api_reference.py"),
     "from pathlib import Path\nPath('src/frontend/md/api.md').write_text('Generated API reference')\n",
@@ -141,14 +145,21 @@ test("Vite transforms shared CSV imports without broadening filesystem access", 
 test("static build packages generated SEO, CSV, and model-index outputs", async () => {
   const root = await createFixture();
   const csvDir = path.join(root, "src/frontend/csv");
-  const stems = ["danish", "faroese", "icelandic", "norwegian", "swedish"];
+  const stems = [
+    "albanian", "belarusian", "bosnian", "bulgarian", "catalan", "croatian",
+    "czech", "danish", "dutch", "english", "estonian", "faroese", "finnish",
+    "french", "german", "greek", "hungarian", "icelandic", "italian",
+    "luxembourgish", "latvian", "lithuanian", "norwegian", "polish",
+    "portuguese", "romanian", "serbian", "slovak", "slovene", "spanish",
+    "swedish", "ukrainian",
+  ];
   try {
     await writeFile(path.join(csvDir, "leaderboard.csv"), CSV_CONTENT);
     for (const stem of stems) {
       for (const kind of ["generative", "all_models"]) {
         await writeFile(
           path.join(csvDir, `${stem}_${kind}_simplified.csv`),
-          `model\npackaged-model\n`,
+          `model,score\npackaged-model,0.75\n`,
         );
       }
     }
@@ -173,7 +184,9 @@ test("static build packages generated SEO, CSV, and model-index outputs", async 
         "utf8",
       ),
     );
-    assert.ok(modelIndex["packaged-model"]);
+    assert.deepEqual(modelIndex["packaged-model"], [
+      "Scandinavian languages (Danish, Faroese, Icelandic, Norwegian, Swedish)",
+    ]);
     assert.match(
       await (await import("node:fs/promises")).readFile(
         path.join(dist, "sitemap.xml"),
