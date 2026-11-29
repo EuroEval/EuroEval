@@ -1,6 +1,6 @@
-"""Prepare and verify static frontend deployments on Vercel."""
+"""Build, verify and deploy the static EuroEval frontend to Cloudflare Pages."""
 
-import json
+import os
 import re
 import shutil
 import subprocess
@@ -8,11 +8,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-FILES_TO_PRESERVE = ("project.json", ".env.production.local")
+MAX_FILES = 20_000
+MAX_FILE_SIZE = 25 * 1024 * 1024
 
 
 def build_frontend(*, project_dir: Path | None = None) -> int:
-    """Prepare local Vercel state, build the static frontend, and verify routing.
+    """Build and verify the complete static frontend in ``dist/``.
 
     Args:
         project_dir (optional): Project root; defaults to the current directory.
@@ -20,98 +21,111 @@ def build_frontend(*, project_dir: Path | None = None) -> int:
     Returns:
         Build or validation exit status.
     """
-    project_dir = project_dir or Path.cwd()
+    root = project_dir or Path.cwd()
+    build = subprocess.run(["pnpm", "run", "build"], check=False, cwd=root)
+    if build.returncode:
+        return build.returncode
     try:
-        prepare_vercel_directory(project_dir=project_dir)
-        build = subprocess.run(
-            ["vercel", "build", "--prod", "--yes"], check=False, cwd=project_dir
+        verify_static_frontend(dist_dir=root / "dist")
+    except VerificationError as error:
+        print(
+            f"Cloudflare Pages frontend verification failed: {error}", file=sys.stderr
         )
-        if build.returncode:
-            return build.returncode
-        verify_static_frontend(config_path=project_dir / ".vercel/output/config.json")
-        return 0
-    except (OSError, ValueError, RuntimeError) as error:
-        print(f"Vercel frontend build preparation failed: {error}", file=sys.stderr)
         return 1
+    return 0
 
 
-def prepare_vercel_directory(*, project_dir: Path | None = None) -> None:
-    """Make symlinked Vercel linkage local without copying generated output.
+def verify_static_frontend(*, dist_dir: Path) -> None:
+    """Require a complete, bounded static SPA with no deployable functions.
+
+    Args:
+        dist_dir: Vite production output directory.
+
+    Raises:
+        VerificationError: If the output is incomplete, unsafe or oversized.
+    """
+    if not dist_dir.is_dir() or not (dist_dir / "index.html").is_file():
+        raise VerificationError("dist/ must contain index.html")
+    if not (dist_dir / "_headers").is_file():
+        raise VerificationError("dist/ must contain Cloudflare Pages _headers")
+
+    files = [path for path in dist_dir.rglob("*") if path.is_file()]
+    if len(files) > MAX_FILES:
+        raise VerificationError(f"Static output exceeds {MAX_FILES} files")
+    forbidden_parts = {"functions", "api"}
+    for path in files:
+        relative = path.relative_to(dist_dir)
+        if any(part.lower() in forbidden_parts for part in relative.parts):
+            raise VerificationError(f"Unexpected API/function output: {relative}")
+        metadata = path.stat()
+        if metadata.st_size > MAX_FILE_SIZE:
+            raise VerificationError(f"Static file exceeds 25 MiB: {relative}")
+        if metadata.st_mode & 0o111:
+            raise VerificationError(f"Executable output is not allowed: {relative}")
+        if re.search(r"\.(?:sh|bash|zsh|py|pyc|exe|dll|so|dylib)$", path.name, re.I):
+            raise VerificationError(f"Executable output is not allowed: {relative}")
+
+
+class VerificationError(ValueError):
+    """The emitted static frontend is incomplete or unsafe."""
+
+
+def deploy_frontend(*, project_dir: Path | None = None) -> int:
+    """Upload the verified static artifact to the configured Pages production site.
+
+    Requires ``CLOUDFLARE_API_TOKEN``, ``CLOUDFLARE_ACCOUNT_ID`` and
+    ``CLOUDFLARE_PAGES_PROJECT``. The Pages upload is isolated from the checkout,
+    targets the production ``main`` branch, and records the current Git revision.
 
     Args:
         project_dir (optional): Project root; defaults to the current directory.
 
-    Raises:
-        OSError: If local configuration cannot be prepared.
-        RuntimeError: If the linked Vercel directory is unavailable or invalid.
-    """
-    project_dir = project_dir or Path.cwd()
-    vercel_dir = project_dir / ".vercel"
-    if not vercel_dir.is_symlink():
-        return
-    try:
-        source = vercel_dir.resolve(strict=True)
-    except (OSError, RuntimeError) as error:
-        raise RuntimeError("The .vercel symlink target is unavailable.") from error
-    if not source.is_dir() or not (source / "project.json").is_file():
-        raise RuntimeError("The linked .vercel directory has no project link.")
-    with tempfile.TemporaryDirectory(
-        prefix=".vercel-prep-", dir=project_dir
-    ) as staging:
-        staging_dir = Path(staging)
-        for name in FILES_TO_PRESERVE:
-            if (source / name).is_file():
-                shutil.copy2(source / name, staging_dir / name)
-        vercel_dir.unlink()
-        try:
-            staging_dir.rename(vercel_dir)
-        except OSError:
-            vercel_dir.symlink_to(source, target_is_directory=True)
-            raise
-
-
-def verify_static_frontend(*, config_path: Path) -> None:
-    """Require SPA routing and reject API routes or local API handlers/assets.
-
-    Args:
-        config_path: Vercel Build Output API configuration.
+    Returns:
+        Wrangler's exit status, or one for configuration/verification failures.
 
     Raises:
-        VerificationError: If output is malformed or contains API routing or assets.
+        VerificationError:
+            If the artifact fails static-output verification.
     """
+    root = project_dir or Path.cwd()
     try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
-        routes = config["routes"]
-        if not isinstance(routes, list) or not all(
-            isinstance(route, dict) for route in routes
-        ):
-            raise VerificationError("Invalid routes")
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        raise VerificationError("Invalid emitted routing configuration") from error
-
-    for route in routes:
-        source = str(route.get("src", ""))
-        destination = str(route.get("dest", ""))
-        # Vercel's static error fallback excludes API paths rather than serving them.
-        if (
-            source == "^(?!/api).*$"
-            and destination == "/404.html"
-            and route.get("status") == 404
-        ):
-            continue
-        if re.search(r"api", source, re.IGNORECASE) or re.search(
-            r"(?:^|/)api(?:/|$)", destination, re.IGNORECASE
-        ):
-            raise VerificationError("Unexpected API route in static frontend output")
-    if not any(route.get("dest") == "/index.html" for route in routes):
-        raise VerificationError("SPA fallback to /index.html is required")
-
-    output = config_path.parent
-    if list((output / "functions").rglob("*.func")) or (output / "static/api").exists():
-        raise VerificationError(
-            "Static frontend output contains local API handlers/assets"
+        verify_static_frontend(dist_dir=root / "dist")
+        required = (
+            "CLOUDFLARE_API_TOKEN",
+            "CLOUDFLARE_ACCOUNT_ID",
+            "CLOUDFLARE_PAGES_PROJECT",
         )
-
-
-class VerificationError(ValueError):
-    """The emitted static frontend routing or assets are unsafe."""
+        missing = [name for name in required if not os.environ.get(name)]
+        if missing:
+            raise VerificationError(
+                f"Missing required configuration: {', '.join(missing)}"
+            )
+        revision = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+            cwd=root,
+        ).stdout.strip()
+        with tempfile.TemporaryDirectory(prefix="euroeval-pages-") as temporary:
+            isolated = Path(temporary) / "site"
+            shutil.copytree(root / "dist", isolated)
+            command = [
+                "pnpm",
+                "exec",
+                "wrangler",
+                "pages",
+                "deploy",
+                str(isolated),
+                "--project-name",
+                os.environ["CLOUDFLARE_PAGES_PROJECT"],
+                "--branch",
+                "main",
+                "--commit-hash",
+                revision,
+            ]
+            result = subprocess.run(command, check=False, cwd=root)
+            return result.returncode
+    except (OSError, subprocess.CalledProcessError, VerificationError) as error:
+        print(f"Cloudflare Pages deploy failed: {error}", file=sys.stderr)
+        return 1

@@ -1,4 +1,4 @@
-"""Build the frontend with verified production backend routing."""
+"""Build and verify the static frontend for Cloudflare Pages."""
 
 from euroeval_api.frontend_deployment import build_frontend
 

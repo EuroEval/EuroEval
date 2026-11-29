@@ -8,9 +8,8 @@ been picked up by the compute server), it:
 2. Concatenates all results into ``new_results.jsonl`` at the repo root.
 3. Runs ``generate_leaderboards.py`` to merge the new results into the
    leaderboards.
-4. Starts the Vercel dev server and prompts for user confirmation.
-5. Deploys the frontend to Vercel as a prebuilt artifact
-   (so Vercel's CLI never has to upload the >100 MB ``.git`` packfile).
+4. Builds the static frontend, previews that artifact, and prompts for confirmation.
+5. Deploys the same verified artifact to Cloudflare Pages.
 6. Posts a comment and closes each processed issue.
 
 To avoid race conditions, the script snapshots the list of results-ready
@@ -31,7 +30,6 @@ import hashlib
 import json
 import logging
 import os
-import signal
 import socket
 import subprocess
 import sys
@@ -53,6 +51,7 @@ from review_volunteer_results import (
 )
 from tqdm.auto import tqdm
 
+from euroeval_api.frontend_deployment import build_frontend, deploy_frontend
 from euroeval_worker.review import (
     PublicStagingError,
     ReviewReport,
@@ -185,14 +184,18 @@ def main(force: bool = False, no_colour: bool = False) -> None:
         )
         sys.exit(1)
 
+    if build_frontend(project_dir=REPO_ROOT):
+        logger.error("Aborting: static frontend build or verification failed.")
+        sys.exit(1)
+
     if not preview_in_dev_server():
         logger.info("Deployment aborted by user.")
         sys.exit(0)
 
     _commit_and_push_openai_models()
 
-    if not deploy_to_vercel():
-        logger.error("Aborting: not closing issues because the Vercel deploy failed.")
+    if not deploy_to_pages():
+        logger.error("Aborting: not closing issues because the Pages deploy failed.")
         sys.exit(1)
 
     _sync_hf_space()
@@ -440,32 +443,16 @@ def check_required_env_vars() -> None:
         sys.exit(1)
 
 
-def deploy_to_vercel() -> bool:
-    """Build the frontend locally and ship it to Vercel as a prebuilt deploy.
-
-    Using ``--prebuilt`` keeps the upload limited to ``.vercel/output/``
-    so Vercel never sees the multi-hundred-MB ``.git`` packfile or local
-    caches.
+def deploy_to_pages() -> bool:
+    """Deploy the already-built static artifact to Cloudflare Pages.
 
     Returns:
-        True if both ``vercel build`` and ``vercel deploy --yes`` exit cleanly.
+        True if Wrangler deploys the verified artifact successfully.
     """
-    for cmd in (
-        ["vercel", "build", "--prod", "--non-interactive"],
-        ["vercel", "deploy", "--prebuilt", "--prod", "--yes", "--non-interactive"],
-    ):
-        logger.info(f"Running: {' '.join(cmd)}")
-        try:
-            subprocess.run(cmd, check=True, cwd=REPO_ROOT)
-        except FileNotFoundError:
-            logger.error(
-                "`vercel` CLI not found on PATH. Install with "
-                "`pnpm add --global vercel`."
-            )
-            return False
-        except subprocess.CalledProcessError as e:
-            logger.error(f"{cmd[0]} {cmd[1]} failed (exit {e.returncode}).")
-            return False
+    status = deploy_frontend(project_dir=REPO_ROOT)
+    if status:
+        logger.error("Cloudflare Pages deployment failed (exit %s).", status)
+        return False
     return True
 
 
@@ -723,21 +710,25 @@ def _validate_review_canaries(reports: list[ReviewReport]) -> bool:
 
 
 def preview_in_dev_server() -> bool:
-    """Start Vercel dev server and prompt user to review before deployment.
-
-    Starts `vercel dev` in the background, waits for it to be ready,
-    prompts the user to check the preview, and waits for confirmation.
+    """Preview the built static artifact and ask before production deployment.
 
     Returns:
-        True if user confirms deployment, False if they abort.
+        True if the user confirms deployment, False otherwise.
     """
-    logger.info("Starting Vercel dev server for preview...")
-    logger.info("=" * 60)
-
-    # Start vercel dev as a subprocess
+    logger.info("Starting local static preview...")
     try:
-        dev_process = subprocess.Popen(
-            ["vercel", "dev", "--yes", "--non-interactive"],
+        preview_process = subprocess.Popen(
+            [
+                "pnpm",
+                "exec",
+                "vite",
+                "preview",
+                "--host",
+                "localhost",
+                "--port",
+                "4173",
+                "--strictPort",
+            ],
             cwd=REPO_ROOT,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -745,85 +736,52 @@ def preview_in_dev_server() -> bool:
             text=True,
         )
     except FileNotFoundError:
-        logger.error(
-            "`vercel` CLI not found on PATH. Install with `pnpm add --global vercel`."
-        )
+        logger.error("pnpm was not found on PATH.")
         return False
 
-    # Wait for dev server to start (watch for ready message or timeout)
     ready = False
     start_time = time.time()
-    timeout = 60  # seconds
-
-    print("\nWaiting for dev server to start...")
-    while time.time() - start_time < timeout:
-        if dev_process.poll() is not None:
-            # Process exited unexpectedly
-            output = dev_process.stdout.read() if dev_process.stdout else ""
-            logger.error("Dev server exited unexpectedly: %s", output)
+    while time.time() - start_time < 60:
+        if preview_process.poll() is not None:
+            output = preview_process.stdout.read() if preview_process.stdout else ""
+            logger.error("Preview server exited unexpectedly: %s", output)
             return False
-
-        # Give it a moment
-        time.sleep(2)
-
-        # Resolve localhost so this works with IPv4- or IPv6-only dev servers.
         try:
-            sock = socket.create_connection(("localhost", 5173), timeout=1)
-            sock.close()
-            ready = True
-            break
+            with socket.create_connection(("localhost", 4173), timeout=1):
+                ready = True
+                break
         except OSError:
-            pass
+            time.sleep(1)
 
     if not ready:
-        logger.error("Dev server failed to start within 60 seconds.")
+        logger.error("Preview server failed to start within 60 seconds.")
+        preview_process.terminate()
         try:
-            dev_process.terminate()
-            dev_process.wait(timeout=5)
-        except Exception:
-            dev_process.kill()
+            preview_process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            preview_process.kill()
+            preview_process.wait()
         return False
 
-    logger.info("=" * 60)
-    logger.info("✓ Dev server is running at http://localhost:5173")
-    logger.info("=" * 60)
-    print(
-        "\nPlease open http://localhost:5173 in your browser and check the "
-        "leaderboards.\n"
-    )
-
-    # Prompt for confirmation
+    logger.info("Preview running at http://localhost:4173")
+    print("\nPlease review the generated leaderboards at http://localhost:4173.\n")
     while True:
         response = input("Does everything look alright? [Y/n]: ").strip().lower()
         if response in ("", "y", "yes"):
             confirmed = True
             break
-        elif response in ("n", "no"):
+        if response in ("n", "no"):
             confirmed = False
             break
-        else:
-            print("Please answer 'y' or 'n'.")
+        print("Please answer 'y' or 'n'.")
 
-    # Shut down dev server
-    logger.info("Shutting down dev server...")
+    preview_process.terminate()
     try:
-        dev_process.send_signal(signal.SIGTERM)
-        dev_process.wait(timeout=10)
+        preview_process.wait(timeout=10)
     except subprocess.TimeoutExpired:
-        dev_process.kill()
-        dev_process.wait()
-    except Exception:
-        try:
-            dev_process.kill()
-        except Exception:
-            pass
-
-    if confirmed:
-        logger.info("User confirmed deployment.")
-        return True
-    else:
-        logger.info("User aborted deployment.")
-        return False
+        preview_process.kill()
+        preview_process.wait()
+    return confirmed
 
 
 def regenerate_leaderboards(force: bool = False) -> bool:
