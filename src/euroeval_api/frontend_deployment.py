@@ -92,6 +92,13 @@ def verify_static_frontend(*, config_path: Path) -> None:
     for route in routes:
         source = str(route.get("src", ""))
         destination = str(route.get("dest", ""))
+        # Vercel's static error fallback excludes API paths rather than serving them.
+        if (
+            source == "^(?!/api).*$"
+            and destination == "/404.html"
+            and route.get("status") == 404
+        ):
+            continue
         if re.search(r"api", source, re.IGNORECASE) or re.search(
             r"(?:^|/)api(?:/|$)", destination, re.IGNORECASE
         ):
