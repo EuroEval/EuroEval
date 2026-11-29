@@ -11,6 +11,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
+from redis.exceptions import RedisError
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -211,7 +212,7 @@ async def _http_error(request: Request, error: Exception) -> JSONResponse:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> t.AsyncIterator[None]:
-    """Own the outbound HTTP pool for the application's lifetime.
+    """Own outbound connection pools for the application's lifetime.
 
     Args:
         app: Application entering or leaving service.
@@ -226,9 +227,26 @@ async def _lifespan(app: FastAPI) -> t.AsyncIterator[None]:
         yield
     finally:
         if app.state.redis is not None:
-            await app.state.redis.close()
+            await app.state.redis.aclose()
         if owned:
             await app.state.http.aclose()
+
+
+async def _redis_error(request: Request, error: Exception) -> JSONResponse:
+    """Return a stable public failure without exposing Redis details.
+
+    Args:
+        request: Incoming request.
+        error: Redis client or server failure.
+
+    Returns:
+        Sanitised service-unavailable response.
+    """
+    del error
+    body = {"error": "Redis is unavailable."}
+    if request.url.path.startswith("/api/worker/"):
+        body["protocol_version"] = PROTOCOL_VERSION
+    return JSONResponse(body, status_code=503)
 
 
 def create_app(
@@ -258,6 +276,8 @@ def create_app(
     application.add_middleware(_Transport)
     application.add_exception_handler(StarletteHTTPException, _http_error)
     application.add_exception_handler(RequestValidationError, _invalid_request)
+    application.add_exception_handler(RedisError, _redis_error)
+    application.add_exception_handler(TimeoutError, _redis_error)
     application.add_api_route(
         "/evaluated-models.json", _evaluated_index, methods=["GET"]
     )

@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 from .auth import authenticate, enforce_rate_limit
 from .canary import reserve_canary

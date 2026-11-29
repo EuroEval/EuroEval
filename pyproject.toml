@@ -100,9 +100,8 @@ api = [
     "httpx>=0.28.1",
     "huggingface-hub>=1.28.0",
     "packaging>=26.3",
+    "redis>=8.2.0",
     "rfc8785>=0.1.4",
-    "upstash-ratelimit>=1.2.0",
-    "upstash-redis>=1.10.0",
     "uvicorn>=0.52.4",
 ]
 dev = [

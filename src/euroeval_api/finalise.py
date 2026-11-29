@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 from . import markers, state
 from .auth import authenticate, enforce_rate_limit
@@ -124,8 +124,8 @@ async def finalise(request: Request) -> JSONResponse:
     }
     if receipt["status"] != "manifest_uploaded":
         entries = _entries(
-            value=await redis.execute(
-                command=["SMEMBERS", f"euroeval:worker:results:{lease_id}"]
+            value=await redis.execute_command(
+                *["SMEMBERS", f"euroeval:worker:results:{lease_id}"]
             )
         )
         receipt.update(
@@ -135,7 +135,7 @@ async def finalise(request: Request) -> JSONResponse:
             ),
             status="validating",
         )
-        await redis.set(key=key, value=_json(value=receipt), ex=_RETENTION)
+        await redis.set(name=key, value=_json(value=receipt), ex=_RETENTION)
         issue = await github.get_issue(number=lease["issue_number"])
         require_lease_ownership(issue=issue, lease=lease)
         manifest = {
@@ -190,7 +190,7 @@ async def finalise(request: Request) -> JSONResponse:
             issue=await github.get_issue(number=lease["issue_number"]), lease=lease
         )
         receipt["status"] = "manifest_uploaded"
-        await redis.set(key=key, value=_json(value=receipt), ex=_RETENTION)
+        await redis.set(name=key, value=_json(value=receipt), ex=_RETENTION)
     _require_unexpired(lease=lease)
     await _finish_review(redis=redis, github=github, receipt=receipt)
     return JSONResponse(
@@ -222,7 +222,7 @@ def _entries(value: object) -> list[ResultEntry]:
             If an identity carries conflicting content digests.
     """
     found: dict[str, ResultEntry] = {}
-    for member in value if isinstance(value, list) else []:
+    for member in value if isinstance(value, set) else []:
         try:
             item = t.cast(ResultEntry, json.loads(member))
             if not all(item.get(key) for key in ("digest", "identity", "path")):
@@ -364,7 +364,7 @@ async def _finish_review(
                 )
             receipt["status"] = "ready"
             await redis.set(
-                key=f"euroeval:worker:finalisation:{lease['lease_id']}",
+                name=f"euroeval:worker:finalisation:{lease['lease_id']}",
                 value=_json(value=receipt),
                 ex=_RETENTION,
             )

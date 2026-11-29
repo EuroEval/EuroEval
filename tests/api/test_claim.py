@@ -7,7 +7,7 @@ import json
 
 import httpx
 import pytest
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 from euroeval_api.app import create_app
 from euroeval_api.dependencies import PROTOCOL_VERSION
@@ -45,7 +45,7 @@ _HARDWARE = {
 async def test_claim_preserves_no_work_and_affinity_priority(
     scenario: str,
     expected_order: list[str],
-    upstash_client: Redis,
+    native_redis_client: Redis,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Inspect candidates in signed own-work order without claiming diskless work."""
@@ -127,8 +127,8 @@ async def test_claim_preserves_no_work_and_affinity_priority(
         issue["body"] += "\n" + render_volunteer_marker(marker)
 
     digest = hashlib.sha256(b"credential").hexdigest()
-    await upstash_client.set(
-        key=f"euroeval:worker:credential:{digest}",
+    await native_redis_client.set(
+        name=f"euroeval:worker:credential:{digest}",
         value=json.dumps({"contributor": "alice"}),
     )
     inspected: list[str] = []
@@ -166,7 +166,7 @@ async def test_claim_preserves_no_work_and_affinity_priority(
 
     outbound = httpx.AsyncClient(transport=httpx.MockTransport(provider))
     app = create_app(http_client=outbound)
-    app.state.redis = upstash_client
+    app.state.redis = native_redis_client
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://euroeval.test"
     ) as client:
@@ -190,12 +190,12 @@ async def test_claim_preserves_no_work_and_affinity_priority(
 
 @pytest.mark.anyio
 async def test_partial_github_app_configuration_stops_claim_before_provider_mutation(
-    upstash_client: Redis, monkeypatch: pytest.MonkeyPatch
+    native_redis_client: Redis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Reject partial App authority before making any outbound provider request."""
     monkeypatch.setenv("VOLUNTEER_GITHUB_APP_ID", "12345")
     digest = hashlib.sha256(b"credential").hexdigest()
-    await upstash_client.set(
+    await native_redis_client.set(
         f"euroeval:worker:credential:{digest}", json.dumps({"contributor": "alice"})
     )
     requests: list[httpx.Request] = []
@@ -206,7 +206,7 @@ async def test_partial_github_app_configuration_stops_claim_before_provider_muta
 
     outbound = httpx.AsyncClient(transport=httpx.MockTransport(provider))
     app = create_app(http_client=outbound)
-    app.state.redis = upstash_client
+    app.state.redis = native_redis_client
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://euroeval.test"
     ) as client:

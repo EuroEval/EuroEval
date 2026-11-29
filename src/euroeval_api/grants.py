@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import HTTPException
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 from .dependencies import fetch_with_retry, require_env
 
@@ -367,8 +367,8 @@ class UserGrants:
                     math.ceil((record["refreshExpires"] - time.time() * 1000) / 1000),
                 ),
             )
-            outcome = await self.redis.execute(
-                command=[
+            outcome = await self.redis.execute_command(
+                *[
                     "EVAL",
                     _PERSIST,
                     "3",
@@ -402,7 +402,7 @@ class UserGrants:
                 If another operation owns this lock.
         """
         token = secrets.token_urlsafe(nbytes=18)
-        if not await self.redis.set(key=key, value=token, ex=30, nx=True):
+        if not await self.redis.set(name=key, value=token, ex=30, nx=True):
             raise HTTPException(409, "GitHub authorization is busy; retry.")
 
         async def renew() -> None:
@@ -410,8 +410,8 @@ class UserGrants:
             while True:
                 await asyncio.sleep(10)
                 with suppress(Exception):
-                    await self.redis.execute(
-                        command=["EVAL", _RENEW, "1", key, token, "30"]
+                    await self.redis.execute_command(
+                        *["EVAL", _RENEW, "1", key, token, "30"]
                     )
 
         task = asyncio.create_task(renew())
@@ -422,7 +422,7 @@ class UserGrants:
             with suppress(asyncio.CancelledError):
                 await task
             with suppress(Exception):
-                await self.redis.execute(command=["EVAL", _DELETE, "1", key, token])
+                await self.redis.execute_command(*["EVAL", _DELETE, "1", key, token])
 
     def _seal(self, record: _Grant, config: _Config) -> str:
         """Encrypt tokens with credential/generation-bound authenticated data.
@@ -647,7 +647,7 @@ class UserGrants:
             encrypted = await self.redis.get(key)
             if isinstance(encrypted, str):
                 if config is None:
-                    await self.redis.set(key=pending_key, value=encrypted, ex=2592000)
+                    await self.redis.set(name=pending_key, value=encrypted, ex=2592000)
                 else:
                     with suppress(InvalidGrant):
                         grant = self._unseal(
@@ -665,13 +665,13 @@ class UserGrants:
                             "refreshExpires": int(time.time() * 1000) + 2592000000,
                         }
                         await self.redis.set(
-                            key=pending_key,
+                            name=pending_key,
                             value=self._seal(record=pending, config=config),
                             ex=2592000,
                         )
             await self.redis.delete(f"{_CREDENTIAL}{identity['hash']}")
-            removed = await self.redis.execute(
-                command=[
+            removed = await self.redis.execute_command(
+                *[
                     "EVAL",
                     _REMOVE,
                     "3",

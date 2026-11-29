@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import HTTPException
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 from .dependencies import fetch_with_retry, require_env
 from .markers import (
