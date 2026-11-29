@@ -4,7 +4,30 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { validateLeaderboardCsvs } from "../../src/scripts/build-seo-files.mjs";
+import {
+  buildEvaluatedModelsIndex,
+  validateLeaderboardCsvs,
+} from "../../src/scripts/build-seo-files.mjs";
+
+const REQUIRED_STEMS = [
+  "albanian", "belarusian", "bosnian", "bulgarian", "catalan", "croatian",
+  "czech", "danish", "dutch", "english", "estonian", "faroese", "finnish",
+  "french", "german", "greek", "hungarian", "icelandic", "italian",
+  "luxembourgish", "latvian", "lithuanian", "norwegian", "polish",
+  "portuguese", "romanian", "serbian", "slovak", "slovene", "spanish",
+  "swedish", "ukrainian",
+];
+
+async function writeRequiredIndexCsvs(csvDir) {
+  for (const stem of REQUIRED_STEMS) {
+    for (const kind of ["generative", "all_models"]) {
+      await writeFile(
+        path.join(csvDir, `${stem}_${kind}_simplified.csv`),
+        "model,score\nrepresentative-model,0.75\n",
+      );
+    }
+  }
+}
 
 async function temporaryCsvDir() {
   const root = await mkdtemp(path.join(os.tmpdir(), "euroeval-seo-"));
@@ -16,67 +39,58 @@ async function removeTemporaryDir(root) {
   await rm(root, { recursive: true, force: true });
 }
 
-test("preview builds allow a missing CSV directory", async () => {
+test("static builds reject missing or empty CSV directories", async () => {
+  for (const createDirectory of [false, true]) {
+    const { root, csvDir } = await temporaryCsvDir();
+    try {
+      if (createDirectory) await mkdir(csvDir);
+      await assert.rejects(
+        validateLeaderboardCsvs({ csvDir }),
+        createDirectory
+          ? /is missing required evaluated-model CSV files/
+          : /is missing.*Generate leaderboard CSVs/,
+      );
+    } finally {
+      await removeTemporaryDir(root);
+    }
+  }
+});
+
+test("static builds reject zero-byte leaderboard CSVs", async () => {
   const { root, csvDir } = await temporaryCsvDir();
   try {
-    assert.deepEqual(
-      await validateLeaderboardCsvs({ csvDir, vercelEnv: "preview" }),
-      [],
+    await mkdir(csvDir);
+    await writeRequiredIndexCsvs(csvDir);
+    await writeFile(path.join(csvDir, "leaderboard.csv"), "");
+    await assert.rejects(
+      validateLeaderboardCsvs({ csvDir }),
+      /contains empty required leaderboard CSV files/,
     );
   } finally {
     await removeTemporaryDir(root);
   }
 });
 
-test("preview builds allow an empty CSV directory", async () => {
+test("builds accept complete index data and optional user-facing variants", async () => {
   const { root, csvDir } = await temporaryCsvDir();
   try {
     await mkdir(csvDir);
-    assert.deepEqual(
-      await validateLeaderboardCsvs({ csvDir, vercelEnv: "preview" }),
-      [],
+    await writeRequiredIndexCsvs(csvDir);
+    await writeFile(
+      path.join(csvDir, "danish_generative.csv"),
+      "model,score\nrepresentative-model,0.75\n",
     );
-  } finally {
-    await removeTemporaryDir(root);
-  }
-});
-
-for (const vercelEnv of ["production", undefined]) {
-  test(`${vercelEnv ?? "unspecified"} builds reject a missing CSV directory`, async () => {
-    const { root, csvDir } = await temporaryCsvDir();
-    try {
-      await assert.rejects(
-        validateLeaderboardCsvs({ csvDir, vercelEnv }),
-        /is missing.*Generate leaderboard CSVs/,
-      );
-    } finally {
-      await removeTemporaryDir(root);
-    }
-  });
-
-  test(`${vercelEnv ?? "unspecified"} builds reject an empty CSV directory`, async () => {
-    const { root, csvDir } = await temporaryCsvDir();
-    try {
-      await mkdir(csvDir);
-      await assert.rejects(
-        validateLeaderboardCsvs({ csvDir, vercelEnv }),
-        /contains no required leaderboard CSV files/,
-      );
-    } finally {
-      await removeTemporaryDir(root);
-    }
-  });
-}
-
-test("builds accept an existing user-facing CSV", async () => {
-  const { root, csvDir } = await temporaryCsvDir();
-  try {
-    await mkdir(csvDir);
-    await writeFile(path.join(csvDir, "leaderboard.csv"), "model,score\n");
     assert.deepEqual(
-      await validateLeaderboardCsvs({ csvDir, vercelEnv: "production" }),
-      ["leaderboard.csv"],
+      await validateLeaderboardCsvs({ csvDir }),
+      ["danish_generative.csv"],
     );
+    const modelIndex = await buildEvaluatedModelsIndex(csvDir);
+    assert.ok(
+      modelIndex["representative-model"].includes(
+        "Scandinavian languages (Danish, Faroese, Icelandic, Norwegian, Swedish)",
+      ),
+    );
+    assert.ok(modelIndex["representative-model"].includes("Albanian"));
   } finally {
     await removeTemporaryDir(root);
   }

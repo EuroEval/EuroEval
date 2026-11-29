@@ -11,6 +11,7 @@
 //     by a full reload so the in-browser markdown picks up the new content.
 
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -21,14 +22,19 @@ const SOURCE_DIR = path.join(REPO_ROOT, "src/euroeval");
 const OUTPUT = path.join(REPO_ROOT, "src/frontend/md/api.md");
 
 function regenerate() {
+  fs.rmSync(OUTPUT, { force: true });
   const result = spawnSync("python3", [SCRIPT], {
     stdio: ["ignore", "inherit", "inherit"],
     cwd: REPO_ROOT,
   });
+  if (result.error) throw result.error;
   if (result.status !== 0) {
-    console.error(
+    throw new Error(
       `[api-reference] generator failed with exit code ${result.status}`,
     );
+  }
+  if (!fs.existsSync(OUTPUT) || fs.statSync(OUTPUT).size === 0) {
+    throw new Error(`[api-reference] generator did not produce ${OUTPUT}`);
   }
 }
 
