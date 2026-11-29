@@ -541,7 +541,7 @@ async def reclaim_expired_lease(redis: Redis, lease: LeaseRecord) -> bool:
     raw = await redis.execute_command(
         *["SMEMBERS", result_reservations_key(lease["lease_id"])]
     )
-    if not isinstance(raw, list) or len(raw) > MAX_RESULT_RESERVATIONS:
+    if not isinstance(raw, set) or len(raw) > MAX_RESULT_RESERVATIONS:
         return False
     records = []
     for value in raw:

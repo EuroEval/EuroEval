@@ -222,7 +222,7 @@ def _entries(value: object) -> list[ResultEntry]:
             If an identity carries conflicting content digests.
     """
     found: dict[str, ResultEntry] = {}
-    for member in value if isinstance(value, list) else []:
+    for member in value if isinstance(value, set) else []:
         try:
             item = t.cast(ResultEntry, json.loads(member))
             if not all(item.get(key) for key in ("digest", "identity", "path")):
