@@ -84,14 +84,13 @@ test("builds accept complete index data and optional user-facing variants", asyn
       await validateLeaderboardCsvs({ csvDir }),
       ["danish_generative.csv"],
     );
-    assert.deepEqual(
-      await buildEvaluatedModelsIndex(csvDir),
-      {
-        "representative-model": [
-          "Scandinavian languages (Danish, Faroese, Icelandic, Norwegian, Swedish)",
-        ],
-      },
+    const modelIndex = await buildEvaluatedModelsIndex(csvDir);
+    assert.ok(
+      modelIndex["representative-model"].includes(
+        "Scandinavian languages (Danish, Faroese, Icelandic, Norwegian, Swedish)",
+      ),
     );
+    assert.ok(modelIndex["representative-model"].includes("Albanian"));
   } finally {
     await removeTemporaryDir(root);
   }

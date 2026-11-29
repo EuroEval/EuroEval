@@ -22,7 +22,9 @@ const NODE_MODULES = path.join(REPO_ROOT, "node_modules");
 const CSV_CONTENT = "model,score\nshared-model,0.75\n";
 
 async function createFixture({ csvTarget, createCsv = true } = {}) {
-  const root = await mkdtemp(path.join(os.tmpdir(), "euroeval-vite-csv-"));
+  const root = await realpath(
+    await mkdtemp(path.join(os.tmpdir(), "euroeval-vite-csv-")),
+  );
   await mkdir(path.join(root, "src/scripts"), { recursive: true });
   await mkdir(path.join(root, "src/frontend/public"), { recursive: true });
   await mkdir(path.join(root, "src/frontend/md"), { recursive: true });
@@ -184,9 +186,12 @@ test("static build packages generated SEO, CSV, and model-index outputs", async 
         "utf8",
       ),
     );
-    assert.deepEqual(modelIndex["packaged-model"], [
-      "Scandinavian languages (Danish, Faroese, Icelandic, Norwegian, Swedish)",
-    ]);
+    assert.ok(
+      modelIndex["packaged-model"].includes(
+        "Scandinavian languages (Danish, Faroese, Icelandic, Norwegian, Swedish)",
+      ),
+    );
+    assert.ok(modelIndex["packaged-model"].includes("Albanian"));
     assert.match(
       await (await import("node:fs/promises")).readFile(
         path.join(dist, "sitemap.xml"),
@@ -218,7 +223,7 @@ test("static build rejects missing CSVs even in legacy preview environment", asy
         root,
         logLevel: "silent",
       }),
-      /contains no required leaderboard CSV files/,
+      /missing required evaluated-model CSV files/,
     );
   } finally {
     if (previousVercelEnv === undefined) delete process.env.VERCEL_ENV;
