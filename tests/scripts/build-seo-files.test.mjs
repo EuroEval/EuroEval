@@ -16,57 +16,36 @@ async function removeTemporaryDir(root) {
   await rm(root, { recursive: true, force: true });
 }
 
-test("preview builds allow a missing CSV directory", async () => {
-  const { root, csvDir } = await temporaryCsvDir();
-  try {
-    assert.deepEqual(
-      await validateLeaderboardCsvs({ csvDir, vercelEnv: "preview" }),
-      [],
-    );
-  } finally {
-    await removeTemporaryDir(root);
+test("static builds reject missing or empty CSV directories", async () => {
+  for (const createDirectory of [false, true]) {
+    const { root, csvDir } = await temporaryCsvDir();
+    try {
+      if (createDirectory) await mkdir(csvDir);
+      await assert.rejects(
+        validateLeaderboardCsvs({ csvDir }),
+        createDirectory
+          ? /contains no required leaderboard CSV files/
+          : /is missing.*Generate leaderboard CSVs/,
+      );
+    } finally {
+      await removeTemporaryDir(root);
+    }
   }
 });
 
-test("preview builds allow an empty CSV directory", async () => {
+test("static builds reject zero-byte leaderboard CSVs", async () => {
   const { root, csvDir } = await temporaryCsvDir();
   try {
     await mkdir(csvDir);
-    assert.deepEqual(
-      await validateLeaderboardCsvs({ csvDir, vercelEnv: "preview" }),
-      [],
+    await writeFile(path.join(csvDir, "leaderboard.csv"), "");
+    await assert.rejects(
+      validateLeaderboardCsvs({ csvDir }),
+      /contains empty required leaderboard CSV files/,
     );
   } finally {
     await removeTemporaryDir(root);
   }
 });
-
-for (const vercelEnv of ["production", undefined]) {
-  test(`${vercelEnv ?? "unspecified"} builds reject a missing CSV directory`, async () => {
-    const { root, csvDir } = await temporaryCsvDir();
-    try {
-      await assert.rejects(
-        validateLeaderboardCsvs({ csvDir, vercelEnv }),
-        /is missing.*Generate leaderboard CSVs/,
-      );
-    } finally {
-      await removeTemporaryDir(root);
-    }
-  });
-
-  test(`${vercelEnv ?? "unspecified"} builds reject an empty CSV directory`, async () => {
-    const { root, csvDir } = await temporaryCsvDir();
-    try {
-      await mkdir(csvDir);
-      await assert.rejects(
-        validateLeaderboardCsvs({ csvDir, vercelEnv }),
-        /contains no required leaderboard CSV files/,
-      );
-    } finally {
-      await removeTemporaryDir(root);
-    }
-  });
-}
 
 test("builds accept an existing user-facing CSV", async () => {
   const { root, csvDir } = await temporaryCsvDir();
@@ -74,8 +53,8 @@ test("builds accept an existing user-facing CSV", async () => {
     await mkdir(csvDir);
     await writeFile(path.join(csvDir, "leaderboard.csv"), "model,score\n");
     assert.deepEqual(
-      await validateLeaderboardCsvs({ csvDir, vercelEnv: "production" }),
-      ["leaderboard.csv"],
+      await      validateLeaderboardCsvs({ csvDir }),
+["leaderboard.csv"],
     );
   } finally {
     await removeTemporaryDir(root);

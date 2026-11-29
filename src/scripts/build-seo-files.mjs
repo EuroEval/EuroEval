@@ -72,18 +72,21 @@ export async function listLeaderboardCsvs(csvDir = CSV_DIR) {
 }
 
 /**
- * Require generated leaderboard assets for production and local builds.
- * Preview builds intentionally allow a clean Git checkout so Vercel can run
- * source and runtime validation without generated leaderboard data.
+ * Require generated leaderboard assets for every static build.
  */
-export async function validateLeaderboardCsvs({
-  csvDir = CSV_DIR,
-  vercelEnv = process.env.VERCEL_ENV,
-} = {}) {
+export async function validateLeaderboardCsvs({ csvDir = CSV_DIR } = {}) {
   const csvs = await listLeaderboardCsvs(csvDir);
-  if (vercelEnv === "preview" || csvs.length > 0) return csvs;
+  const nonEmptyCsvs = await Promise.all(
+    csvs.map(async (filename) => {
+      const stat = await fs.stat(path.join(csvDir, filename));
+      return stat.size > 0;
+    }),
+  );
+  if (csvs.length > 0 && nonEmptyCsvs.every(Boolean)) return csvs;
 
-  let reason = "contains no required leaderboard CSV files";
+  let reason = csvs.length > 0
+    ? "contains empty required leaderboard CSV files"
+    : "contains no required leaderboard CSV files";
   try {
     const stat = await fs.stat(csvDir);
     if (!stat.isDirectory()) reason = "is not a directory";
@@ -92,8 +95,8 @@ export async function validateLeaderboardCsvs({
     else throw error;
   }
   throw new Error(
-    `[seo-files] ${csvDir} ${reason}. Generate leaderboard CSVs before ` +
-      "production or local builds; preview builds may omit them.",
+    `[seo-files] ${csvDir} ${reason}. Generate leaderboard CSVs ` +
+      "before building the static site.",
   );
 }
 
@@ -205,12 +208,12 @@ async function copyGfxTo(distDir) {
   return files.length;
 }
 
-async function copyCsvsTo(distDir) {
+async function copyCsvsTo(distDir, csvDir = CSV_DIR) {
   const target = path.join(distDir, "leaderboards-csv");
   await fs.mkdir(target, { recursive: true });
-  for (const name of await readCsvFiles()) {
+  for (const name of await readCsvFiles(csvDir)) {
     if (!name.endsWith(".csv")) continue;
-    await fs.copyFile(path.join(CSV_DIR, name), path.join(target, name));
+    await fs.copyFile(path.join(csvDir, name), path.join(target, name));
   }
 }
 
@@ -366,9 +369,14 @@ export async function buildEvaluatedModelsIndex(
 }
 
 /** Vite plugin entry point — works in both dev and build. */
-export default function seoFilesPlugin() {
+export default function seoFilesPlugin({ csvDir = CSV_DIR } = {}) {
+  let outputDirectory = path.join(REPO_ROOT, "dist");
   return {
     name: "euroeval:seo-files",
+
+    configResolved(config) {
+      outputDirectory = path.resolve(config.root, config.build.outDir);
+    },
 
     // Dev: serve the generated files on the fly.
     configureServer(server) {
@@ -393,7 +401,7 @@ export default function seoFilesPlugin() {
           }
           if (url === "/llms.txt") {
             const config = await loadConfig();
-            const csvs = await listLeaderboardCsvs();
+            const csvs = await listLeaderboardCsvs(csvDir);
             res.setHeader("Content-Type", "text/markdown; charset=utf-8");
             res.end(buildLlmsIndex(config, csvs));
             return;
@@ -417,9 +425,8 @@ export default function seoFilesPlugin() {
           }
           const csvMatch = url.match(/^\/leaderboards-csv\/([^/]+\.csv)$/);
           if (csvMatch) {
-            const filePath = path.join(CSV_DIR, csvMatch[1]);
             try {
-              const data = await fs.readFile(filePath);
+              const data = await fs.readFile(path.join(csvDir, csvMatch[1]));
               res.setHeader("Content-Type", "text/csv; charset=utf-8");
               res.setHeader(
                 "Content-Disposition",
@@ -444,16 +451,17 @@ export default function seoFilesPlugin() {
 
     // Build: emit files into dist/.
     async closeBundle() {
-      const distDir = path.join(REPO_ROOT, "dist");
+      const distDir = outputDirectory;
       try {
         await fs.access(distDir);
-      } catch {
-        return; // dist not produced (e.g. --watch failed); nothing to do
+      } catch (error) {
+        if (error?.code === "ENOENT") return;
+        throw error;
       }
 
       const config = await loadConfig();
       const urls = collectUrls(config);
-      const csvs = await validateLeaderboardCsvs();
+      const csvs = await validateLeaderboardCsvs({ csvDir });
 
       await fs.writeFile(
         path.join(distDir, "sitemap.xml"),
@@ -470,10 +478,10 @@ export default function seoFilesPlugin() {
         buildLlmsIndex(config, csvs),
         "utf-8",
       );
-      await copyCsvsTo(distDir);
+      await copyCsvsTo(distDir, csvDir);
       const gfxCount = await copyGfxTo(distDir);
 
-      const evaluatedIndex = await buildEvaluatedModelsIndex();
+      const evaluatedIndex = await buildEvaluatedModelsIndex(csvDir);
       await fs.writeFile(
         path.join(distDir, "evaluated-models.json"),
         JSON.stringify(evaluatedIndex),
