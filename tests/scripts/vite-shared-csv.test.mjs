@@ -23,7 +23,8 @@ const CSV_CONTENT = "model,score\nshared-model,0.75\n";
 async function createFixture({ csvTarget, createCsv = true } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "euroeval-vite-csv-"));
   await mkdir(path.join(root, "src/scripts"), { recursive: true });
-  await mkdir(path.join(root, "src/frontend"), { recursive: true });
+  await mkdir(path.join(root, "src/frontend/public"), { recursive: true });
+  await mkdir(path.join(root, "src/frontend/md"), { recursive: true });
   await cp(
     path.join(REPO_ROOT, "vite.config.js"),
     path.join(root, "vite.config.js"),
@@ -43,7 +44,15 @@ async function createFixture({ csvTarget, createCsv = true } = {}) {
   await symlink(NODE_MODULES, path.join(root, "node_modules"), "dir");
   await writeFile(path.join(root, "package.json"), '{"type":"module"}\n');
   await writeFile(path.join(root, "src/frontend/config.yaml"), "title: Test\n");
-  await writeFile(path.join(root, "src/scripts/build_api_reference.py"), "pass\n");
+  await writeFile(
+    path.join(root, "src/scripts/build_api_reference.py"),
+    "from pathlib import Path\nPath('src/frontend/md/api.md').write_text('Generated API reference')\n",
+  );
+  await writeFile(
+    path.join(root, "src/frontend/public/_headers"),
+    "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n",
+  );
+  await writeFile(path.join(root, "index.html"), "<html><body>Fixture</body></html>");
   if (createCsv) {
     const csvDir = path.join(root, "src/frontend/csv");
     if (csvTarget) await symlink(csvTarget, csvDir, "dir");
@@ -126,6 +135,82 @@ test("Vite transforms shared CSV imports without broadening filesystem access", 
   } finally {
     await rm(root, { recursive: true, force: true });
     await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("static build packages generated SEO, CSV, and model-index outputs", async () => {
+  const root = await createFixture();
+  const csvDir = path.join(root, "src/frontend/csv");
+  const stems = ["danish", "faroese", "icelandic", "norwegian", "swedish"];
+  try {
+    await writeFile(path.join(csvDir, "leaderboard.csv"), CSV_CONTENT);
+    for (const stem of stems) {
+      for (const kind of ["generative", "all_models"]) {
+        await writeFile(
+          path.join(csvDir, `${stem}_${kind}_simplified.csv`),
+          `model\npackaged-model\n`,
+        );
+      }
+    }
+    const { build } = await import("vite");
+    await build({
+      configFile: path.join(root, "vite.config.js"),
+      root,
+      logLevel: "silent",
+    });
+
+    const dist = path.join(root, "dist");
+    assert.equal(
+      await (await import("node:fs/promises")).readFile(
+        path.join(dist, "leaderboards-csv/leaderboard.csv"),
+        "utf8",
+      ),
+      CSV_CONTENT,
+    );
+    const modelIndex = JSON.parse(
+      await (await import("node:fs/promises")).readFile(
+        path.join(dist, "evaluated-models.json"),
+        "utf8",
+      ),
+    );
+    assert.ok(modelIndex["packaged-model"]);
+    assert.match(
+      await (await import("node:fs/promises")).readFile(
+        path.join(dist, "sitemap.xml"),
+        "utf8",
+      ),
+      /urlset/,
+    );
+    assert.match(
+      await (await import("node:fs/promises")).readFile(
+        path.join(dist, "_headers"),
+        "utf8",
+      ),
+      /immutable/,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("static build rejects missing CSVs even in legacy preview environment", async () => {
+  const root = await createFixture();
+  const previousVercelEnv = process.env.VERCEL_ENV;
+  process.env.VERCEL_ENV = "preview";
+  try {
+    const { build } = await import("vite");
+    await assert.rejects(
+      build({
+        configFile: path.join(root, "vite.config.js"),
+        root,
+        logLevel: "silent",
+      }),
+      /contains no required leaderboard CSV files/,
+    );
+  } finally {
+    if (previousVercelEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = previousVercelEnv;
+    await rm(root, { recursive: true, force: true });
   }
 });
 

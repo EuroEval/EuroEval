@@ -22,6 +22,7 @@ const resolvedCsvDirectory = fs.existsSync(csvDirectory)
 
 export default defineConfig({
   plugins: [vue(), apiReference(), seoFiles()],
+  publicDir: path.resolve(__dirname, "src/frontend/public"),
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "src/frontend"),
