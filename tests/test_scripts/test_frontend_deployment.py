@@ -46,8 +46,8 @@ def test_deploy_uses_isolated_verified_snapshot(
     wrangler = tmp_path / "node_modules/.bin/wrangler"
     wrangler.parent.mkdir(parents=True)
     wrangler.write_text("#!/bin/sh\\n", encoding="utf-8")
+    monkeypatch.delenv("CLOUDFLARE_API_TOKEN", raising=False)
     for name, value in (
-        ("CLOUDFLARE_API_TOKEN", "token"),
         ("CLOUDFLARE_ACCOUNT_ID", "account"),
         ("CLOUDFLARE_PAGES_PROJECT", "euroeval"),
     ):

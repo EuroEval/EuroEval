@@ -106,9 +106,10 @@ class VerificationError(ValueError):
 def deploy_frontend(*, project_dir: Path | None = None) -> int:
     """Upload the verified static artifact to the configured Pages production site.
 
-    Requires ``CLOUDFLARE_API_TOKEN``, ``CLOUDFLARE_ACCOUNT_ID`` and
-    ``CLOUDFLARE_PAGES_PROJECT``. The Pages upload is isolated from the checkout,
-    targets the production ``main`` branch, and records the current Git revision.
+    Requires ``CLOUDFLARE_ACCOUNT_ID`` and ``CLOUDFLARE_PAGES_PROJECT``, plus
+    Wrangler login or ``CLOUDFLARE_API_TOKEN`` for authentication. The Pages upload
+    is isolated from the checkout, targets the production ``main`` branch, and
+    records the current Git revision.
 
     Args:
         project_dir (optional): Project root; defaults to the current directory.
@@ -123,11 +124,7 @@ def deploy_frontend(*, project_dir: Path | None = None) -> int:
     root = project_dir or Path.cwd()
     try:
         verify_static_frontend(dist_dir=root / "dist")
-        required = (
-            "CLOUDFLARE_API_TOKEN",
-            "CLOUDFLARE_ACCOUNT_ID",
-            "CLOUDFLARE_PAGES_PROJECT",
-        )
+        required = ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_PAGES_PROJECT")
         missing = [name for name in required if not os.environ.get(name)]
         if missing:
             raise VerificationError(
@@ -165,7 +162,9 @@ def deploy_frontend(*, project_dir: Path | None = None) -> int:
                 "--commit-hash",
                 revision,
             ]
-            result = subprocess.run(command, check=False, cwd=working_directory)
+            result = subprocess.run(
+                command, check=False, cwd=working_directory, stdin=subprocess.DEVNULL
+            )
             return result.returncode
     except (OSError, subprocess.CalledProcessError, VerificationError) as error:
         print(f"Cloudflare Pages deploy failed: {error}", file=sys.stderr)
