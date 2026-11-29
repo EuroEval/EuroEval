@@ -44,19 +44,45 @@ def verify_static_frontend(*, dist_dir: Path) -> None:
     Raises:
         VerificationError: If the output is incomplete, unsafe or oversized.
     """
-    if not dist_dir.is_dir() or not (dist_dir / "index.html").is_file():
+    if dist_dir.is_symlink() or not dist_dir.is_dir():
+        raise VerificationError("dist/ must be a real directory")
+    if not (dist_dir / "index.html").is_file():
         raise VerificationError("dist/ must contain index.html")
     if not (dist_dir / "_headers").is_file():
         raise VerificationError("dist/ must contain Cloudflare Pages _headers")
 
-    files = [path for path in dist_dir.rglob("*") if path.is_file()]
+    forbidden_parts = {"functions", "api"}
+    forbidden_names = {".npmrc", ".dev.vars", "_worker.js", "_routes.json"}
+    files: list[Path] = []
+    directories = [dist_dir]
+    while directories:
+        directory = directories.pop()
+        for path in directory.iterdir():
+            relative = path.relative_to(dist_dir)
+            if path.is_symlink():
+                raise VerificationError(f"Symlinks are not allowed: {relative}")
+            name = path.name.lower()
+            if any(part.lower() in forbidden_parts for part in relative.parts):
+                raise VerificationError(f"Unexpected API/function output: {relative}")
+            if (
+                name in forbidden_names
+                or name.startswith(".env")
+                or name.startswith("wrangler.")
+            ):
+                raise VerificationError(f"Forbidden deployment file: {relative}")
+            if path.is_dir():
+                directories.append(path)
+            elif path.is_file():
+                files.append(path)
+            else:
+                raise VerificationError(f"Unsupported output entry: {relative}")
+
     if len(files) > MAX_FILES:
         raise VerificationError(f"Static output exceeds {MAX_FILES} files")
-    forbidden_parts = {"functions", "api"}
+    javascript: list[Path] = []
+    stylesheets: list[Path] = []
     for path in files:
         relative = path.relative_to(dist_dir)
-        if any(part.lower() in forbidden_parts for part in relative.parts):
-            raise VerificationError(f"Unexpected API/function output: {relative}")
         metadata = path.stat()
         if metadata.st_size > MAX_FILE_SIZE:
             raise VerificationError(f"Static file exceeds 25 MiB: {relative}")
@@ -64,6 +90,13 @@ def verify_static_frontend(*, dist_dir: Path) -> None:
             raise VerificationError(f"Executable output is not allowed: {relative}")
         if re.search(r"\.(?:sh|bash|zsh|py|pyc|exe|dll|so|dylib)$", path.name, re.I):
             raise VerificationError(f"Executable output is not allowed: {relative}")
+        javascript.extend([path] if path.suffix == ".js" else [])
+        stylesheets.extend([path] if path.suffix == ".css" else [])
+
+    if not javascript or not stylesheets:
+        raise VerificationError(
+            "Static output must include application JavaScript and CSS"
+        )
 
 
 class VerificationError(ValueError):
@@ -107,13 +140,21 @@ def deploy_frontend(*, project_dir: Path | None = None) -> int:
             text=True,
             cwd=root,
         ).stdout.strip()
+        wrangler = root / "node_modules/.bin/wrangler"
+        if not wrangler.is_file():
+            raise VerificationError("Installed Wrangler CLI was not found")
+        wrangler = wrangler.resolve()
         with tempfile.TemporaryDirectory(prefix="euroeval-pages-") as temporary:
-            isolated = Path(temporary) / "site"
-            shutil.copytree(root / "dist", isolated)
+            working_directory = Path(temporary).resolve()
+            if working_directory.is_relative_to(root.resolve()):
+                raise VerificationError(
+                    "Temporary deployment directory must be outside the checkout"
+                )
+            isolated = working_directory / "site"
+            shutil.copytree(root / "dist", isolated, symlinks=True)
+            verify_static_frontend(dist_dir=isolated)
             command = [
-                "pnpm",
-                "exec",
-                "wrangler",
+                str(wrangler),
                 "pages",
                 "deploy",
                 str(isolated),
@@ -124,7 +165,7 @@ def deploy_frontend(*, project_dir: Path | None = None) -> int:
                 "--commit-hash",
                 revision,
             ]
-            result = subprocess.run(command, check=False, cwd=root)
+            result = subprocess.run(command, check=False, cwd=working_directory)
             return result.returncode
     except (OSError, subprocess.CalledProcessError, VerificationError) as error:
         print(f"Cloudflare Pages deploy failed: {error}", file=sys.stderr)
