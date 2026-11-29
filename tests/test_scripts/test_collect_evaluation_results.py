@@ -878,7 +878,7 @@ def test_preview_in_dev_server_starts_and_stops_fixed_port(
     caplog: pytest.LogCaptureFixture,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Preview uses the fixed Vite port and terminates the server afterwards.
+    """Preview uses the built-artifact Vite port and terminates the server afterwards.
 
     Args:
         monkeypatch:
@@ -921,7 +921,19 @@ def test_preview_in_dev_server_starts_and_stops_fixed_port(
 
     assert popen_calls == [
         (
-            (["vercel", "dev", "--yes", "--non-interactive"],),
+            (
+                [
+                    "pnpm",
+                    "exec",
+                    "vite",
+                    "preview",
+                    "--host",
+                    "localhost",
+                    "--port",
+                    "4173",
+                    "--strictPort",
+                ],
+            ),
             {
                 "cwd": collect_evaluation_results.REPO_ROOT,
                 "stdin": collect_evaluation_results.subprocess.DEVNULL,
@@ -931,12 +943,12 @@ def test_preview_in_dev_server_starts_and_stops_fixed_port(
             },
         )
     ]
-    socket_factory.assert_called_once_with(("localhost", 5173), timeout=1)
+    socket_factory.assert_called_once_with(("localhost", 4173), timeout=1)
     socket_instance.close.assert_called_once_with()
     assert process.signals == [signal.SIGTERM]
     assert process.wait_timeouts == [10]
-    assert "http://localhost:5173" in capsys.readouterr().out
-    assert "http://localhost:5173" in caplog.text
+    assert "http://localhost:4173" in capsys.readouterr().out
+    assert "http://localhost:4173" in caplog.text
 
 
 def test_public_upload_accepts_multiple_new_identity_candidates_without_proof(

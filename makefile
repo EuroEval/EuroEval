@@ -4,7 +4,7 @@
 
 # This ensures that we can call `make <target>` even if `<target>` exists as a file or
 # directory.
-.PHONY: help docs install install-frontend install-vercel leaderboards force-leaderboards \
+.PHONY: help docs install install-frontend leaderboards force-leaderboards \
 	volunteer-worker-plan volunteer-worker-check publish publish-euroeval publish-scandeval \
 	publish-major publish-minor publish-patch add-dev-version
 
@@ -32,7 +32,6 @@ install: ## Install dependencies
 	@$(MAKE) --quiet install-dependencies
 	@$(MAKE) --quiet setup-environment-variables
 	@$(MAKE) --quiet install-frontend
-	@$(MAKE) --quiet install-vercel
 	@echo "Installed the 'EuroEval' project."
 
 install-rust:
@@ -65,12 +64,6 @@ install-frontend: ## Install frontend dependencies
 	@pnpm install --frozen-lockfile
 	@echo "Installed frontend dependencies."
 
-install-vercel:
-	@if [ "$(shell which vercel)" = "" ]; then \
-		pnpm add --global vercel; \
-		echo "Installed Vercel CLI."; \
-	fi
-
 install-pre-commit:
 	@uv run pre-commit install
 	@uv run pre-commit autoupdate
@@ -79,7 +72,7 @@ test:  ## Run tests
 	@uv run pytest && uv run readme-cov && rm .coverage*
 
 frontend:  ## Build and deploy the frontend
-	@uv run python src/scripts/build_vercel_frontend.py && uv run python src/scripts/deploy_vercel_frontend.py
+	@uv run python src/scripts/build_pages_frontend.py && uv run python src/scripts/deploy_pages_frontend.py
 
 leaderboards:  ## Collect finished evaluation results and regenerate leaderboards
 	@uv run python src/scripts/collect_evaluation_results.py
@@ -97,7 +90,6 @@ tree:  ## Print directory tree
 	@tree -a --gitignore -I .git .
 
 check:  ## Lint, format, and type-check the code
-	@pnpm run check:vercel-source
 	@git add . && uv run pre-commit run --all-files
 	@if command -v llama-server >/dev/null 2>&1 && pgrep -x llama-server >/dev/null; then \
 		echo "Running Slopo code duplication detection..."; \
