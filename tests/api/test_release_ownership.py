@@ -30,11 +30,13 @@ async def test_release_removes_only_owned_assignment(
     monkeypatch.setenv("GITHUB_TOKEN", "test-github")
     monkeypatch.setenv("VOLUNTEER_MARKER_SECRET", "marker-secret")
     credential = "release-credential"
-    await upstash_client.set(
-        key="euroeval:worker:credential:"
-        + hashlib.sha256(credential.encode()).hexdigest(),
-        value=json.dumps({"contributor": "worker-login"}),
-    )
+    alternate_credential = "alternate-release-credential"
+    for worker_credential in (credential, alternate_credential):
+        await upstash_client.set(
+            key="euroeval:worker:credential:"
+            + hashlib.sha256(worker_credential.encode()).hexdigest(),
+            value=json.dumps({"contributor": "worker-login"}),
+        )
     lease = Lease(
         lease_id="release-lease",
         issue_number=741,
@@ -150,13 +152,13 @@ async def test_release_removes_only_owned_assignment(
         assert response.status_code >= 500, response.text
         assert await worker_declined(
             redis=upstash_client,
-            worker=hashlib.sha256(credential.encode()).hexdigest()[:24],
+            worker=lease["worker"],
             model_id="org/model",
             revision="a" * 40,
         )
         response = await client.post(
             "/api/worker/release",
-            headers={"Authorization": f"Bearer {credential}"},
+            headers={"Authorization": f"Bearer {alternate_credential}"},
             json=release_request,
         )
         assert response.status_code == 200, response.text

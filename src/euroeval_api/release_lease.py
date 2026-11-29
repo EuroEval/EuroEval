@@ -83,7 +83,7 @@ async def release_lease(request: Request) -> JSONResponse:
         try:
             await state.record_worker_decline(
                 redis=redis,
-                worker=identity["hash"][:24],
+                worker=lease["worker"],
                 model_id=lease["model_id"],
                 revision=lease["model_revision"],
                 reason=reason,
