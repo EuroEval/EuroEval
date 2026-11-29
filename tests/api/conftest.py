@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 import threading
@@ -119,16 +120,20 @@ async def upstash_client(redis_client: redis.Redis) -> t.AsyncIterator[UpstashRe
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    rest_url = f"http://127.0.0.1:{server.server_port}"
+    prior_rest_url = os.environ.get("EUROEVAL_TEST_REDIS_REST_URL")
+    os.environ["EUROEVAL_TEST_REDIS_REST_URL"] = rest_url
     client = UpstashRedis(
-        url=f"http://127.0.0.1:{server.server_port}",
-        token="fixture-token",
-        rest_encoding=None,
-        rest_retries=0,
+        url=rest_url, token="fixture-token", rest_encoding=None, rest_retries=0
     )
     try:
         yield client
     finally:
         await client.close()
+        if prior_rest_url is None:
+            os.environ.pop("EUROEVAL_TEST_REDIS_REST_URL", None)
+        else:
+            os.environ["EUROEVAL_TEST_REDIS_REST_URL"] = prior_rest_url
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
