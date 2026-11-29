@@ -24,8 +24,10 @@ from euroeval_api.state import (
     mutex_key,
     put_lease,
     reclaim_expired_lease,
+    record_worker_decline,
     release_result_reservations,
     reserve_result_identity,
+    worker_declined,
 )
 
 
@@ -270,3 +272,53 @@ async def test_reservation_outcomes_and_atomic_cleanup(upstash_client: Redis) ->
     )
     assert await upstash_client.get(identity_key(identity=first)) is None
     assert await upstash_client.get(identity_key(identity=second)) is not None
+
+
+@pytest.mark.anyio
+async def test_worker_declines_are_scoped_and_expire(upstash_client: Redis) -> None:
+    """Persist only supported declines for the exact worker and revision."""
+    await record_worker_decline(
+        redis=upstash_client,
+        worker="worker-a",
+        model_id="Org/Model",
+        revision="revision-a",
+        reason="unsafe_model",
+    )
+
+    assert await worker_declined(
+        redis=upstash_client,
+        worker="worker-a",
+        model_id="org/model",
+        revision="revision-a",
+    )
+    assert not await worker_declined(
+        redis=upstash_client,
+        worker="worker-b",
+        model_id="org/model",
+        revision="revision-a",
+    )
+    assert not await worker_declined(
+        redis=upstash_client,
+        worker="worker-a",
+        model_id="org/model",
+        revision="revision-b",
+    )
+
+    await record_worker_decline(
+        redis=upstash_client,
+        worker="worker-a",
+        model_id="org/model",
+        revision="revision-b",
+        reason="unsupported",
+    )
+    assert not await worker_declined(
+        redis=upstash_client,
+        worker="worker-a",
+        model_id="org/model",
+        revision="revision-b",
+    )
+
+    ttl = await upstash_client.execute(
+        command=["TTL", "euroeval:worker:declined:worker-a:org/model@revision-a"]
+    )
+    assert 0 < int(ttl) <= 7 * 24 * 60 * 60

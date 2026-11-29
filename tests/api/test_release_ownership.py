@@ -19,7 +19,7 @@ from euroeval_api.markers import (
     sign_volunteer_marker,
     verify_volunteer_marker,
 )
-from euroeval_api.state import get_lease_by_id, put_lease
+from euroeval_api.state import get_lease_by_id, put_lease, worker_declined
 
 
 @pytest.mark.anyio
@@ -95,6 +95,8 @@ async def test_release_removes_only_owned_assignment(
         "assignees": [{"login": "worker-login"}, {"login": "manual-user"}],
     }
 
+    failed_reads = 3
+
     def provider(request: httpx.Request) -> httpx.Response:
         """Model GitHub reads and apply actual issue/assignment mutations.
 
@@ -106,8 +108,13 @@ async def test_release_removes_only_owned_assignment(
 
         Raises:
             AssertionError: If an unexpected operation is attempted.
+            httpx.ConnectError: For the first three issue reads.
         """
+        nonlocal failed_reads
         path = request.url.path
+        if path.endswith("/issues/741") and request.method == "GET" and failed_reads:
+            failed_reads -= 1
+            raise httpx.ConnectError("temporary GitHub failure", request=request)
         if path.endswith("/assignees") and request.method == "DELETE":
             payload = json.loads(request.content)
             issue["assignees"] = [
@@ -130,10 +137,27 @@ async def test_release_removes_only_owned_assignment(
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
+        release_request = {
+            "protocol_version": PROTOCOL_VERSION,
+            "lease_id": lease["lease_id"],
+            "reason": "unsafe_model",
+        }
         response = await client.post(
             "/api/worker/release",
             headers={"Authorization": f"Bearer {credential}"},
-            json={"protocol_version": PROTOCOL_VERSION, "lease_id": lease["lease_id"]},
+            json=release_request,
+        )
+        assert response.status_code >= 500, response.text
+        assert await worker_declined(
+            redis=upstash_client,
+            worker=hashlib.sha256(credential.encode()).hexdigest()[:24],
+            model_id="org/model",
+            revision="a" * 40,
+        )
+        response = await client.post(
+            "/api/worker/release",
+            headers={"Authorization": f"Bearer {credential}"},
+            json=release_request,
         )
         assert response.status_code == 200, response.text
         assert [item["login"] for item in issue["assignees"]] == ["manual-user"]

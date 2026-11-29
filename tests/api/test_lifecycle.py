@@ -313,6 +313,7 @@ async def test_upload_finalise_and_review(
             assert claimed.status_code == 200, claimed.text
             assert "lease_id" in claimed.json(), claimed.text
             lease = t.cast(Lease, claimed.json())
+            assert lease["image_digest"] == "unattested"
             payload.update(
                 {
                     name: lease[name]
@@ -422,6 +423,7 @@ async def test_upload_finalise_and_review(
             )
             assert final.status_code == 200, final.text
             manifest = json.loads(uploads[final.json()["manifest_path"]])
+            assert manifest["image_digest_provenance"] == "unattested"
             assert {item["digest"] for item in manifest["results"]} == {
                 digest,
                 canary_digest,
