@@ -24,7 +24,16 @@ def test_verify_rejects_function_assets(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "defect", [None, "api_proxy", "api_handler", "static_api", "no_spa", "malformed"]
+    "defect",
+    [
+        None,
+        "api_proxy",
+        "api_exclusion_proxy",
+        "api_handler",
+        "static_api",
+        "no_spa",
+        "malformed",
+    ],
 )
 def test_verify_static_routing(tmp_path: Path, defect: str | None) -> None:
     """Accept static SPA output and reject API routing or assets.
@@ -47,6 +56,15 @@ def test_verify_static_routing(tmp_path: Path, defect: str | None) -> None:
         routes.pop()
     elif defect == "static_api":
         (tmp_path / "static/api").mkdir(parents=True)
+
+    routes.extend(
+        [
+            {"handle": "error"},
+            {"status": 404, "src": "^(?!/api).*$", "dest": "/404.html"},
+        ]
+    )
+    if defect == "api_exclusion_proxy":
+        routes[-1]["dest"] = "https://api.euroeval.com/api/$1"
 
     config = tmp_path / "config.json"
     config.write_text(
