@@ -173,7 +173,7 @@ def test_publish_wrapper_orders_all_stages_and_stops_on_release_failure(
         "#!/bin/sh\n"
         'case "$*" in *get_project_version*) echo 18.4.0; exit 0 ;; esac\n'
         'echo "uv $*" >> "$COMMAND_LOG"\n'
-        'case "$*" in *build_vercel_frontend*) '
+        'case "$*" in *build_pages_frontend.py*|*deploy_pages_frontend.py*) '
         '[ "$FAIL_FRONTEND" != yes ] || exit 1 ;; esac\n'
         'if [ "$1" = publish ]; then\n'
         '  echo "package $(grep name pyproject.toml)" >> "$COMMAND_LOG"\n'
@@ -182,18 +182,14 @@ def test_publish_wrapper_orders_all_stages_and_stops_on_release_failure(
         encoding="utf-8",
     )
     uv.chmod(0o755)
-    vercel = fake_bin / "vercel"
-    vercel.write_text(
-        '#!/bin/sh\necho "vercel $*" >> "$COMMAND_LOG"\n'
-        'case "$*" in *build*) [ "$FAIL_FRONTEND" != yes ] ;; esac\n',
-        encoding="utf-8",
-    )
-    vercel.chmod(0o755)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("PATH", f"{fake_bin}:/usr/bin:/bin")
     monkeypatch.setenv("COMMAND_LOG", str(log))
     monkeypatch.setenv("EUROEVAL_PYPI_API_TOKEN", "fake")
     monkeypatch.setenv("SCANDEVAL_PYPI_API_TOKEN", "fake")
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "fake")
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "fake")
+    monkeypatch.setenv("CLOUDFLARE_PAGES_PROJECT", "euroeval")
 
     result = subprocess.run(
         ["make", "-j2", "publish"],
@@ -214,7 +210,7 @@ def test_publish_wrapper_orders_all_stages_and_stops_on_release_failure(
     )
     dev = next(i for i, line in enumerate(commands) if "--add-dev" in line)
     frontend = next(
-        i for i, line in enumerate(commands) if "deploy_vercel_frontend.py" in line
+        i for i, line in enumerate(commands) if "deploy_pages_frontend.py" in line
     )
     assert euro < scandeval < release < frontend < dev
     assert not any("sync-production-version" in line for line in commands)
@@ -234,7 +230,7 @@ def test_publish_wrapper_orders_all_stages_and_stops_on_release_failure(
     assert failed.returncode != 0
     failure_commands = log.read_text(encoding="utf-8")
     assert "--add-dev" not in failure_commands
-    assert "deploy_vercel_frontend.py" not in failure_commands
+    assert "deploy_pages_frontend.py" not in failure_commands
     assert "Published!" not in failed.stdout
 
     log.unlink()

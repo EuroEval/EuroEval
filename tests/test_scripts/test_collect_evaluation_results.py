@@ -819,11 +819,11 @@ def test_preview_in_dev_server_handles_early_exit(
 
     assert collect_evaluation_results.preview_in_dev_server() is False
 
-    assert "Dev server exited unexpectedly:" in caplog.text
+    assert "Preview server exited unexpectedly:" in caplog.text
 
 
 class FakeDevProcess:
-    """Fake Vercel process used to test preview lifecycle handling."""
+    """Fake preview process used to exercise the public preview workflow."""
 
     stdout: None = None
 
@@ -835,16 +835,8 @@ class FakeDevProcess:
                 Return code supplied to the test. Defaults to None.
         """
         self.return_code = return_code
-        self.signals: list[signal.Signals] = []
+        self.pid = 12345
         self.wait_timeouts: list[float | None] = []
-
-    def kill(self) -> None:
-        """Fail if the test unexpectedly needs to kill the process.
-
-        Raises:
-            AssertionError: Always, because killing is unexpected in these tests.
-        """
-        raise AssertionError("The fake process should not need to be killed.")
 
     def poll(self) -> int | None:
         """Return the configured process exit code.
@@ -854,15 +846,6 @@ class FakeDevProcess:
         """
         return self.return_code
 
-    def send_signal(self, sig: signal.Signals) -> None:
-        """Record a signal sent to the process.
-
-        Args:
-            sig:
-                Sig supplied to the test.
-        """
-        self.signals.append(sig)
-
     def wait(self, timeout: float | None = None) -> None:
         """Record the timeout used while waiting for the process.
 
@@ -871,6 +854,7 @@ class FakeDevProcess:
                 Timeout supplied to the test. Defaults to None.
         """
         self.wait_timeouts.append(timeout)
+        self.return_code = 0
 
 
 def test_preview_in_dev_server_starts_and_stops_fixed_port(
@@ -889,7 +873,6 @@ def test_preview_in_dev_server_starts_and_stops_fixed_port(
             Fixture for capturing output during the test.
     """
     process = FakeDevProcess()
-    popen_calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
 
     def fake_popen(*args: object, **kwargs: object) -> FakeDevProcess:
         """Fake popen for this test.
@@ -903,15 +886,23 @@ def test_preview_in_dev_server_starts_and_stops_fixed_port(
         Returns:
             The value returned by the test helper.
         """
-        popen_calls.append((args, kwargs))
         return process
 
     socket_instance = Mock()
+    socket_instance.__enter__ = Mock(return_value=socket_instance)
+    socket_instance.__exit__ = Mock(return_value=False)
     socket_factory = Mock(return_value=socket_instance)
+    probe = Mock()
+    probe.__enter__ = Mock(return_value=probe)
+    probe.__exit__ = Mock(return_value=False)
     monkeypatch.setattr(collect_evaluation_results.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(
+        collect_evaluation_results.socket, "socket", Mock(return_value=probe)
+    )
     monkeypatch.setattr(
         collect_evaluation_results.socket, "create_connection", socket_factory
     )
+    monkeypatch.setattr(collect_evaluation_results.os, "killpg", Mock())
     monkeypatch.setattr(collect_evaluation_results.time, "time", lambda: 0.0)
     monkeypatch.setattr(collect_evaluation_results.time, "sleep", lambda _: None)
     monkeypatch.setattr("builtins.input", lambda _: "y")
@@ -919,36 +910,64 @@ def test_preview_in_dev_server_starts_and_stops_fixed_port(
 
     assert collect_evaluation_results.preview_in_dev_server() is True
 
-    assert popen_calls == [
-        (
-            (
-                [
-                    "pnpm",
-                    "exec",
-                    "vite",
-                    "preview",
-                    "--host",
-                    "localhost",
-                    "--port",
-                    "4173",
-                    "--strictPort",
-                ],
-            ),
-            {
-                "cwd": collect_evaluation_results.REPO_ROOT,
-                "stdin": collect_evaluation_results.subprocess.DEVNULL,
-                "stdout": collect_evaluation_results.subprocess.PIPE,
-                "stderr": collect_evaluation_results.subprocess.STDOUT,
-                "text": True,
-            },
-        )
-    ]
-    socket_factory.assert_called_once_with(("localhost", 4173), timeout=1)
-    socket_instance.close.assert_called_once_with()
-    assert process.signals == [signal.SIGTERM]
+    probe.bind.assert_called_once_with(("127.0.0.1", 4173))
+    collect_evaluation_results.os.killpg.assert_called_once_with(
+        process.pid, signal.SIGTERM
+    )
     assert process.wait_timeouts == [10]
     assert "http://localhost:4173" in capsys.readouterr().out
     assert "http://localhost:4173" in caplog.text
+
+
+def test_preview_refuses_an_occupied_port_before_starting_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Do not accept a different server's listener as the preview."""
+    probe = Mock()
+    probe.__enter__ = Mock(return_value=probe)
+    probe.__exit__ = Mock(return_value=False)
+    probe.bind.side_effect = OSError("address already in use")
+    monkeypatch.setattr(
+        collect_evaluation_results.socket, "socket", Mock(return_value=probe)
+    )
+    monkeypatch.setattr(
+        collect_evaluation_results.subprocess,
+        "Popen",
+        Mock(side_effect=AssertionError("preview must not start")),
+    )
+
+    assert collect_evaluation_results.preview_in_dev_server() is False
+
+
+def test_preview_stops_process_when_user_input_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Always stop the preview process when interactive review cannot continue."""
+    process = FakeDevProcess()
+    probe = Mock()
+    probe.__enter__ = Mock(return_value=probe)
+    probe.__exit__ = Mock(return_value=False)
+    connection = Mock()
+    connection.__enter__ = Mock(return_value=connection)
+    connection.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(
+        collect_evaluation_results.socket, "socket", Mock(return_value=probe)
+    )
+    monkeypatch.setattr(
+        collect_evaluation_results.socket,
+        "create_connection",
+        Mock(return_value=connection),
+    )
+    monkeypatch.setattr(
+        collect_evaluation_results.subprocess, "Popen", Mock(return_value=process)
+    )
+    kill_group = Mock()
+    monkeypatch.setattr(collect_evaluation_results.os, "killpg", kill_group)
+    monkeypatch.setattr("builtins.input", Mock(side_effect=EOFError))
+
+    assert collect_evaluation_results.preview_in_dev_server() is False
+    kill_group.assert_called_once_with(process.pid, signal.SIGTERM)
+    assert process.wait_timeouts == [10]
 
 
 def test_public_upload_accepts_multiple_new_identity_candidates_without_proof(

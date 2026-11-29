@@ -30,6 +30,7 @@ import hashlib
 import json
 import logging
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -717,6 +718,13 @@ def preview_in_dev_server() -> bool:
     """
     logger.info("Starting local static preview...")
     try:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 4173))
+    except OSError:
+        logger.error("Preview port 4173 is already occupied.")
+        return False
+
+    try:
         preview_process = subprocess.Popen(
             [
                 "pnpm",
@@ -734,54 +742,67 @@ def preview_in_dev_server() -> bool:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            start_new_session=True,
         )
     except FileNotFoundError:
         logger.error("pnpm was not found on PATH.")
         return False
 
-    ready = False
-    start_time = time.time()
-    while time.time() - start_time < 60:
-        if preview_process.poll() is not None:
-            output = preview_process.stdout.read() if preview_process.stdout else ""
-            logger.error("Preview server exited unexpectedly: %s", output)
-            return False
-        try:
-            with socket.create_connection(("localhost", 4173), timeout=1):
-                ready = True
-                break
-        except OSError:
-            time.sleep(1)
-
-    if not ready:
-        logger.error("Preview server failed to start within 60 seconds.")
-        preview_process.terminate()
-        try:
-            preview_process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            preview_process.kill()
-            preview_process.wait()
-        return False
-
-    logger.info("Preview running at http://localhost:4173")
-    print("\nPlease review the generated leaderboards at http://localhost:4173.\n")
-    while True:
-        response = input("Does everything look alright? [Y/n]: ").strip().lower()
-        if response in ("", "y", "yes"):
-            confirmed = True
-            break
-        if response in ("n", "no"):
-            confirmed = False
-            break
-        print("Please answer 'y' or 'n'.")
-
-    preview_process.terminate()
     try:
+        ready = False
+        start_time = time.time()
+        while time.time() - start_time < 60:
+            if preview_process.poll() is not None:
+                output = preview_process.stdout.read() if preview_process.stdout else ""
+                logger.error("Preview server exited unexpectedly: %s", output)
+                return False
+            try:
+                with socket.create_connection(("localhost", 4173), timeout=1):
+                    if preview_process.poll() is None:
+                        ready = True
+                    break
+            except OSError:
+                time.sleep(1)
+
+        if not ready:
+            logger.error("Preview server failed to start within 60 seconds.")
+            return False
+
+        logger.info("Preview running at http://localhost:4173")
+        print("\nPlease review the generated leaderboards at http://localhost:4173.\n")
+        while True:
+            response = input("Does everything look alright? [Y/n]: ").strip().lower()
+            if response in ("", "y", "yes"):
+                return True
+            if response in ("n", "no"):
+                return False
+            print("Please answer 'y' or 'n'.")
+    except (EOFError, KeyboardInterrupt):
+        logger.info("Preview review interrupted.")
+        return False
+    finally:
+        _stop_preview_process(preview_process)
+
+
+def _stop_preview_process(preview_process: subprocess.Popen[str]) -> None:
+    """Stop the preview process group, escalating if graceful shutdown stalls.
+
+    Args:
+        preview_process: The process started for the local preview.
+    """
+    if preview_process.poll() is not None:
+        return
+    try:
+        os.killpg(preview_process.pid, signal.SIGTERM)
         preview_process.wait(timeout=10)
+    except ProcessLookupError:
+        return
     except subprocess.TimeoutExpired:
-        preview_process.kill()
+        try:
+            os.killpg(preview_process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
         preview_process.wait()
-    return confirmed
 
 
 def regenerate_leaderboards(force: bool = False) -> bool:
