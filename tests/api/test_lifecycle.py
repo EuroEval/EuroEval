@@ -31,12 +31,15 @@ from euroeval_api.markers import (
     sign_volunteer_marker,
     verify_volunteer_marker,
 )
+from euroeval_api.state import record_worker_decline
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("outcome", ["accepted", "rejected"])
+@pytest.mark.parametrize(
+    ("outcome", "managed"), [("accepted", False), ("rejected", True)]
+)
 async def test_upload_finalise_and_review(
-    monkeypatch: pytest.MonkeyPatch, upstash_client: Redis, outcome: str
+    monkeypatch: pytest.MonkeyPatch, upstash_client: Redis, outcome: str, managed: bool
 ) -> None:
     """Preserve exact uploaded bytes, idempotent receipts and immutable decisions.
 
@@ -47,6 +50,8 @@ async def test_upload_finalise_and_review(
             Official SDK connected to disposable Redis.
         outcome:
             Reviewer terminal decision.
+        managed:
+            Whether the worker uses launcher-managed image validation.
     """
     for name in list(os.environ):
         if name.startswith("VOLUNTEER_GITHUB_APP_"):
@@ -284,36 +289,82 @@ async def test_upload_finalise_and_review(
             transport=httpx.ASGITransport(app=app), base_url="http://testserver"
         ) as client:
             worker = {"Authorization": f"Bearer {credential}"}
-            claimed = await client.post(
-                "/api/worker/claim",
-                headers=worker,
-                json={
-                    "protocol_version": PROTOCOL_VERSION,
-                    "worker_version": "1.0",
-                    "language": "el",
-                    "capabilities": ["canonical_coverage_v1"],
-                    "hardware": {
-                        "architecture": "amd64",
-                        "free_disk_bytes": 10**12,
-                        "gpu_memory_utilisation": 0.9,
-                        "selected_gpu_index": 0,
-                        "selected_gpu_uuid": "gpu-0",
-                        "gpus": [
-                            {
-                                "index": 0,
-                                "uuid": "gpu-0",
-                                "name": "Test GPU",
-                                "free_memory_bytes": 10**11,
-                                "total_memory_bytes": 10**11,
-                            }
-                        ],
-                    },
+            claim_request = {
+                "protocol_version": PROTOCOL_VERSION,
+                "worker_version": "1.0",
+                "euroeval_version": "18.4.0.dev0",
+                "image_digest": lease["image_digest"],
+                "language": "el",
+                "capabilities": ["canonical_coverage_v1"]
+                + (["managed_image_v1"] if managed else []),
+                "hardware": {
+                    "architecture": "amd64",
+                    "free_disk_bytes": 10**12,
+                    "gpu_memory_utilisation": 0.9,
+                    "selected_gpu_index": 0,
+                    "selected_gpu_uuid": "gpu-0",
+                    "gpus": [
+                        {
+                            "index": 0,
+                            "uuid": "gpu-0",
+                            "name": "Test GPU",
+                            "free_memory_bytes": 10**11,
+                            "total_memory_bytes": 10**11,
+                        }
+                    ],
                 },
+            }
+            original_body = issue["body"]
+            if managed:
+                refused_image = await client.post(
+                    "/api/worker/claim",
+                    headers=worker,
+                    json={**claim_request, "image_digest": "sha256:" + "b" * 64},
+                )
+                assert refused_image.status_code == 426, refused_image.text
+                assert issue["body"] == original_body
+            else:
+                await upstash_client.execute(
+                    command=["ACL", "SETUSER", "default", "-exists"]
+                )
+                try:
+                    unavailable = await client.post(
+                        "/api/worker/claim", headers=worker, json=claim_request
+                    )
+                    assert unavailable.status_code == 503, unavailable.text
+                    assert issue["body"] == original_body
+                finally:
+                    await upstash_client.execute(
+                        command=["ACL", "SETUSER", "default", "+exists"]
+                    )
+                await record_worker_decline(
+                    redis=upstash_client,
+                    worker=hashlib.sha256(credential.encode()).hexdigest()[:24],
+                    model_id="Org/Model",
+                    revision="a" * 40,
+                    reason="evaluation_failed",
+                )
+                declined = await client.post(
+                    "/api/worker/claim", headers=worker, json=claim_request
+                )
+                assert declined.status_code == 200, declined.text
+                assert declined.json().get("status") == "no_work"
+                assert issue["body"] == original_body
+                alternate = "another-worker-credential"
+                await upstash_client.set(
+                    key="euroeval:worker:credential:"
+                    + hashlib.sha256(alternate.encode()).hexdigest(),
+                    value=json.dumps({"contributor": "Alice"}),
+                )
+                worker = {"Authorization": f"Bearer {alternate}"}
+            expected_image = claim_request["image_digest"] if managed else "unattested"
+            claimed = await client.post(
+                "/api/worker/claim", headers=worker, json=claim_request
             )
             assert claimed.status_code == 200, claimed.text
             assert "lease_id" in claimed.json(), claimed.text
             lease = t.cast(Lease, claimed.json())
-            assert lease["image_digest"] == "unattested"
+            assert lease["image_digest"] == expected_image
             payload.update(
                 {
                     name: lease[name]
@@ -423,7 +474,10 @@ async def test_upload_finalise_and_review(
             )
             assert final.status_code == 200, final.text
             manifest = json.loads(uploads[final.json()["manifest_path"]])
-            assert manifest["image_digest_provenance"] == "unattested"
+            assert manifest["image_digest"] == expected_image
+            assert manifest["image_digest_provenance"] == (
+                "configured-required-not-runtime-attested" if managed else "unattested"
+            )
             assert {item["digest"] for item in manifest["results"]} == {
                 digest,
                 canary_digest,

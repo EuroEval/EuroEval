@@ -137,7 +137,8 @@ async def test_release_removes_only_owned_assignment(
     app = create_app(http_client=outbound)
     app.state.redis = upstash_client
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://testserver",
     ) as client:
         release_request = {
             "protocol_version": PROTOCOL_VERSION,
