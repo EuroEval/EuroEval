@@ -321,4 +321,4 @@ async def test_worker_declines_are_scoped_and_expire(upstash_client: Redis) -> N
     ttl = await upstash_client.execute(
         command=["TTL", "euroeval:worker:declined:worker-a:org/model@revision-a"]
     )
-    assert 0 < int(ttl) <= 7 * 24 * 60 * 60
+    assert 23 * 60 * 60 < int(ttl) <= 24 * 60 * 60

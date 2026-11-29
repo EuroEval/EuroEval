@@ -616,7 +616,7 @@ def result_reservations_key(lease_id: str) -> str:
 async def record_worker_decline(
     *, redis: Redis, worker: str, model_id: str, revision: str, reason: str
 ) -> None:
-    """Remember an allowed worker decline for seven days.
+    """Remember an allowed worker decline for 24 hours.
 
     Args:
         redis:
@@ -638,7 +638,7 @@ async def record_worker_decline(
             worker_decline_key(worker=worker, model_id=model_id, revision=revision),
             reason,
             "EX",
-            str(7 * 24 * 60 * 60),
+            str(24 * 60 * 60),
         ]
     )
 
