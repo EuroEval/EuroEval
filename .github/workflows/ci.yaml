@@ -92,7 +92,7 @@ jobs:
         uses: astral-sh/setup-uv@v6
         with:
           enable-cache: false
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.12"
 
       - name: Install Dependencies
         run: uv sync --all-extras --group api
