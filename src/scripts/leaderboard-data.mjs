@@ -176,22 +176,33 @@ export async function prepareLeaderboardData({ root, publishedOrigin } = {}) {
     "task-metrics.json",
   );
   validateGeneratedData(categoryRanked, taskMetrics);
-  const expectedCsvFiles = new Set();
+  const categoryJsonFiles = new Set();
   for (const [stem, categories] of Object.entries(categoryRanked)) {
-    for (const category of Object.keys(categories)) {
-      for (const filename of [
-        `${stem}_${category}.csv`,
-        `${stem}_${category}_simplified.csv`,
-        `${stem}_${category}.json`,
-      ]) {
-        const name = `csv/${filename}`;
-        expectedCsvFiles.add(name);
-        if (!files.has(name)) throw new Error(`Leaderboard data missing ${name}`);
+    for (const [category, isAvailable] of Object.entries(categories)) {
+      const names = [
+        `csv/${stem}_${category}.csv`,
+        `csv/${stem}_${category}_simplified.csv`,
+        `csv/${stem}_${category}.json`,
+      ];
+      categoryJsonFiles.add(names[2]);
+      const present = names.filter((name) => files.has(name));
+      if (isAvailable && present.length !== names.length) {
+        const missing = names.find((name) => !files.has(name));
+        throw new Error(`Leaderboard data missing ${missing}`);
+      }
+      if (!isAvailable && present.length > 0 && present.length !== names.length) {
+        throw new Error(
+          `Leaderboard data contains an incomplete ${stem}_${category} asset set`,
+        );
       }
     }
   }
   for (const name of files.keys()) {
-    if (name.startsWith("csv/") && !expectedCsvFiles.has(name)) {
+    if (
+      name.startsWith("csv/") &&
+      name.endsWith(".json") &&
+      !categoryJsonFiles.has(name)
+    ) {
       throw new Error(`Leaderboard data contains undeclared file ${name}`);
     }
   }

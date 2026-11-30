@@ -5,6 +5,7 @@ import {
   cp,
   mkdir,
   mkdtemp,
+  realpath,
   readFile,
   readdir,
   rm,
@@ -36,7 +37,8 @@ async function createSnapshot(root) {
     ),
   );
   for (const [stem, categoryFlags] of Object.entries(categories)) {
-    for (const category of Object.keys(categoryFlags)) {
+    for (const [category, isAvailable] of Object.entries(categoryFlags)) {
+      if (!isAvailable) continue;
       await writeFile(path.join(csvDir, `${stem}_${category}.csv`), CSV);
       await writeFile(
         path.join(csvDir, `${stem}_${category}_simplified.csv`),
@@ -60,14 +62,11 @@ async function createSnapshot(root) {
 async function createBuildRoot(root, prepared) {
   const entry = path.join(root, "entry.js");
   await writeFile(
-    path.join(root, "index.html"),
-    '<script type="module" src="/entry.js"></script>',
-  );
-  await writeFile(
     entry,
     'import categories from "@/generated/category-ranked.json";\n' +
       'import csv from "@/csv/albanian_generative.csv?raw";\n' +
-      "globalThis.snapshotContent = [categories.albanian.chat, csv];\n",
+      "export const categoryValue = categories.albanian.generative;\n" +
+      "export const csvValue = csv;\n",
   );
   await build({
     configFile: false,
@@ -79,7 +78,11 @@ async function createBuildRoot(root, prepared) {
         "@/generated": prepared.generatedDir,
       },
     },
-    build: { outDir: "dist", emptyOutDir: true },
+    build: {
+      outDir: "dist",
+      emptyOutDir: true,
+      lib: { entry, formats: ["es"], fileName: "fixture" },
+    },
   });
   return path.join(root, "dist");
 }
@@ -133,20 +136,24 @@ async function readPublishedFiles(root) {
 }
 
 test("local preparation builds a stable complete downloadable snapshot", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "euroeval-snapshot-"));
+  const root = await realpath(
+    await mkdtemp(path.join(os.tmpdir(), "euroeval-snapshot-")),
+  );
   try {
     const { csvDir, generatedDir } = await createSnapshot(root);
-    const sourceBefore = await readFile(path.join(csvDir, "albanian_chat.csv"));
+    const sourceBefore = await readFile(
+      path.join(csvDir, "albanian_generative.csv"),
+    );
     const prepared = await prepareLeaderboardData({ root });
     const capturedMetrics = await readFile(
       path.join(prepared.generatedDir, "task-metrics.json"),
     );
     assert.deepEqual(
-      await readFile(path.join(csvDir, "albanian_chat.csv")),
+      await readFile(path.join(csvDir, "albanian_generative.csv")),
       sourceBefore,
     );
     assert.deepEqual(
-      await readFile(path.join(prepared.csvDir, "albanian_chat.csv")),
+      await readFile(path.join(prepared.csvDir, "albanian_generative.csv")),
       sourceBefore,
     );
     assert.deepEqual(
@@ -154,20 +161,29 @@ test("local preparation builds a stable complete downloadable snapshot", async (
       await readFile(path.join(generatedDir, "task-metrics.json")),
     );
 
-    await writeFile(path.join(csvDir, "albanian_chat.csv"), "changed source");
+    await writeFile(
+      path.join(csvDir, "albanian_generative.csv"),
+      "changed source",
+    );
     await rm(generatedDir, { recursive: true });
     const dist = await createBuildRoot(root, prepared);
     assert.deepEqual(
-      await readFile(path.join(dist, "leaderboard-data/csv/albanian_chat.csv")),
+      await readFile(
+        path.join(dist, "leaderboard-data/csv/albanian_generative.csv"),
+      ),
       sourceBefore,
     );
     assert.deepEqual(
-      await readFile(path.join(dist, "leaderboards-csv/albanian_chat.csv")),
+      await readFile(
+        path.join(dist, "leaderboards-csv/albanian_generative.csv"),
+      ),
       sourceBefore,
     );
     assert.deepEqual(
-      await readFile(path.join(dist, "leaderboard-data/csv/albanian_chat.json")),
-      await readFile(path.join(csvDir, "albanian_chat.json")),
+      await readFile(
+        path.join(dist, "leaderboard-data/csv/albanian_generative.json"),
+      ),
+      await readFile(path.join(csvDir, "albanian_generative.json")),
     );
     assert.deepEqual(
       await readFile(
@@ -175,15 +191,26 @@ test("local preparation builds a stable complete downloadable snapshot", async (
       ),
       capturedMetrics,
     );
+    const bundle = await import(
+      new URL(`file://${path.join(dist, "fixture.mjs")}`).href
+    );
+    assert.equal(bundle.categoryValue, true);
+    assert.equal(bundle.csvValue, sourceBefore.toString());
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
 
 test("HTTP preparation and build use only the remote published snapshot", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "euroeval-remote-"));
-  const snapshotRoot = await mkdtemp(path.join(os.tmpdir(), "euroeval-published-"));
-  const buildRoot = await mkdtemp(path.join(os.tmpdir(), "euroeval-vite-"));
+  const root = await realpath(
+    await mkdtemp(path.join(os.tmpdir(), "euroeval-remote-")),
+  );
+  const snapshotRoot = await realpath(
+    await mkdtemp(path.join(os.tmpdir(), "euroeval-published-")),
+  );
+  const buildRoot = await realpath(
+    await mkdtemp(path.join(os.tmpdir(), "euroeval-vite-")),
+  );
   let server;
   try {
     const files = await readPublishedFiles(snapshotRoot);
@@ -226,8 +253,8 @@ test("HTTP preparation and build use only the remote published snapshot", async 
       files.get("generated/category-ranked.json"),
     );
     assert.equal(
-      await readFile(path.join(prepared.generatedDir, "task-metrics.json"), "utf8"),
-      remoteMetrics.toString(),
+      await readFile(path.join(localGeneratedDir, "task-metrics.json"), "utf8"),
+      '{"stale-task":["Stale metric"]}',
     );
   } finally {
     if (server) await server.close();
@@ -240,6 +267,7 @@ test("HTTP preparation and build use only the remote published snapshot", async 
 test("HTTP snapshots reject invalid or incomplete remote data", async (t) => {
   const scenarios = [
     "modified file bytes",
+    "missing available-category asset",
     "missing false-category table and companion",
     "unsafe path",
     "duplicate path",
@@ -254,10 +282,15 @@ test("HTTP snapshots reject invalid or incomplete remote data", async (t) => {
         const files = await readPublishedFiles(root);
         let manifest = await manifestFor(files);
         if (scenario === "modified file bytes") {
-          files.set("csv/albanian_chat.csv", Buffer.from("changed after manifest"));
+          files.set(
+            "csv/albanian_generative.csv",
+            Buffer.from("changed after manifest"),
+          );
+        } else if (scenario === "missing available-category asset") {
+          files.delete("csv/albanian_generative.json");
+          manifest = await manifestFor(files);
         } else if (scenario === "missing false-category table and companion") {
-          files.delete("csv/albanian_chat.csv");
-          files.delete("csv/albanian_chat.json");
+          files.set("csv/albanian_chat.csv", CSV);
           manifest = await manifestFor(files);
         } else if (scenario === "unsafe path") {
           manifest.files.push({ ...manifest.files[0], path: "../outside.csv" });
