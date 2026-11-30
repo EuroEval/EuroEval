@@ -4,6 +4,7 @@ import fs from "fs";
 import path from "path";
 import seoFiles from "./src/scripts/build-seo-files.mjs";
 import apiReference from "./src/scripts/build-api-reference.mjs";
+import { prepareLeaderboardData } from "./src/scripts/leaderboard-data.mjs";
 
 function readPackageVersion() {
   const pyproject = fs.readFileSync(
@@ -20,51 +21,77 @@ const resolvedCsvDirectory = fs.existsSync(csvDirectory)
   ? fs.realpathSync(csvDirectory)
   : csvDirectory;
 
-export default defineConfig({
-  plugins: [vue(), apiReference(), seoFiles()],
-  publicDir: path.resolve(__dirname, "src/frontend/public"),
-  resolve: {
-    alias: {
-      "@": path.resolve(__dirname, "src/frontend"),
-    },
-  },
-  define: {
-    __PACKAGE_VERSION__: JSON.stringify(readPackageVersion()),
-  },
-  server: {
-    fs: {
-      allow: [searchForWorkspaceRoot(process.cwd()), resolvedCsvDirectory],
-    },
-  },
-  build: {
-    rollupOptions: {
-      output: {
-        manualChunks(id) {
-          if (!id.includes("node_modules")) return;
-          // Split the heaviest deps into their own chunks so they can be
-          // cached independently and not block the initial paint.
-          if (id.includes("highlight.js")) return "highlight";
-          if (
-            id.includes("markdown-it") ||
-            id.includes("entities") ||
-            id.includes("linkify-it") ||
-            id.includes("mdurl") ||
-            id.includes("uc.micro") ||
-            id.includes("punycode")
-          ) {
-            return "markdown";
-          }
-          if (
-            id.includes("/vue/") ||
-            id.includes("vue-router") ||
-            id.includes("@vue/")
-          ) {
-            return "vue";
-          }
-          return "vendor";
-        },
+export default defineConfig(async ({ command }) => {
+  const productionBuild = command === "build";
+  const leaderboardData = productionBuild
+    ? await prepareLeaderboardData({
+        root: __dirname,
+        publishedOrigin:
+          process.env.CF_PAGES === "1"
+            ? "https://euroeval.com/leaderboard-data/"
+            : undefined,
+      })
+    : null;
+
+  return {
+    plugins: [
+      ...(leaderboardData ? [leaderboardData.plugin] : []),
+      vue(),
+      apiReference(),
+      seoFiles(
+        leaderboardData ? { csvDir: leaderboardData.csvDir } : undefined,
+      ),
+    ],
+    publicDir: path.resolve(__dirname, "src/frontend/public"),
+    resolve: {
+      alias: {
+        ...(leaderboardData
+          ? {
+              "@/csv": leaderboardData.csvDir,
+              "@/generated": leaderboardData.generatedDir,
+            }
+          : {}),
+        "@": path.resolve(__dirname, "src/frontend"),
       },
     },
-    chunkSizeWarningLimit: 1000,
-  },
+    define: {
+      __PACKAGE_VERSION__: JSON.stringify(readPackageVersion()),
+    },
+    server: {
+      fs: {
+        allow: [searchForWorkspaceRoot(process.cwd()), resolvedCsvDirectory],
+      },
+    },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes("node_modules")) return;
+            // Split the heaviest deps into their own chunks so they can be
+            // cached independently and not block the initial paint.
+            if (id.includes("highlight.js")) return "highlight";
+            if (
+              id.includes("markdown-it") ||
+              id.includes("entities") ||
+              id.includes("linkify-it") ||
+              id.includes("mdurl") ||
+              id.includes("uc.micro") ||
+              id.includes("punycode")
+            ) {
+              return "markdown";
+            }
+            if (
+              id.includes("/vue/") ||
+              id.includes("vue-router") ||
+              id.includes("@vue/")
+            ) {
+              return "vue";
+            }
+            return "vendor";
+          },
+        },
+      },
+      chunkSizeWarningLimit: 1000,
+    },
+  };
 });
