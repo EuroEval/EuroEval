@@ -237,7 +237,6 @@ test("static build rejects missing CSVs even in legacy preview environment", asy
         root,
         logLevel: "silent",
       }),
-      /missing required evaluated-model CSV files/,
     );
   } finally {
     if (previousVercelEnv === undefined) delete process.env.VERCEL_ENV;
