@@ -85,6 +85,55 @@ async function captureLocal(root) {
   return files;
 }
 
+function parseGeneratedJson(data, filename) {
+  if (!data) throw new Error(`Leaderboard data missing generated/${filename}`);
+  try {
+    return JSON.parse(data.toString("utf8"));
+  } catch (error) {
+    throw new Error(`Invalid generated/${filename}: ${error.message}`);
+  }
+}
+
+function validateGeneratedData(categoryRanked, taskMetrics) {
+  if (
+    !categoryRanked ||
+    typeof categoryRanked !== "object" ||
+    Array.isArray(categoryRanked) ||
+    !Object.keys(categoryRanked).length
+  ) {
+    throw new Error(
+      "Invalid category-ranked.json: expected a non-empty object",
+    );
+  }
+  for (const [stem, categories] of Object.entries(categoryRanked)) {
+    if (
+      !categories ||
+      typeof categories !== "object" ||
+      Array.isArray(categories) ||
+      !Object.keys(categories).length ||
+      Object.values(categories).some((value) => typeof value !== "boolean")
+    ) {
+      throw new Error(`Invalid category-ranked.json entry: ${stem}`);
+    }
+  }
+  if (
+    !taskMetrics ||
+    typeof taskMetrics !== "object" ||
+    Array.isArray(taskMetrics) ||
+    !Object.keys(taskMetrics).length ||
+    Object.values(taskMetrics).some(
+      (metrics) =>
+        !Array.isArray(metrics) ||
+        !metrics.length ||
+        metrics.some((metric) => typeof metric !== "string" || !metric.trim()),
+    )
+  ) {
+    throw new Error(
+      "Invalid task-metrics.json: expected non-empty string arrays",
+    );
+  }
+}
+
 function makeManifest(files) {
   return {
     version: MANIFEST_VERSION,
@@ -105,8 +154,31 @@ export async function prepareLeaderboardData({ root, publishedOrigin } = {}) {
         publishedOrigin.endsWith("/") ? publishedOrigin : `${publishedOrigin}/`,
       )
     : await captureLocal(root);
-  for (const name of GENERATED_FILES.map((file) => `generated/${file}`)) {
-    if (!files.has(name)) throw new Error(`Leaderboard data missing ${name}`);
+  const generated = new Map(
+    [...files].filter(([name]) => name.startsWith("generated/")),
+  );
+  const categoryRanked = parseGeneratedJson(
+    generated.get("generated/category-ranked.json"),
+    "category-ranked.json",
+  );
+  const taskMetrics = parseGeneratedJson(
+    generated.get("generated/task-metrics.json"),
+    "task-metrics.json",
+  );
+  validateGeneratedData(categoryRanked, taskMetrics);
+  for (const [stem, categories] of Object.entries(categoryRanked)) {
+    for (const [category, ranked] of Object.entries(categories)) {
+      if (!ranked) continue;
+      for (const suffix of ["", "_simplified"]) {
+        const csv = `csv/${stem}_${category}${suffix}.csv`;
+        if (!files.has(csv)) throw new Error(`Leaderboard data missing ${csv}`);
+      }
+      if (!files.has(`csv/${stem}_${category}.json`)) {
+        throw new Error(
+          `Leaderboard data missing csv/${stem}_${category}.json`,
+        );
+      }
+    }
   }
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "euroeval-leaderboard-"));
   const csvDir = path.join(dir, "csv");
@@ -134,20 +206,23 @@ export async function prepareLeaderboardData({ root, publishedOrigin } = {}) {
     buildEnd(error) {
       if (error) return cleanup();
     },
-    async closeBundle() {
-      const output = path.join(outputDirectory, "leaderboard-data");
-      await fs.mkdir(output, { recursive: true });
-      const manifest = makeManifest(files);
-      for (const [name, data] of files) {
-        const destination = path.join(output, name);
-        await fs.mkdir(path.dirname(destination), { recursive: true });
-        await fs.writeFile(destination, data);
-      }
-      await fs.writeFile(
-        path.join(output, "manifest.json"),
-        JSON.stringify(manifest, null, 2) + "\n",
-      );
-      await cleanup();
+    closeBundle: {
+      order: "post",
+      async handler() {
+        const output = path.join(outputDirectory, "leaderboard-data");
+        await fs.mkdir(output, { recursive: true });
+        const manifest = makeManifest(files);
+        for (const [name, data] of files) {
+          const destination = path.join(output, name);
+          await fs.mkdir(path.dirname(destination), { recursive: true });
+          await fs.writeFile(destination, data);
+        }
+        await fs.writeFile(
+          path.join(output, "manifest.json"),
+          JSON.stringify(manifest, null, 2) + "\n",
+        );
+        await cleanup();
+      },
     },
   };
   return { csvDir, generatedDir, plugin };
