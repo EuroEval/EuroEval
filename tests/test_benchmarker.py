@@ -9,6 +9,7 @@ from collections.abc import Generator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from shutil import rmtree
+from types import SimpleNamespace
 from typing import Never
 from unittest.mock import MagicMock
 
@@ -20,6 +21,8 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import PreTrainedTokenizerFast
 
+from euroeval.benchmark_modules import vllm as vllm_module
+from euroeval.benchmark_modules.vllm import VLLMModel
 from euroeval.benchmarker import Benchmarker, adjust_logging_level, clear_model_cache_fn
 from euroeval.data_models import (
     BenchmarkConfig,
@@ -36,7 +39,11 @@ from euroeval.enums import (
     ShotMode,
     TaskGroup,
 )
-from euroeval.exceptions import HuggingFaceHubDown, NeedsExtraInstalled
+from euroeval.exceptions import (
+    HuggingFaceHubDown,
+    NeedsExtraInstalled,
+    NeedsSystemDependency,
+)
 from euroeval.languages import DANISH, get_all_languages
 from euroeval.result_cache import get_record
 from euroeval.tasks import CONTAMINATION_DETECTION, NER, SENT, get_all_tasks
@@ -1816,6 +1823,81 @@ def test_laya_download_only_resolves_root_checkpoint(
         cache_dir=str(model_cache_dir),
         token=resolved_token,
     )
+
+
+@pytest.mark.parametrize("raise_errors", [False, True], ids=["skip", "raise"])
+def test_mac_vllm_cpu_fallback_is_skipped_or_raised(
+    benchmarker: Benchmarker,
+    benchmark_config: BenchmarkConfig,
+    dataset_config: DatasetConfig,
+    model_config: ModelConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    raise_errors: bool,
+) -> None:
+    """Never evaluate when vLLM would run on the CPU on macOS.
+
+    By default the model is skipped with the error logged; with ``raise_errors`` the
+    error propagates.
+
+    Args:
+        benchmarker:
+            The shared benchmarker fixture.
+        benchmark_config:
+            Configuration for the evaluation run.
+        dataset_config:
+            Dataset configuration supplied by the fixture.
+        model_config:
+            Model configuration being evaluated.
+        monkeypatch:
+            Pytest monkeypatch fixture for replacing dependencies.
+        raise_errors:
+            Whether the run raises errors instead of logging them.
+    """
+    config = replace(
+        benchmark_config, datasets=[dataset_config], raise_errors=raise_errors
+    )
+    monkeypatch.setattr(
+        benchmarker, "_build_benchmark_config", lambda **_kwargs: config
+    )
+    generative_config = replace(
+        model_config,
+        model_type=ModelType.GENERATIVE,
+        inference_backend=InferenceBackend.VLLM,
+    )
+    monkeypatch.setattr(
+        benchmarker, "_fetch_model_configs", lambda *_args: [generative_config]
+    )
+    monkeypatch.setattr(
+        benchmarker,
+        "_create_model_dataset_mapping",
+        lambda model_configs, datasets: {model: datasets for model in model_configs},
+    )
+    evaluated: list[object] = []
+    monkeypatch.setattr(
+        benchmarker, "_benchmark_single", lambda **kwargs: evaluated.append(kwargs)
+    )
+    cpu_platform = MagicMock()
+    cpu_platform.is_cpu.return_value = True
+    monkeypatch.setattr(vllm_module, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(vllm_module, "current_platform", cpu_platform)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(
+        "euroeval.benchmarker.load_model",
+        lambda **kwargs: VLLMModel(**kwargs, log_metadata=False),
+    )
+
+    if raise_errors:
+        with pytest.raises(NeedsSystemDependency, match="vllm-metal"):
+            benchmarker.benchmark(model="mac-model")
+    else:
+        logged: list[str] = []
+        monkeypatch.setattr(
+            "euroeval.benchmarker.log",
+            lambda message, level, **_kwargs: logged.append(message),
+        )
+        assert benchmarker.benchmark(model="mac-model") == []
+        assert any("vllm-metal" in message for message in logged)
+    assert evaluated == []
 
 
 def test_mixed_models_keep_non_encoder_split_setting(
