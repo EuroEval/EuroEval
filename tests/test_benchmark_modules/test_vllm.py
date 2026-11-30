@@ -1140,6 +1140,9 @@ class TestNvccCheck:
             patch.object(torch.cuda, "is_available", return_value=True),
             patch.object(torch.version, "hip", new="5.7.0"),
             patch.object(shutil, "which", return_value=None),
+            # ROCm runs on Linux; keep the macOS CPU-fallback check out of this test
+            # when the suite itself runs on a Mac.
+            patch.object(vllm_module, "sys", SimpleNamespace(platform="linux")),
         ):
             try:
                 VLLMModel(
