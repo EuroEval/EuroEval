@@ -78,6 +78,37 @@ def static_site(path: Path) -> None:
     (assets / "app.css").write_text("body { color: black }")
 
 
+def test_make_frontend_overrides_inherited_cloudflare_project(tmp_path: Path) -> None:
+    """Deploy through the public make target to its configured Pages project."""
+    home = tmp_path / "home"
+    home.mkdir()
+    stub_bin = tmp_path / "stubbin"
+    stub_bin.mkdir()
+    record = tmp_path / "deployment-targets.txt"
+    uv = stub_bin / "uv"
+    uv.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' \"$*|$CLOUDFLARE_PAGES_PROJECT\" >> '{record}'\n",
+        encoding="utf-8",
+    )
+    uv.chmod(0o755)
+    environment = {
+        "HOME": str(home),
+        "PATH": f"{stub_bin}:/usr/bin:/bin",
+        "CLOUDFLARE_PAGES_PROJECT": "euroeval",
+    }
+
+    subprocess.run(
+        ["make", "-f", str(Path(__file__).parents[2] / "makefile"), "frontend"],
+        cwd=Path(__file__).parents[2],
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert "deploy_pages_frontend.py|euroeval-git" in record.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("entry", ["_worker.js", "wrangler.toml", ".env"])
 def test_verification_rejects_executable_or_secret_output(
     tmp_path: Path, entry: str
