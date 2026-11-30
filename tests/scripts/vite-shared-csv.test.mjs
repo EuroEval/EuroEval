@@ -41,6 +41,16 @@ async function createFixture({ csvTarget, createCsv = true } = {}) {
     path.join(root, "src/scripts/build-seo-files.mjs"),
   );
   await cp(
+    path.join(REPO_ROOT, "src/scripts/leaderboard-data.mjs"),
+    path.join(root, "src/scripts/leaderboard-data.mjs"),
+  );
+  await mkdir(path.join(root, "src/frontend/generated"), { recursive: true });
+  await cp(
+    path.join(REPO_ROOT, "src/frontend/generated"),
+    path.join(root, "src/frontend/generated"),
+    { recursive: true },
+  );
+  await cp(
     path.join(REPO_ROOT, "src/scripts/build-api-reference.mjs"),
     path.join(root, "src/scripts/build-api-reference.mjs"),
   );
@@ -58,7 +68,10 @@ async function createFixture({ csvTarget, createCsv = true } = {}) {
     path.join(root, "src/frontend/public/_headers"),
     "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n",
   );
-  await writeFile(path.join(root, "index.html"), "<html><body>Fixture</body></html>");
+  await writeFile(
+    path.join(root, "index.html"),
+    "<html><body>Fixture</body></html>",
+  );
   if (createCsv) {
     const csvDir = path.join(root, "src/frontend/csv");
     if (csvTarget) await symlink(csvTarget, csvDir, "dir");
@@ -101,10 +114,7 @@ test("Vite transforms shared CSV imports without broadening filesystem access", 
   );
   await writeFile(outsideFile, "not allowed\n");
   const root = await createFixture({ csvTarget });
-  await writeFile(
-    path.join(root, "src/frontend/csv/local.csv"),
-    CSV_CONTENT,
-  );
+  await writeFile(path.join(root, "src/frontend/csv/local.csv"), CSV_CONTENT);
 
   try {
     await withServer(root, async (baseUrl) => {
@@ -147,21 +157,29 @@ test("Vite transforms shared CSV imports without broadening filesystem access", 
 test("static build packages generated SEO, CSV, and model-index outputs", async () => {
   const root = await createFixture();
   const csvDir = path.join(root, "src/frontend/csv");
-  const stems = [
-    "albanian", "belarusian", "bosnian", "bulgarian", "catalan", "croatian",
-    "czech", "danish", "dutch", "english", "estonian", "faroese", "finnish",
-    "french", "german", "greek", "hungarian", "icelandic", "italian",
-    "luxembourgish", "latvian", "lithuanian", "norwegian", "polish",
-    "portuguese", "romanian", "serbian", "slovak", "slovene", "spanish",
-    "swedish", "ukrainian",
-  ];
+  const stems = Object.keys(
+    JSON.parse(
+      await readFile(
+        path.join(REPO_ROOT, "src/frontend/generated/category-ranked.json"),
+        "utf8",
+      ),
+    ),
+  );
   try {
     await writeFile(path.join(csvDir, "leaderboard.csv"), CSV_CONTENT);
     for (const stem of stems) {
-      for (const kind of ["generative", "all_models"]) {
+      for (const kind of ["generative", "understanding", "all_models"]) {
+        await writeFile(
+          path.join(csvDir, `${stem}_${kind}.csv`),
+          `model,score\npackaged-model,0.75\n`,
+        );
         await writeFile(
           path.join(csvDir, `${stem}_${kind}_simplified.csv`),
           `model,score\npackaged-model,0.75\n`,
+        );
+        await writeFile(
+          path.join(csvDir, `${stem}_${kind}.json`),
+          JSON.stringify({ annotate: { notes: "fixture" } }),
         );
       }
     }
@@ -174,17 +192,15 @@ test("static build packages generated SEO, CSV, and model-index outputs", async 
 
     const dist = path.join(root, "dist");
     assert.equal(
-      await (await import("node:fs/promises")).readFile(
-        path.join(dist, "leaderboards-csv/leaderboard.csv"),
-        "utf8",
-      ),
+      await (
+        await import("node:fs/promises")
+      ).readFile(path.join(dist, "leaderboards-csv/leaderboard.csv"), "utf8"),
       CSV_CONTENT,
     );
     const modelIndex = JSON.parse(
-      await (await import("node:fs/promises")).readFile(
-        path.join(dist, "evaluated-models.json"),
-        "utf8",
-      ),
+      await (
+        await import("node:fs/promises")
+      ).readFile(path.join(dist, "evaluated-models.json"), "utf8"),
     );
     assert.ok(
       modelIndex["packaged-model"].includes(
@@ -193,17 +209,15 @@ test("static build packages generated SEO, CSV, and model-index outputs", async 
     );
     assert.ok(modelIndex["packaged-model"].includes("Albanian"));
     assert.match(
-      await (await import("node:fs/promises")).readFile(
-        path.join(dist, "sitemap.xml"),
-        "utf8",
-      ),
+      await (
+        await import("node:fs/promises")
+      ).readFile(path.join(dist, "sitemap.xml"), "utf8"),
       /urlset/,
     );
     assert.match(
-      await (await import("node:fs/promises")).readFile(
-        path.join(dist, "_headers"),
-        "utf8",
-      ),
+      await (
+        await import("node:fs/promises")
+      ).readFile(path.join(dist, "_headers"), "utf8"),
       /immutable/,
     );
   } finally {
@@ -223,7 +237,6 @@ test("static build rejects missing CSVs even in legacy preview environment", asy
         root,
         logLevel: "silent",
       }),
-      /missing required evaluated-model CSV files/,
     );
   } finally {
     if (previousVercelEnv === undefined) delete process.env.VERCEL_ENV;

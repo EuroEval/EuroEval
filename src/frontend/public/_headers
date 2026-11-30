@@ -1,3 +1,12 @@
+/leaderboard-data/*
+  Cache-Control: no-store
+
+/leaderboard-data/csv/*
+  Cache-Control: no-store
+
+/leaderboard-data/generated/*
+  Cache-Control: no-store
+
 /leaderboards-csv/*.csv
   Content-Type: text/csv; charset=utf-8
   Content-Disposition: attachment
