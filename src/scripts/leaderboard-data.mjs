@@ -5,6 +5,12 @@ import path from "node:path";
 import { validateLeaderboardCsvs } from "./build-seo-files.mjs";
 
 const GENERATED_FILES = ["category-ranked.json", "task-metrics.json"];
+const LEADERBOARD_CATEGORIES = new Set([
+  "all_models",
+  "chat",
+  "generative",
+  "understanding",
+]);
 const MANIFEST_VERSION = 1;
 
 async function readPublished(origin) {
@@ -107,11 +113,15 @@ function validateGeneratedData(categoryRanked, taskMetrics) {
   }
   for (const [stem, categories] of Object.entries(categoryRanked)) {
     if (
+      !/^[a-z0-9_-]+$/.test(stem) ||
       !categories ||
       typeof categories !== "object" ||
       Array.isArray(categories) ||
       !Object.keys(categories).length ||
-      Object.values(categories).some((value) => typeof value !== "boolean")
+      Object.entries(categories).some(
+        ([category, value]) =>
+          !LEADERBOARD_CATEGORIES.has(category) || typeof value !== "boolean",
+      )
     ) {
       throw new Error(`Invalid category-ranked.json entry: ${stem}`);
     }
@@ -166,18 +176,23 @@ export async function prepareLeaderboardData({ root, publishedOrigin } = {}) {
     "task-metrics.json",
   );
   validateGeneratedData(categoryRanked, taskMetrics);
+  const expectedCsvFiles = new Set();
   for (const [stem, categories] of Object.entries(categoryRanked)) {
-    for (const [category, ranked] of Object.entries(categories)) {
-      if (!ranked) continue;
-      for (const suffix of ["", "_simplified"]) {
-        const csv = `csv/${stem}_${category}${suffix}.csv`;
-        if (!files.has(csv)) throw new Error(`Leaderboard data missing ${csv}`);
+    for (const category of Object.keys(categories)) {
+      for (const filename of [
+        `${stem}_${category}.csv`,
+        `${stem}_${category}_simplified.csv`,
+        `${stem}_${category}.json`,
+      ]) {
+        const name = `csv/${filename}`;
+        expectedCsvFiles.add(name);
+        if (!files.has(name)) throw new Error(`Leaderboard data missing ${name}`);
       }
-      if (!files.has(`csv/${stem}_${category}.json`)) {
-        throw new Error(
-          `Leaderboard data missing csv/${stem}_${category}.json`,
-        );
-      }
+    }
+  }
+  for (const name of files.keys()) {
+    if (name.startsWith("csv/") && !expectedCsvFiles.has(name)) {
+      throw new Error(`Leaderboard data contains undeclared file ${name}`);
     }
   }
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "euroeval-leaderboard-"));
