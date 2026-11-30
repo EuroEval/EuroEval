@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 from .dependencies import (
     PROTOCOL_VERSION,
@@ -86,7 +86,7 @@ async def auth_poll(request: Request) -> JSONResponse:
         raise HTTPException(status_code=429, detail=f"Poll again in {seconds} seconds.")
     lock_key = f"{key}:completion-lock"
     token = secrets.token_urlsafe(nbytes=18)
-    if not await redis.set(key=lock_key, value=token, ex=30, nx=True):
+    if not await redis.set(name=lock_key, value=token, ex=30, nx=True):
         raise HTTPException(
             status_code=429, detail="Authorization is being completed; retry shortly."
         )
@@ -96,7 +96,7 @@ async def auth_poll(request: Request) -> JSONResponse:
         )
     finally:
         with suppress(Exception):
-            await redis.execute(command=["EVAL", _RELEASE, "1", lock_key, token])
+            await redis.execute_command(*["EVAL", _RELEASE, "1", lock_key, token])
 
 
 async def _complete_poll(
@@ -143,7 +143,7 @@ async def _complete_poll(
         if data["error"] == "slow_down":
             interval = max(5, interval + 5)
         await redis.set(
-            key=key,
+            name=key,
             value=json.dumps(
                 {
                     **device,
@@ -262,7 +262,7 @@ async def _complete_poll(
     if app_mode:
         record["grant_mode"] = "app"
     if not await redis.set(
-        key=credential_key, value=json.dumps(record), ex=_CREDENTIAL_TTL, nx=True
+        name=credential_key, value=json.dumps(record), ex=_CREDENTIAL_TTL, nx=True
     ):
         raise HTTPException(
             status_code=503, detail="Unable to issue worker credential safely."
@@ -278,8 +278,8 @@ async def _complete_poll(
                 credential=credential,
                 expected_login=login,
             )
-        consumed = await redis.execute(
-            command=["EVAL", _COMPLETE, "2", key, credential_key]
+        consumed = await redis.execute_command(
+            *["EVAL", _COMPLETE, "2", key, credential_key]
         )
         if consumed != 1:
             raise HTTPException(
@@ -328,9 +328,9 @@ async def enforce_rate_limit(
             If the request exceeds its quota.
     """
     bucket = f"{key}:{math.floor(time.time() / window_seconds)}"
-    count = await redis.incr(key=bucket)
+    count = await redis.incr(name=bucket)
     if int(count) == 1:
-        await redis.expire(key=bucket, seconds=window_seconds)
+        await redis.expire(name=bucket, time=window_seconds)
     if int(count) > limit:
         raise HTTPException(status_code=429, detail="Rate limit exceeded; retry later.")
 
@@ -506,7 +506,7 @@ async def auth_start(request: Request) -> JSONResponse:
     }
     if app_mode:
         device["repository_id"] = 386992479
-    await redis.set(key=f"{_PREFIX}device:{session}", value=json.dumps(device), ex=ttl)
+    await redis.set(name=f"{_PREFIX}device:{session}", value=json.dumps(device), ex=ttl)
     result = {
         "protocol_version": PROTOCOL_VERSION,
         "session_id": session,

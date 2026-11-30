@@ -7,7 +7,7 @@ import typing as t
 import httpx
 import pytest
 from fastapi import FastAPI
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 from euroeval_api.app import create_app
 from euroeval_worker import PROTOCOL_VERSION
@@ -15,14 +15,14 @@ from euroeval_worker import PROTOCOL_VERSION
 
 @pytest.mark.anyio
 async def test_coordinator_lock_ownership_lifecycle(
-    upstash_client: Redis, monkeypatch: pytest.MonkeyPatch
+    native_redis_client: Redis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Expose busy and ownership-lost outcomes through coordinator HTTP routes."""
     monkeypatch.setenv("WORKER_COORDINATOR_SECRET", "coordinator-secret")
     application: FastAPI = create_app(
         http_client=httpx.AsyncClient(), evaluated_models={}
     )
-    application.state.redis = upstash_client
+    application.state.redis = native_redis_client
     transport = httpx.ASGITransport(app=application)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         headers = {"x-coordinator-secret": "coordinator-secret"}

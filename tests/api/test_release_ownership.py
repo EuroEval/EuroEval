@@ -7,7 +7,7 @@ import json
 
 import httpx
 import pytest
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 from euroeval_api.app import create_app
 from euroeval_api.dependencies import PROTOCOL_VERSION
@@ -24,7 +24,7 @@ from euroeval_api.state import get_lease_by_id, put_lease, worker_declined
 
 @pytest.mark.anyio
 async def test_release_removes_only_owned_assignment(
-    upstash_client: Redis, monkeypatch: pytest.MonkeyPatch
+    native_redis_client: Redis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Release worker-owned assignment while retaining manual assignment and fence."""
     monkeypatch.setenv("GITHUB_TOKEN", "test-github")
@@ -32,8 +32,8 @@ async def test_release_removes_only_owned_assignment(
     credential = "release-credential"
     alternate_credential = "alternate-release-credential"
     for worker_credential in (credential, alternate_credential):
-        await upstash_client.set(
-            key="euroeval:worker:credential:"
+        await native_redis_client.set(
+            name="euroeval:worker:credential:"
             + hashlib.sha256(worker_credential.encode()).hexdigest(),
             value=json.dumps({"contributor": "worker-login"}),
         )
@@ -68,7 +68,7 @@ async def test_release_removes_only_owned_assignment(
             "warnings": [],
         },
     )
-    assert await put_lease(redis=upstash_client, lease=lease)
+    assert await put_lease(redis=native_redis_client, lease=lease)
     marker = sign_volunteer_marker(
         issue_number=741,
         marker={
@@ -135,7 +135,7 @@ async def test_release_removes_only_owned_assignment(
 
     outbound = httpx.AsyncClient(transport=httpx.MockTransport(provider))
     app = create_app(http_client=outbound)
-    app.state.redis = upstash_client
+    app.state.redis = native_redis_client
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
         base_url="http://testserver",
@@ -152,7 +152,7 @@ async def test_release_removes_only_owned_assignment(
         )
         assert response.status_code >= 500, response.text
         assert await worker_declined(
-            redis=upstash_client,
+            redis=native_redis_client,
             worker=lease["worker"],
             model_id="org/model",
             revision="a" * 40,
@@ -170,7 +170,7 @@ async def test_release_removes_only_owned_assignment(
         assert "worker-login" not in signed.get("public_assignees", [])
         assert not signed["leases"]
         released = await get_lease_by_id(
-            redis=upstash_client, lease_id=lease["lease_id"]
+            redis=native_redis_client, lease_id=lease["lease_id"]
         )
         assert released is not None and released.get("released") is True
         heartbeat = await client.post(

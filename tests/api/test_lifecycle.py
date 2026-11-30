@@ -10,7 +10,7 @@ import typing as t
 import httpx
 import pytest
 from huggingface_hub import HfApi
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 from euroeval_api.app import create_app
 from euroeval_api.canary import (
@@ -39,15 +39,18 @@ from euroeval_api.state import record_worker_decline
     ("outcome", "managed"), [("accepted", False), ("rejected", True)]
 )
 async def test_upload_finalise_and_review(
-    monkeypatch: pytest.MonkeyPatch, upstash_client: Redis, outcome: str, managed: bool
+    monkeypatch: pytest.MonkeyPatch,
+    native_redis_client: Redis,
+    outcome: str,
+    managed: bool,
 ) -> None:
     """Preserve exact uploaded bytes, idempotent receipts and immutable decisions.
 
     Args:
         monkeypatch:
             Isolated provider credentials and official upload adapter.
-        upstash_client:
-            Official SDK connected to disposable Redis.
+        native_redis_client:
+            Native client connected to disposable Redis.
         outcome:
             Reviewer terminal decision.
         managed:
@@ -114,8 +117,8 @@ async def test_upload_finalise_and_review(
         ),
     )
     credential = "test-worker-credential"
-    await upstash_client.set(
-        key="euroeval:worker:credential:"
+    await native_redis_client.set(
+        name="euroeval:worker:credential:"
         + hashlib.sha256(credential.encode()).hexdigest(),
         value=json.dumps({"contributor": "Alice"}),
     )
@@ -284,7 +287,7 @@ async def test_upload_finalise_and_review(
     )
     async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as outbound:
         app = create_app(http_client=outbound, evaluated_models={})
-        app.state.redis = upstash_client
+        app.state.redis = native_redis_client
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://testserver"
         ) as client:
@@ -324,8 +327,8 @@ async def test_upload_finalise_and_review(
                 assert refused_image.status_code == 426, refused_image.text
                 assert issue["body"] == original_body
             else:
-                await upstash_client.execute(
-                    command=["ACL", "SETUSER", "default", "-exists"]
+                await native_redis_client.execute_command(
+                    *["ACL", "SETUSER", "default", "-exists"]
                 )
                 try:
                     unavailable = await client.post(
@@ -334,11 +337,11 @@ async def test_upload_finalise_and_review(
                     assert unavailable.status_code == 503, unavailable.text
                     assert issue["body"] == original_body
                 finally:
-                    await upstash_client.execute(
-                        command=["ACL", "SETUSER", "default", "+exists"]
+                    await native_redis_client.execute_command(
+                        *["ACL", "SETUSER", "default", "+exists"]
                     )
                 await record_worker_decline(
-                    redis=upstash_client,
+                    redis=native_redis_client,
                     worker=hashlib.sha256(credential.encode()).hexdigest()[:24],
                     model_id="Org/Model",
                     revision="a" * 40,
@@ -351,8 +354,8 @@ async def test_upload_finalise_and_review(
                 assert declined.json().get("status") == "no_work"
                 assert issue["body"] == original_body
                 alternate = "another-worker-credential"
-                await upstash_client.set(
-                    key="euroeval:worker:credential:"
+                await native_redis_client.set(
+                    name="euroeval:worker:credential:"
                     + hashlib.sha256(alternate.encode()).hexdigest(),
                     value=json.dumps({"contributor": "Alice"}),
                 )
@@ -410,7 +413,9 @@ async def test_upload_finalise_and_review(
             assert uploads[receipt["path"]] == record_json.encode()
             for kind in ("results", "reservations"):
                 key = f"euroeval:worker:{kind}:{lease['lease_id']}"
-                assert 29 * 86400 < await upstash_client.ttl(key=key) <= 30 * 86400
+                assert (
+                    29 * 86400 < await native_redis_client.ttl(name=key) <= 30 * 86400
+                )
             duplicate = await client.post(
                 "/api/worker/result", json=payload, headers=worker
             )

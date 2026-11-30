@@ -18,7 +18,7 @@ from typing import TypedDict
 
 from fastapi import HTTPException
 from pydantic_core import from_json
-from upstash_redis.asyncio import Redis
+from redis.asyncio import Redis
 
 LEASE_TTL_MAX = 21600
 LEASE_TOMBSTONE_TTL = 2592000
@@ -62,8 +62,8 @@ async def abort_result_identity(
         digest: Digest of the incoming result bytes.
         lease_id: Opaque lease identifier.
     """
-    await redis.execute(
-        command=[
+    await redis.execute_command(
+        *[
             "EVAL",
             "local current=redis.call('GET',KEYS[1]); if not current then "
             "return 0 end; local item=cjson.decode(current); if item.digest =="
@@ -179,8 +179,8 @@ async def release_issue_mutex(
         timeout: Optional I/O deadline in seconds.
     """
     async with asyncio.timeout(timeout):
-        await redis.execute(
-            command=[
+        await redis.execute_command(
+            *[
                 "EVAL",
                 "if redis.call('GET',KEYS[1]) == ARGV[1] then return "
                 "redis.call('DEL',KEYS[1]) else return 0 end",
@@ -222,8 +222,8 @@ async def renew_issue_mutex(
     async with asyncio.timeout(timeout):
         return (
             str(
-                await redis.execute(
-                    command=[
+                await redis.execute_command(
+                    *[
                         "EVAL",
                         "if redis.call('GET',KEYS[1]) == ARGV[1] then return "
                         "redis.call('EXPIRE',KEYS[1],ARGV[2]) else return 0 end",
@@ -277,8 +277,8 @@ async def complete_result_identity(redis: Redis, evidence: ResultEvidence) -> bo
     )
     return (
         str(
-            await redis.execute(
-                command=[
+            await redis.execute_command(
+                *[
                     "EVAL",
                     script,
                     "1",
@@ -357,8 +357,8 @@ async def delete_lease(
             "redis.call('SET',KEYS[2],cjson.encode(item),'EX',ARGV[2]) end "
             "end; return 1"
         )
-        await redis.execute(
-            command=[
+        await redis.execute_command(
+            *[
                 "EVAL",
                 script,
                 "2",
@@ -495,8 +495,8 @@ async def put_lease(
         raw = json.dumps(lease, separators=(",", ":"), ensure_ascii=False)
         return (
             str(
-                await redis.execute(
-                    command=[
+                await redis.execute_command(
+                    *[
                         "EVAL",
                         script,
                         "2",
@@ -538,10 +538,10 @@ async def reclaim_expired_lease(redis: Redis, lease: LeaseRecord) -> bool:
     Returns:
         Whether the operation succeeded without losing ownership.
     """
-    raw = await redis.execute(
-        command=["SMEMBERS", result_reservations_key(lease["lease_id"])]
+    raw = await redis.execute_command(
+        *["SMEMBERS", result_reservations_key(lease["lease_id"])]
     )
-    if not isinstance(raw, list) or len(raw) > MAX_RESULT_RESERVATIONS:
+    if not isinstance(raw, set) or len(raw) > MAX_RESULT_RESERVATIONS:
         return False
     records = []
     for value in raw:
@@ -585,8 +585,8 @@ async def reclaim_expired_lease(redis: Redis, lease: LeaseRecord) -> bool:
         "end end end; redis.call('DEL',KEYS[3]); "
         "redis.call('DEL',KEYS[1]); redis.call('DEL',KEYS[2]); return 1"
     )
-    out = await redis.execute(
-        command=[
+    out = await redis.execute_command(
+        *[
             "EVAL",
             script,
             str(len(keys)),
@@ -632,8 +632,8 @@ async def record_worker_decline(
     """
     if reason not in {"unsafe_model", "evaluation_failed"}:
         return
-    await redis.execute(
-        command=[
+    await redis.execute_command(
+        *[
             "SET",
             worker_decline_key(worker=worker, model_id=model_id, revision=revision),
             reason,
@@ -682,7 +682,7 @@ async def release_result_reservation(
         "redis.call('DEL',KEYS[1])"
     )
     return (
-        str(await redis.execute(command=["EVAL", script, "1", key, digest, lease_id]))
+        str(await redis.execute_command(*["EVAL", script, "1", key, digest, lease_id]))
         == "1"
     )
 
@@ -715,8 +715,8 @@ async def release_result_reservations(
     )
     return (
         str(
-            await redis.execute(
-                command=[
+            await redis.execute_command(
+                *[
                     "EVAL",
                     script,
                     str(len(keys)),
@@ -757,8 +757,8 @@ async def reserve_result_identity(redis: Redis, evidence: ResultEvidence) -> str
         "end; return 'retry' end; return 'busy'"
     )
     return str(
-        await redis.execute(
-            command=[
+        await redis.execute_command(
+            *[
                 "EVAL",
                 script,
                 "2",
@@ -816,8 +816,8 @@ async def save_lease(redis: Redis, lease: LeaseRecord) -> bool:
     raw = json.dumps(lease, separators=(",", ":"), ensure_ascii=False)
     return (
         str(
-            await redis.execute(
-                command=[
+            await redis.execute_command(
+                *[
                     "EVAL",
                     script,
                     "2",
@@ -861,11 +861,11 @@ async def track_result_upload(
     reservation_entry = _reservation_entry(evidence=evidence)
     results_key = f"euroeval:worker:results:{evidence.lease_id}"
     reservations_key = result_reservations_key(lease_id=evidence.lease_id)
-    await redis.execute(command=["SADD", results_key, entry])
-    await redis.execute(command=["SADD", reservations_key, reservation_entry])
+    await redis.execute_command(*["SADD", results_key, entry])
+    await redis.execute_command(*["SADD", reservations_key, reservation_entry])
     if expiry:
         for key in (results_key, reservations_key):
-            await redis.execute(command=["EXPIRE", key, str(LEASE_TOMBSTONE_TTL)])
+            await redis.execute_command(*["EXPIRE", key, str(LEASE_TOMBSTONE_TTL)])
 
 
 async def worker_declined(
@@ -888,8 +888,8 @@ async def worker_declined(
     """
     return (
         str(
-            await redis.execute(
-                command=[
+            await redis.execute_command(
+                *[
                     "EXISTS",
                     worker_decline_key(
                         worker=worker, model_id=model_id, revision=revision
