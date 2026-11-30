@@ -2865,3 +2865,18 @@ def test_terminal_response_loss_recovers_with_durable_digest(
     assert fresh_reviewer.list_pending_submissions() == []
     assert len(requests) == request_count
     assert api.uploads == uploads
+
+
+def test_unattested_manifest_is_accepted_with_its_provenance() -> None:
+    """A run without an attested image passes review and keeps that provenance."""
+    api, reviewer, broker_calls = _reviewer()
+    manifest = _manifest(api=api)
+    manifest["image_digest"] = "unattested"
+    _store_manifest(api=api, manifest=manifest)
+
+    report = reviewer.show(SUBMISSION)
+    assert report.provenance["image_digest"] == "unattested"
+    reviewer.decide(SUBMISSION, "accepted", "maintainer")
+
+    assert broker_calls == [(12, SUBMISSION, "accepted")]
+    assert [key for key in api.files if key[0] == RESULTS]
