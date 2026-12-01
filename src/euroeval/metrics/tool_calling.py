@@ -157,8 +157,14 @@ def _evaluate_function_toolcall_response(
             # we only care about required arguments
             if required_args and key not in required_args:
                 continue
+            # BFCL lists "" among the expected values of an optional argument that
+            # may be left out
+            if key not in pred_args:
+                if "" in values and key not in (required_args or []):
+                    continue
+                return False
             # every predicted argument should be in the list of expected values
-            if key not in pred_args or pred_args[key] not in values:
+            if pred_args[key] not in values:
                 return False
     return True
 
