@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from click.testing import CliRunner
 
 from euroeval_worker.review import PublicStagingError, VolunteerReviewer
 from euroeval_worker.review_models import ReviewReport, ValidatedRecord
@@ -647,6 +648,134 @@ def test_harvested_conflict_abort_preserves_canonical_bytes(
         new_results_path=issue_result, pending_lines=[issue_result.read_text()]
     )
     assert canonical.read_bytes() == original_bytes
+
+
+def test_local_review_replaces_stale_report_with_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed collection cannot leave an earlier completed report behind."""
+    monkeypatch.setattr(
+        collect_evaluation_results, "check_required_env_vars", lambda: None
+    )
+    monkeypatch.setattr(
+        collect_evaluation_results,
+        "_fetch_issues",
+        lambda: (_ for _ in ()).throw(RuntimeError("collection unavailable")),
+    )
+    report_path = tmp_path / "report.json"
+    report_path.write_text('{"status":"completed"}', encoding="utf-8")
+    monkeypatch.setenv("EUROEVAL_RESULTS_REPORT_PATH", str(report_path))
+    result = CliRunner().invoke(
+        collect_evaluation_results.main, ["--local-review"], input="y\n"
+    )
+
+    assert result.exit_code != 0
+    assert json.loads(report_path.read_text(encoding="utf-8"))["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected_added", "expected_updated", "expected_new"),
+    [
+        ("no-change", [], [], False),
+        ("duplicate", [], [], False),
+        ("changed", [], ["foo/bar"], True),
+        ("new-model", ["new/model"], [], True),
+    ],
+)
+def test_local_review_report_describes_canonical_result_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+    expected_added: list[str],
+    expected_updated: list[str],
+    expected_new: bool,
+) -> None:
+    """The local CLI reports meaningful result changes and avoids deployment."""
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results_dir)
+    monkeypatch.setattr(
+        collect_evaluation_results, "check_required_env_vars", lambda: None
+    )
+    monkeypatch.setattr(collect_evaluation_results, "_fetch_issues", lambda: [])
+    monkeypatch.setattr(
+        collect_evaluation_results, "_harvest_results", lambda issues: []
+    )
+    monkeypatch.setattr(
+        collect_evaluation_results, "regenerate_leaderboards", lambda **kwargs: True
+    )
+    monkeypatch.setattr(collect_evaluation_results, "verify_leaderboards", lambda: True)
+    monkeypatch.setattr(collect_evaluation_results, "backup_results", lambda: None)
+    monkeypatch.setattr(
+        collect_evaluation_results,
+        "build_frontend",
+        lambda **kwargs: (_ for _ in ()).throw(
+            AssertionError("deployment tail reached")
+        ),
+    )
+    monkeypatch.setattr(
+        collect_evaluation_results,
+        "_load_manual_results",
+        lambda: (
+            []
+            if scenario == "no-change"
+            else [json.dumps(_ranked_collector_record(score=0.8))]
+        ),
+    )
+    original = _ranked_collector_record()
+    original_path = results_dir / identity_to_path(identity_from_eee_record(original))
+    original_path.parent.mkdir(parents=True)
+    original_path.write_text(json.dumps(original), encoding="utf-8")
+    if scenario == "new-model":
+        incoming = _ranked_collector_record()
+        incoming["model_info"] = {"id": "new/model"}
+    else:
+        incoming = _ranked_collector_record(score=0.8)
+
+    def upload(**_kwargs: object) -> bool:
+        if scenario in {"changed", "new-model"}:
+            path = results_dir / identity_to_path(identity_from_eee_record(incoming))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(incoming), encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(collect_evaluation_results, "upload_results_to_hf", upload)
+    report_path = tmp_path / "report.json"
+    monkeypatch.setenv("EUROEVAL_RESULTS_REPORT_PATH", str(report_path))
+    result = CliRunner().invoke(
+        collect_evaluation_results.main, ["--local-review"], input="y\n"
+    )
+
+    assert result.exit_code == 0
+    assert result.output.startswith("External volunteer review complete? [y/N]: ")
+    assert json.loads(report_path.read_text(encoding="utf-8")) == {
+        "status": "completed",
+        "has_new_results": expected_new,
+        "newly_added_models": expected_added,
+        "updated_models": expected_updated,
+    }
+
+
+def test_local_review_requires_external_confirmation_before_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Declining the mandatory pause blocks all collection work."""
+    monkeypatch.setattr(
+        collect_evaluation_results, "check_required_env_vars", lambda: None
+    )
+    monkeypatch.setattr(
+        collect_evaluation_results,
+        "_fetch_issues",
+        lambda: (_ for _ in ()).throw(AssertionError("collection started")),
+    )
+    report_path = tmp_path / "report.json"
+    monkeypatch.setenv("EUROEVAL_RESULTS_REPORT_PATH", str(report_path))
+    result = CliRunner().invoke(
+        collect_evaluation_results.main, ["--local-review"], input="n\n"
+    )
+
+    assert result.exit_code != 0
+    assert json.loads(report_path.read_text(encoding="utf-8"))["status"] == "blocked"
 
 
 def test_main_cancellation_prevents_remote_collection(
