@@ -83,11 +83,16 @@ When asked to run `make leaderboards` or `make force-leaderboards`, let its stag
 volunteer-review preflight pause before any side effects. For every pending submission,
 run `list` and then `show <submission-id>` before forming an opinion. Validate
 provenance deterministically: compare like-for-like with canonical public results and
-similar models, and check for implausible score jumps, identical or repeated patterns,
-model/hardware speed anomalies, count or scope mismatches, metadata mismatches, and
-warnings. Suspicious evidence requires manual review; do not recommend approval. Clean
-evidence may support a recommendation, but explicit user permission is required
-immediately before running either terminal `approve` or `reject` command.
+similar models, and check score jumps, repeated patterns, model/image/version/revision
+and hardware/speed evidence, counts, scope, canaries, metadata, and warnings. Suspicious
+evidence requires rejection with recorded evidence; retain the staged submission for
+review. Inconclusive evidence, operational errors, and uncertain partial decisions stay
+pending for manual review; never retry an uncertain decision blindly. Clean evidence
+supports approval. Explicit user permission is required immediately before each
+terminal `approve` or `reject` command, except when the repository-local results tool is
+used as described in the volunteer operations guide. Only that tool may make unattended
+decisions, and it must follow the same evidence policy. Never deploy to production
+unattended.
 
 Run decisions only through the fenced shell commands in
 [the volunteer operations guide](VOLUNTEER_WORKER_OPERATIONS.md). Never copy staging
