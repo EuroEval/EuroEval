@@ -225,6 +225,22 @@ def test_conflicting_preflight_can_be_left_pending(
     reviewer.decide.assert_not_called()
 
 
+def test_excluded_models_command_emits_machine_readable_json(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The read-only exclusion action emits JSON without reviewer prose."""
+    reviewer = Mock(spec=VolunteerReviewer)
+    reviewer.list_rejected_models.return_value = ["org/model"]
+    monkeypatch.setattr(review_volunteer_results, "load_dotenv", lambda: None)
+    monkeypatch.setattr(
+        review_volunteer_results, "reviewer_from_environment", lambda: reviewer
+    )
+
+    assert review_volunteer_results.main(["excluded-models"]) == 0
+    assert json.loads(capsys.readouterr().out) == ["org/model"]
+    reviewer.list_rejected_models.assert_called_once_with()
+
+
 @pytest.mark.parametrize(("failed", "flagged"), [(9, 0), (10, 1), (11, 1)])
 def test_failure_summary_matches_leaderboard_threshold(
     report: ReviewReport,

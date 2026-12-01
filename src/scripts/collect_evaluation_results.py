@@ -59,6 +59,7 @@ from euroeval_worker.review import (
     VolunteerReviewer,
     reviewer_from_environment,
 )
+from leaderboards.backup import backup_results
 from leaderboards.canonical_publication import BucketApi, CanonicalPublisher
 from leaderboards.constants import (
     MODEL_REQUEST_LABEL,
@@ -120,52 +121,78 @@ HF_LEADERBOARD_SPACE = "EuroEval/euroeval_leaderboard"
     help="Always regenerate leaderboards, even if no new results are found.",
 )
 @click.option("--no-colour", is_flag=True, help="Disable coloured terminal output.")
-def main(force: bool = False, no_colour: bool = False) -> None:
+@click.option(
+    "--local-review",
+    is_flag=True,
+    envvar="EUROEVAL_RESULTS_LOCAL_REVIEW",
+    help="Collect and validate locally without deployment or issue closure.",
+)
+def main(
+    force: bool = False, no_colour: bool = False, local_review: bool = False
+) -> None:
     """Harvest finished evaluations and regenerate leaderboards.
 
-    Only issues with successfully harvested results are closed. Issues
-    with the ``results-ready`` label may not yet have their results
-    synced to the bucket, so the label alone is not sufficient.
+    Local review mode requires external volunteer review confirmation and performs
+    collection plus local validation/backups without deployment or issue closure.
 
     Args:
-        force (optional):
-            Whether to always regenerate leaderboards, even if no new results
-            are found. Defaults to False.
-        no_colour (optional):
-            Disable colours throughout the review and child processes.
+        force: Regenerate leaderboards even when no new results are found.
+        no_colour: Disable coloured terminal output.
+        local_review: Avoid all deployment, publication, and issue-closure steps.
+
+    Raises:
+        KeyboardInterrupt: If collection is interrupted.
+        SystemExit: If a collection or validation step fails.
     """
-    configure_colours(no_colour=no_colour)
-    check_required_env_vars()
+    report_path = os.environ.get("EUROEVAL_RESULTS_REPORT_PATH")
+    report: dict[str, object] = {
+        "status": "running",
+        "has_new_results": False,
+        "newly_added_models": [],
+        "updated_models": [],
+    }
+    if report_path:
+        _write_collection_report(path=Path(report_path), report=report)
     try:
+        before = _result_inventory() if report_path else {}
+        configure_colours(no_colour=no_colour)
+        check_required_env_vars()
         accepted_results: dict[ResultIdentity, str] = {}
         accepted_predecessors: dict[ResultIdentity, str | None] = {}
-        should_continue = preflight_volunteer_review(
-            accepted_results=accepted_results,
-            accepted_predecessors=accepted_predecessors,
-        )
-    except PublicStagingError:
-        sys.exit(1)
-    if not should_continue:
-        return
+        if local_review:
+            try:
+                confirmed = input("External volunteer review complete? [y/N]: ")
+            except (EOFError, KeyboardInterrupt):
+                confirmed = ""
+            if confirmed.strip().casefold() not in {"y", "yes"}:
+                logger.error("External volunteer review was not confirmed; stopping.")
+                report["status"] = "blocked"
+                sys.exit(1)
+        else:
+            try:
+                should_continue = preflight_volunteer_review(
+                    accepted_results=accepted_results,
+                    accepted_predecessors=accepted_predecessors,
+                )
+            except PublicStagingError:
+                sys.exit(1)
+            if not should_continue:
+                report["status"] = "blocked"
+                return
 
-    with action_progress(description="Fetching evaluation requests"):
-        issues = _fetch_issues()
-    harvested = _harvest_results(issues)
-    manual_lines = _load_manual_results()
+        with action_progress(description="Fetching evaluation requests"):
+            issues = _fetch_issues()
+        harvested = _harvest_results(issues)
+        manual_lines = _load_manual_results()
+        all_lines = [line for _, lines in harvested for line in lines] + manual_lines
 
-    all_lines: list[str] = []
-    for _, lines in harvested:
-        all_lines.extend(lines)
-    all_lines.extend(manual_lines)
-
-    has_new_results = bool(all_lines)
-    if not has_new_results:
-        logger.info("Nothing to merge.")
-        if not force:
-            return
-        logger.info("Forcing leaderboard regeneration despite no new results.")
-    else:
-        if not upload_results_to_hf(
+        if not all_lines:
+            logger.info("Nothing to merge.")
+            if not force:
+                report["status"] = "completed"
+                return
+            logger.info("Forcing leaderboard regeneration despite no new results.")
+        elif not upload_results_to_hf(
             new_results_path=NEW_RESULTS_PATH,
             pending_lines=all_lines,
             accepted_results=accepted_results,
@@ -173,72 +200,49 @@ def main(force: bool = False, no_colour: bool = False) -> None:
         ):
             sys.exit(1)
 
-    if not regenerate_leaderboards(force=force):
-        logger.error(
-            "Aborting: not closing issues because leaderboard regeneration failed."
-        )
-        sys.exit(1)
-
-    if not verify_leaderboards():
-        logger.error(
-            "Aborting: leaderboard validation failed. "
-            "Check the logs above, fix the issue, and redeploy manually."
-        )
-        sys.exit(1)
-
-    with action_progress(description="Building and verifying frontend"):
-        build_failed = build_frontend(project_dir=REPO_ROOT)
-    if build_failed:
-        logger.error("Aborting: static frontend build or verification failed.")
-        sys.exit(1)
-
-    if not preview_in_dev_server():
-        logger.info("Deployment aborted by user.")
-        sys.exit(0)
-
-    with action_progress(description="Updating model inventory"):
-        _commit_and_push_openai_models()
-
-    with action_progress(description="Deploying verified frontend"):
-        deployed = deploy_to_pages()
-    if not deployed:
-        logger.error("Aborting: not closing issues because the Pages deploy failed.")
-        sys.exit(1)
-
-    with action_progress(description="Syncing leaderboard Space"):
-        _sync_hf_space()
-
-    # The generator already snapshots and archives the final result tree.
-
-    _close_harvested_issues(harvested=harvested)
-
-
-def _close_harvested_issues(harvested: list[tuple[int, list[str]]]) -> None:
-    """Close issues with successfully harvested results.
-
-    Args:
-        harvested:
-            Issue numbers and their successfully harvested result lines.
-    """
-    for number, _ in tqdm(harvested, desc="Closing evaluation requests", unit="issue"):
-        try:
-            comment_on_issue(
-                number=number, body="Results now live on the leaderboards!"
+        if not regenerate_leaderboards(force=force):
+            logger.error(
+                "Aborting: not closing issues because leaderboard regeneration failed."
             )
-            close_issue(number=number)
-            logger.info(f"#{number}: closed.")
-        except urllib.error.HTTPError as e:
-            logger.error(f"#{number}: failed to close: {e}")
+            sys.exit(1)
+        if not verify_leaderboards():
+            logger.error(
+                "Aborting: leaderboard validation failed. "
+                "Check the logs above, fix the issue, and redeploy manually."
+            )
+            sys.exit(1)
 
+        if local_review:
+            backup_path = backup_results()
+            if backup_path:
+                logger.info("Created backup at %s.", backup_path)
+            after = _result_inventory() if report_path else {}
+            added, updated = _summarise_inventory(before=before, after=after)
+            report.update(
+                status="completed",
+                has_new_results=bool(added or updated),
+                newly_added_models=added,
+                updated_models=updated,
+            )
+            return
 
-def _commit_and_push_openai_models() -> None:
-    """Commit and push openai_models.yaml and dataset_split_sizes.json to git."""
-    for fname in ["openai_models.yaml", "dataset_split_sizes.json"]:
-        subprocess.run(["git", "add", f"src/leaderboards/{fname}"])
-        if subprocess.run(["git", "status"]).returncode == 0:
-            subprocess.run(["git", "commit", "-m", f"chore: Update {fname}."])
-            subprocess.run(["git", "push"])
-            logger.info(f"Pushed {fname!r} to git.")
+        _run_production_tail(harvested=harvested)
+        if report_path:
+            after = _result_inventory()
+            added, updated = _summarise_inventory(before=before, after=after)
+            report.update(
+                status="completed",
+                has_new_results=bool(added or updated),
+                newly_added_models=added,
+                updated_models=updated,
+            )
+    except (Exception, SystemExit, KeyboardInterrupt):
+        if report["status"] != "blocked":
+            report["status"] = "failed"
+        raise
+    finally:
+        if report_path:
+            _write_collection_report(path=Path(report_path), report=report)
 
 
 def _fetch_issues() -> list[dict]:
@@ -405,6 +409,75 @@ def _load_manual_results() -> list[str]:
     return manual_lines
 
 
+def _result_inventory() -> dict[ResultIdentity, dict[str, object]]:
+    """Read valid canonical result records without hashing the corpus.
+
+    Returns:
+        Valid result records indexed by their semantic identity.
+    """
+    records: dict[ResultIdentity, dict[str, object]] = {}
+    for path in RESULTS_DIR.glob("*/*.json"):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            identity = identity_from_eee_record(record)
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+            continue
+        if not is_canary_record(record):
+            records[identity] = record
+    return records
+
+
+def _run_production_tail(*, harvested: list[tuple[int, list[str]]]) -> None:
+    """Run deployment and issue-closure steps excluded from local review."""
+    with action_progress(description="Building and verifying frontend"):
+        build_failed = build_frontend(project_dir=REPO_ROOT)
+    if build_failed:
+        logger.error("Aborting: static frontend build or verification failed.")
+        sys.exit(1)
+    if not preview_in_dev_server():
+        logger.info("Deployment aborted by user.")
+        sys.exit(0)
+    with action_progress(description="Updating model inventory"):
+        _commit_and_push_openai_models()
+    with action_progress(description="Deploying verified frontend"):
+        deployed = deploy_to_pages()
+    if not deployed:
+        logger.error("Aborting: not closing issues because the Pages deploy failed.")
+        sys.exit(1)
+    with action_progress(description="Syncing leaderboard Space"):
+        _sync_hf_space()
+    # The generator already snapshots and archives the final result tree.
+    _close_harvested_issues(harvested=harvested)
+
+
+def _close_harvested_issues(harvested: list[tuple[int, list[str]]]) -> None:
+    """Close issues with successfully harvested results.
+
+    Args:
+        harvested:
+            Issue numbers and their successfully harvested result lines.
+    """
+    for number, _ in tqdm(harvested, desc="Closing evaluation requests", unit="issue"):
+        try:
+            comment_on_issue(
+                number=number, body="Results now live on the leaderboards!"
+            )
+            close_issue(number=number)
+            logger.info(f"#{number}: closed.")
+        except urllib.error.HTTPError as e:
+            logger.error(f"#{number}: failed to close: {e}")
+
+
+def _commit_and_push_openai_models() -> None:
+    """Commit and push openai_models.yaml and dataset_split_sizes.json to git."""
+    for fname in ["openai_models.yaml", "dataset_split_sizes.json"]:
+        subprocess.run(["git", "add", f"src/leaderboards/{fname}"])
+        if subprocess.run(["git", "status"]).returncode == 0:
+            subprocess.run(["git", "commit", "-m", f"chore: Update {fname}."])
+            subprocess.run(["git", "push"])
+            logger.info(f"Pushed {fname!r} to git.")
+
+
 def _sync_hf_space() -> None:
     """Sync model list to HF Space."""
     models_file = MODELS_PY_PATH
@@ -436,6 +509,152 @@ def _upload_model_list_to_space(models_file: Path) -> None:
         )
 
 
+def deploy_to_pages() -> bool:
+    """Deploy the already-built static artifact to Cloudflare Pages.
+
+    Returns:
+        True if Wrangler deploys the verified artifact successfully.
+    """
+    status = deploy_frontend(project_dir=REPO_ROOT)
+    if status:
+        logger.error("Cloudflare Pages deployment failed (exit %s).", status)
+        return False
+    return True
+
+
+def preview_in_dev_server() -> bool:
+    """Preview the built static artifact and ask before production deployment.
+
+    Returns:
+        True if the user confirms deployment, False otherwise.
+    """
+    logger.info("Starting local static preview...")
+    try:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 4173))
+    except OSError:
+        logger.error("Preview port 4173 is already occupied.")
+        return False
+
+    try:
+        preview_process = subprocess.Popen(
+            [
+                "pnpm",
+                "exec",
+                "vite",
+                "preview",
+                "--host",
+                "localhost",
+                "--port",
+                "4173",
+                "--strictPort",
+            ],
+            cwd=REPO_ROOT,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+        )
+    except FileNotFoundError:
+        logger.error("pnpm was not found on PATH.")
+        return False
+
+    try:
+        ready = False
+        start_time = time.time()
+        while time.time() - start_time < 60:
+            if preview_process.poll() is not None:
+                output = preview_process.stdout.read() if preview_process.stdout else ""
+                logger.error("Preview server exited unexpectedly: %s", output)
+                return False
+            try:
+                with socket.create_connection(("localhost", 4173), timeout=1):
+                    if preview_process.poll() is None:
+                        ready = True
+                    break
+            except OSError:
+                time.sleep(1)
+
+        if not ready:
+            logger.error("Preview server failed to start within 60 seconds.")
+            return False
+
+        logger.info("Preview running at http://localhost:4173")
+        print("\nPlease review the generated leaderboards at http://localhost:4173.\n")
+        while True:
+            response = input("Does everything look alright? [Y/n]: ").strip().lower()
+            if response in ("", "y", "yes"):
+                return True
+            if response in ("n", "no"):
+                return False
+            print("Please answer 'y' or 'n'.")
+    except (EOFError, KeyboardInterrupt):
+        logger.info("Preview review interrupted.")
+        return False
+    finally:
+        _stop_preview_process(preview_process)
+
+
+def _stop_preview_process(preview_process: subprocess.Popen[str]) -> None:
+    """Stop the preview process group, escalating if graceful shutdown stalls.
+
+    Args:
+        preview_process: The process started for the local preview.
+    """
+    if preview_process.poll() is not None:
+        return
+    try:
+        os.killpg(preview_process.pid, signal.SIGTERM)
+        preview_process.wait(timeout=10)
+    except ProcessLookupError:
+        return
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(preview_process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        preview_process.wait()
+
+
+def _summarise_inventory(
+    *,
+    before: dict[ResultIdentity, dict[str, object]],
+    after: dict[ResultIdentity, dict[str, object]],
+) -> tuple[list[str], list[str]]:
+    """Summarise model-level result additions and meaningful payload updates.
+
+    Returns:
+        Sorted newly added and updated model IDs.
+    """
+    before_models = {identity[0] for identity in before}
+    new_models: set[str] = set()
+    updated_models: set[str] = set()
+    for identity, current in after.items():
+        previous = before.get(identity)
+        if previous is None:
+            if identity[0] not in before_models:
+                new_models.add(identity[0])
+            else:
+                updated_models.add(identity[0])
+            continue
+        decision = resolve_result_conflict(current=previous, candidate=current)
+        has_payload_change = any(
+            difference.category == "payload" for difference in decision.differences
+        )
+        if has_payload_change or decision.reason is ConflictReason.ENGINE_PREFERENCE:
+            updated_models.add(identity[0])
+    return sorted(new_models), sorted(updated_models - new_models)
+
+
+def _write_collection_report(*, path: Path, report: dict[str, object]) -> None:
+    """Atomically replace the machine-readable collection report."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(report, sort_keys=True) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
 def check_required_env_vars() -> None:
     """Verify that the required tokens are set, exiting cleanly otherwise.
 
@@ -451,19 +670,6 @@ def check_required_env_vars() -> None:
             "Set them (e.g. in a .env file) and re-run."
         )
         sys.exit(1)
-
-
-def deploy_to_pages() -> bool:
-    """Deploy the already-built static artifact to Cloudflare Pages.
-
-    Returns:
-        True if Wrangler deploys the verified artifact successfully.
-    """
-    status = deploy_frontend(project_dir=REPO_ROOT)
-    if status:
-        logger.error("Cloudflare Pages deployment failed (exit %s).", status)
-        return False
-    return True
 
 
 def preflight_volunteer_review(
@@ -715,101 +921,6 @@ def _validate_review_canaries(reports: list[ReviewReport]) -> bool:
         )
         return False
     return True
-
-
-def preview_in_dev_server() -> bool:
-    """Preview the built static artifact and ask before production deployment.
-
-    Returns:
-        True if the user confirms deployment, False otherwise.
-    """
-    logger.info("Starting local static preview...")
-    try:
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 4173))
-    except OSError:
-        logger.error("Preview port 4173 is already occupied.")
-        return False
-
-    try:
-        preview_process = subprocess.Popen(
-            [
-                "pnpm",
-                "exec",
-                "vite",
-                "preview",
-                "--host",
-                "localhost",
-                "--port",
-                "4173",
-                "--strictPort",
-            ],
-            cwd=REPO_ROOT,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            start_new_session=True,
-        )
-    except FileNotFoundError:
-        logger.error("pnpm was not found on PATH.")
-        return False
-
-    try:
-        ready = False
-        start_time = time.time()
-        while time.time() - start_time < 60:
-            if preview_process.poll() is not None:
-                output = preview_process.stdout.read() if preview_process.stdout else ""
-                logger.error("Preview server exited unexpectedly: %s", output)
-                return False
-            try:
-                with socket.create_connection(("localhost", 4173), timeout=1):
-                    if preview_process.poll() is None:
-                        ready = True
-                    break
-            except OSError:
-                time.sleep(1)
-
-        if not ready:
-            logger.error("Preview server failed to start within 60 seconds.")
-            return False
-
-        logger.info("Preview running at http://localhost:4173")
-        print("\nPlease review the generated leaderboards at http://localhost:4173.\n")
-        while True:
-            response = input("Does everything look alright? [Y/n]: ").strip().lower()
-            if response in ("", "y", "yes"):
-                return True
-            if response in ("n", "no"):
-                return False
-            print("Please answer 'y' or 'n'.")
-    except (EOFError, KeyboardInterrupt):
-        logger.info("Preview review interrupted.")
-        return False
-    finally:
-        _stop_preview_process(preview_process)
-
-
-def _stop_preview_process(preview_process: subprocess.Popen[str]) -> None:
-    """Stop the preview process group, escalating if graceful shutdown stalls.
-
-    Args:
-        preview_process: The process started for the local preview.
-    """
-    if preview_process.poll() is not None:
-        return
-    try:
-        os.killpg(preview_process.pid, signal.SIGTERM)
-        preview_process.wait(timeout=10)
-    except ProcessLookupError:
-        return
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(preview_process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            return
-        preview_process.wait()
 
 
 def regenerate_leaderboards(force: bool = False) -> bool:

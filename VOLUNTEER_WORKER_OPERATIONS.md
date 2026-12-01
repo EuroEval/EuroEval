@@ -807,11 +807,15 @@ JSON value before validating or approving a submission. Do not print the content
 `.env` or any loaded secret while checking the setup.
 
 Listing and showing are non-mutating validation operations. `list` means pending
-submissions; use `--all` when historical terminal decisions are needed:
+submissions; use `--all` when historical terminal decisions are needed. The read-only
+`excluded-models` command prints verified durable rejections as JSON for filtering future
+comment harvests; malformed or uncertain decision history makes it fail rather than
+silently dropping a rejection:
 
 ```bash
 uv run python src/scripts/review_volunteer_results.py list
 uv run python src/scripts/review_volunteer_results.py list --all
+uv run python src/scripts/review_volunteer_results.py excluded-models
 uv run python src/scripts/review_volunteer_results.py show <submission-id>
 ```
 
@@ -878,12 +882,25 @@ assignee credit rules. The frontend shows `Pending review` before acceptance and
 
 `make leaderboards` and `make force-leaderboards` run the staged-review preflight before
 harvesting results, rebuilding archives/CSVs, or deploying. In an interactive shell,
-opting into review displays each report and asks `Approve submission <id>? [y/N]:`
+ opting into review displays each report and asks `Approve submission <id>? [y/N]:`
 separately. Only `y` or `yes` approves that displayed plan. Enter or `n` leaves it
 pending; it does not reject it. The reviewer login comes from `GITHUB_ACTOR` or a
 bounded `gh api user` lookup.
 
-For agent-operated runs, also perform `list` and `show` and obtain explicit user
+The repository-local results tool may make unattended review decisions only after its
+external worker has reviewed every pending submission using `list` then `show`. Compare
+against like-for-like canonical results and similar models; examine provenance,
+image/version/revision, hardware/speed, counts, scope, warnings, repeated patterns, and
+canaries. Approve only clean evidence. Reject suspicious evidence with recorded reasons
+and leave the staged submission available for review. Inconclusive evidence, operational
+errors, or an uncertain partial decision stay pending for manual review; do not retry an
+uncertain decision. The tool's initial `External volunteer review complete? [y/N]:`
+prompt is a mandatory pause: perform terminal decisions while it waits, then answer yes.
+Declining or failing to confirm stops the run. Built-in staged-copy review remains
+skipped in this mode; staged bytes must never bypass terminal approval. This exception
+authorises no production deployment.
+
+For other agent-operated runs, perform `list` and `show` and obtain explicit user
 permission immediately before each affirmative response. There is no batch approval.
 Report/approval errors halt collection after the review loop, and EOF or Ctrl-C stops it
 immediately. Check decision state before rerunning. Noninteractive runs print manual
