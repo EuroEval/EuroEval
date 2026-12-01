@@ -101,6 +101,81 @@ class FakeHfApi:
         pass
 
 
+class PreflightReviewer:
+    """Read-only reviewer double for collection preflight tests."""
+
+    def __init__(self, submission_ids: list[str] | None = None) -> None:
+        """Initialise pending IDs for the test.
+
+        Args:
+            submission_ids (optional):
+                Pending IDs. Defaults to the original unsafe-looking ID.
+        """
+        self.submission_ids = submission_ids or ["submission id'$(touch /tmp/nope)"]
+
+    def decide(self, *args: object, **kwargs: object) -> None:
+        """Fail if preflight ever attempts a decision.
+
+        Args:
+            args:
+                Args supplied to the test.
+            kwargs:
+                Kwargs supplied to the test.
+
+        Raises:
+            AssertionError:
+                If preflight attempts to decide a submission.
+        """
+        raise AssertionError("preflight must not decide")
+
+    def group_submissions_by_model(self, submission_ids: list[str]) -> list[list[str]]:
+        """Group this fixture's distinct models without inspecting their records.
+
+        Args:
+            submission_ids: Pending submissions.
+
+        Returns:
+            One group for each distinct model in this fixture.
+        """
+        return [[sid] for sid in submission_ids]
+
+    def list_pending_submissions(self) -> list[tuple[str, int, str, str]]:
+        """Return one deliberately oddly quoted submission ID.
+
+        Returns:
+            A single pending submission tuple with an unsafe-looking ID.
+        """
+        return [
+            (submission_id, 12, "alice", "da") for submission_id in self.submission_ids
+        ]
+
+    def show(self, submission_id: str) -> object:
+        """Return deterministic displayed evidence for the public show workflow.
+
+        Args:
+            submission_id: Submission to display.
+
+        Returns:
+            A report-shaped object with a stable approval fingerprint.
+        """
+        return ReviewReport(
+            submission_id=submission_id,
+            issue_number=12,
+            contributor="alice",
+            model_id=f"model-{submission_id}",
+            model_revision="revision",
+            language="da",
+            euroeval_version="1.0",
+            provenance={},
+            expected_identities=(),
+            records=(),
+            canonical_observations=(),
+            plan_fingerprint=f"fingerprint-{submission_id}",
+            warnings=(),
+            checks=(),
+        )
+
+
 @pytest.fixture(autouse=True)
 def clear_bucket_adapter() -> None:
     """Keep each test's in-memory bucket isolated."""
@@ -574,6 +649,33 @@ def test_harvested_conflict_abort_preserves_canonical_bytes(
     assert canonical.read_bytes() == original_bytes
 
 
+def test_main_cancellation_prevents_remote_collection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancelling the opt-in prompt prevents collection from starting."""
+    monkeypatch.setattr(
+        collect_evaluation_results, "check_required_env_vars", lambda: None
+    )
+    monkeypatch.setenv("HF_STAGING_BUCKET", "private/staging")
+    monkeypatch.setenv("HF_TOKEN", "secret-token")
+    monkeypatch.setattr(
+        collect_evaluation_results, "_stdin_is_interactive", lambda: True
+    )
+    monkeypatch.setattr("builtins.input", Mock(side_effect=EOFError))
+    reviewer_factory = Mock(side_effect=AssertionError("staging must not be accessed"))
+    monkeypatch.setattr(
+        collect_evaluation_results, "reviewer_from_environment", reviewer_factory
+    )
+    fetch = Mock(side_effect=AssertionError("collection must not start"))
+    monkeypatch.setattr(collect_evaluation_results, "_fetch_issues", fetch)
+
+    callback = collect_evaluation_results.main.callback
+    assert callback is not None
+    callback(force=False)
+    reviewer_factory.assert_not_called()
+    fetch.assert_not_called()
+
+
 def test_main_does_not_harvest_after_review_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -620,6 +722,26 @@ def test_main_pauses_before_harvesting(monkeypatch: pytest.MonkeyPatch) -> None:
     assert callback(force=False) is None
 
 
+@pytest.mark.parametrize("exception", [EOFError, KeyboardInterrupt])
+def test_preflight_cancellation_stops_before_staging(
+    monkeypatch: pytest.MonkeyPatch, exception: type[BaseException]
+) -> None:
+    """An interrupted opt-in prompt stops before staging access."""
+    monkeypatch.setenv("HF_STAGING_BUCKET", "private/staging")
+    monkeypatch.setenv("HF_TOKEN", "secret-token")
+    monkeypatch.setattr(
+        collect_evaluation_results, "_stdin_is_interactive", lambda: True
+    )
+    monkeypatch.setattr("builtins.input", Mock(side_effect=exception))
+    reviewer_factory = Mock(side_effect=AssertionError("staging must not be accessed"))
+    monkeypatch.setattr(
+        collect_evaluation_results, "reviewer_from_environment", reviewer_factory
+    )
+
+    assert collect_evaluation_results.preflight_volunteer_review() is False
+    reviewer_factory.assert_not_called()
+
+
 @pytest.mark.parametrize("answer", ["", "n", "no"])
 def test_preflight_default_or_no_continues_without_approval(
     monkeypatch: pytest.MonkeyPatch, answer: str, caplog: pytest.LogCaptureFixture
@@ -637,95 +759,20 @@ def test_preflight_default_or_no_continues_without_approval(
     monkeypatch.setenv("HF_STAGING_BUCKET", "private/staging")
     monkeypatch.setenv("HF_TOKEN", "secret-token")
     caplog.set_level("INFO", logger="collect_evaluation_results")
-    monkeypatch.setattr(
-        collect_evaluation_results,
-        "reviewer_from_environment",
-        lambda: PreflightReviewer(),
+    reviewer_factory = Mock(
+        side_effect=AssertionError("declining review must skip staging")
     )
     monkeypatch.setattr(
-        collect_evaluation_results,
-        "_stdin_is_interactive",
-        lambda accepted_results=None: True,
+        collect_evaluation_results, "reviewer_from_environment", reviewer_factory
+    )
+    monkeypatch.setattr(
+        collect_evaluation_results, "_stdin_is_interactive", lambda: True
     )
     monkeypatch.setattr("builtins.input", lambda prompt: answer)
 
     assert collect_evaluation_results.preflight_volunteer_review() is True
-    assert "no volunteer submission was approved automatically" in caplog.text
-
-
-class PreflightReviewer:
-    """Read-only reviewer double for collection preflight tests."""
-
-    def __init__(self, submission_ids: list[str] | None = None) -> None:
-        """Initialise pending IDs for the test.
-
-        Args:
-            submission_ids (optional):
-                Pending IDs. Defaults to the original unsafe-looking ID.
-        """
-        self.submission_ids = submission_ids or ["submission id'$(touch /tmp/nope)"]
-
-    def decide(self, *args: object, **kwargs: object) -> None:
-        """Fail if preflight ever attempts a decision.
-
-        Args:
-            args:
-                Args supplied to the test.
-            kwargs:
-                Kwargs supplied to the test.
-
-        Raises:
-            AssertionError:
-                If preflight attempts to decide a submission.
-        """
-        raise AssertionError("preflight must not decide")
-
-    def group_submissions_by_model(self, submission_ids: list[str]) -> list[list[str]]:
-        """Group this fixture's distinct models without inspecting their records.
-
-        Args:
-            submission_ids: Pending submissions.
-
-        Returns:
-            One group for each distinct model in this fixture.
-        """
-        return [[sid] for sid in submission_ids]
-
-    def list_pending_submissions(self) -> list[tuple[str, int, str, str]]:
-        """Return one deliberately oddly quoted submission ID.
-
-        Returns:
-            A single pending submission tuple with an unsafe-looking ID.
-        """
-        return [
-            (submission_id, 12, "alice", "da") for submission_id in self.submission_ids
-        ]
-
-    def show(self, submission_id: str) -> object:
-        """Return deterministic displayed evidence for the public show workflow.
-
-        Args:
-            submission_id: Submission to display.
-
-        Returns:
-            A report-shaped object with a stable approval fingerprint.
-        """
-        return ReviewReport(
-            submission_id=submission_id,
-            issue_number=12,
-            contributor="alice",
-            model_id=f"model-{submission_id}",
-            model_revision="revision",
-            language="da",
-            euroeval_version="1.0",
-            provenance={},
-            expected_identities=(),
-            records=(),
-            canonical_observations=(),
-            plan_fingerprint=f"fingerprint-{submission_id}",
-            warnings=(),
-            checks=(),
-        )
+    reviewer_factory.assert_not_called()
+    assert "without reviewing volunteer submissions" in caplog.text
 
 
 def test_preflight_missing_staging_configuration_is_non_blocking(
@@ -742,6 +789,25 @@ def test_preflight_missing_staging_configuration_is_non_blocking(
     assert collect_evaluation_results.preflight_volunteer_review() is True
 
 
+def test_preflight_no_skips_staging_network_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Declining volunteer review avoids constructing a staging reviewer."""
+    monkeypatch.setenv("HF_STAGING_BUCKET", "private/staging")
+    monkeypatch.setenv("HF_TOKEN", "secret-token")
+    monkeypatch.setattr(
+        collect_evaluation_results, "_stdin_is_interactive", lambda: True
+    )
+    reviewer_factory = Mock(side_effect=AssertionError("staging must not be accessed"))
+    monkeypatch.setattr(
+        collect_evaluation_results, "reviewer_from_environment", reviewer_factory
+    )
+    monkeypatch.setattr("builtins.input", lambda prompt: "n")
+
+    assert collect_evaluation_results.preflight_volunteer_review() is True
+    reviewer_factory.assert_not_called()
+
+
 def test_preflight_non_tty_and_api_failure_do_not_hang(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -755,25 +821,27 @@ def test_preflight_non_tty_and_api_failure_do_not_hang(
     """
     monkeypatch.setenv("HF_STAGING_BUCKET", "private/staging")
     monkeypatch.setenv("HF_TOKEN", "secret-token")
-    monkeypatch.setattr(
-        collect_evaluation_results,
-        "reviewer_from_environment",
-        lambda: PreflightReviewer(),
+    reviewer_factory = Mock(
+        side_effect=RuntimeError("token=secret https://private.example")
     )
     monkeypatch.setattr(
-        collect_evaluation_results,
-        "_stdin_is_interactive",
-        lambda accepted_results=None, accepted_predecessors=None: False,
+        collect_evaluation_results, "reviewer_from_environment", reviewer_factory
     )
+    monkeypatch.setattr(
+        collect_evaluation_results, "_stdin_is_interactive", lambda: False
+    )
+    prompt = Mock(side_effect=AssertionError("non-TTY must not prompt"))
+    monkeypatch.setattr("builtins.input", prompt)
 
     assert collect_evaluation_results.preflight_volunteer_review() is True
     assert "not interactive" in caplog.text
+    reviewer_factory.assert_not_called()
+    prompt.assert_not_called()
 
     monkeypatch.setattr(
-        collect_evaluation_results,
-        "reviewer_from_environment",
-        Mock(side_effect=RuntimeError("token=secret https://private.example")),
+        collect_evaluation_results, "_stdin_is_interactive", lambda: True
     )
+    monkeypatch.setattr("builtins.input", lambda prompt: "yes")
     assert collect_evaluation_results.preflight_volunteer_review() is True
     assert "preflight unavailable" in caplog.text
     assert "secret" not in caplog.text
@@ -794,6 +862,10 @@ def test_preflight_public_staging_fails_closed(monkeypatch: pytest.MonkeyPatch) 
         "reviewer_from_environment",
         Mock(side_effect=PublicStagingError("HF_STAGING_BUCKET must be private")),
     )
+    monkeypatch.setattr(
+        collect_evaluation_results, "_stdin_is_interactive", lambda: True
+    )
+    monkeypatch.setattr("builtins.input", lambda prompt: "yes")
 
     with pytest.raises(PublicStagingError):
         collect_evaluation_results.preflight_volunteer_review()

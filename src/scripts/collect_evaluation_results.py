@@ -470,7 +470,8 @@ def preflight_volunteer_review(
 
     Returns:
         Whether leaderboard collection should continue. ``False`` means the
-        operator chose to review pending submissions first.
+        operator cancelled the opt-in prompt or the requested review could not
+        be completed safely.
 
     Raises:
         PublicStagingError:
@@ -480,6 +481,21 @@ def preflight_volunteer_review(
         logger.warning(
             "Volunteer review preflight skipped: private staging is not configured."
         )
+        return True
+
+    if not _stdin_is_interactive():
+        logger.warning("Standard input is not interactive; skipping volunteer review.")
+        return True
+    try:
+        answer = input(
+            "Review volunteer submissions before continuing with leaderboard "
+            "generation? [y/N]: "
+        )
+    except (EOFError, KeyboardInterrupt):
+        logger.warning("Review cancelled before collection; no decisions were made.")
+        return False
+    if answer.strip().lower() not in {"y", "yes"}:
+        logger.info("Continuing without reviewing volunteer submissions.")
         return True
 
     try:
@@ -499,24 +515,6 @@ def preflight_volunteer_review(
         return True
 
     submission_ids = [summary[0] for summary in pending]
-    if not _stdin_is_interactive():
-        logger.warning(
-            "Standard input is not interactive; continuing without automatic approval."
-        )
-        return True
-    try:
-        answer = input(
-            f"Found {len(pending)} volunteer submission(s) pending review in private "
-            "Hugging Face staging. Review them before continuing with leaderboard "
-            "generation? [y/N]: "
-        )
-    except (EOFError, KeyboardInterrupt):
-        logger.warning("Review cancelled before collection; no decisions were made.")
-        return False
-    if answer.strip().lower() not in {"y", "yes"}:
-        logger.info("Continuing; no volunteer submission was approved automatically.")
-        return True
-
     review_error = False
     try:
         groups = reviewer.group_submissions_by_model(submission_ids=submission_ids)
