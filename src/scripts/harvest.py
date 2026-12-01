@@ -9,18 +9,30 @@ import os
 import re
 import subprocess
 import tempfile
+import typing as t
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.client import HTTPMessage
 from pathlib import Path
 
-from leaderboards.constants import MODEL_REQUEST_LABEL, REPO, RESULTS_DIR
+from leaderboards.constants import (
+    MODEL_REQUEST_LABEL,
+    NEW_RESULTS_PATH,
+    REPO,
+    RESULTS_DIR,
+)
 from leaderboards.contamination_canary import is_canary_record
+from leaderboards.eee_validation import is_eee_record
 from leaderboards.result_identity import identity_from_eee_record
 
 ROOT = Path(__file__).resolve().parents[2]
-STAGING = ROOT / "new_results.jsonl"
 MAX_DOWNLOAD = 8_000_000
+ALLOWED_HOSTS = {
+    "github.com",
+    "raw.githubusercontent.com",
+    "gist.githubusercontent.com",
+}
 
 
 def main() -> None:
@@ -35,19 +47,28 @@ def main() -> None:
 
 
 def collect_results(  # noqa: PLR0912
-    *, write: bool = False, issue_numbers: list[int] | None = None
+    *,
+    write: bool = False,
+    issue_numbers: list[int] | None = None,
+    repo_root: Path | None = None,
 ) -> dict[str, object]:
-    """Discover and optionally stage result comments; failures never partially write.
+    """Discover validated records and optionally atomically append new records.
 
-    Explicit issue numbers may select closed issues, but each must retain the
-    model evaluation request label. Default discovery includes open labelled issues.
+    Args:
+        write: Stage validated new records when true.
+        issue_numbers: Optional explicit issue selection; every issue is fetched and
+            validated independently rather than trusting discovery output.
+        repo_root: Optional checkout root for staging and canonical results.
 
     Returns:
-        Bounded counts, provenance, conflicts, and errors without bulk record data.
-
-    Raises:
-        ValueError: If GitHub returns an invalid response.
+        Bounded counts, source hashes, conflicts, and errors without bulk record data.
     """
+    root = repo_root or ROOT
+    staging = root / "new_results.jsonl" if repo_root is not None else NEW_RESULTS_PATH
+    results_dir = root / "results" if repo_root is not None else RESULTS_DIR
+    baseline_exists = staging.exists()
+    baseline = staging.read_bytes() if baseline_exists else b""
+    baseline_stat = staging.stat() if baseline_exists else None
     report: dict[str, object] = {
         "issues": [],
         "records": 0,
@@ -55,21 +76,13 @@ def collect_results(  # noqa: PLR0912
         "conflicts": [],
     }
     try:
-        issues = _gh_json("issues?state=all&per_page=100")
-        if not isinstance(issues, list):
-            raise ValueError("GitHub issues response was not a list")
-        selected = [
-            item
-            for item in issues
-            if isinstance(item, dict) and _selected(item, issue_numbers)
-        ]
+        _check_rate_limit()
+        selected = _discover_issues(issue_numbers)
         candidates: list[dict[str, object]] = []
-        provenance: list[str] = []
+        sources: list[dict[str, object]] = []
         errors: list[str] = []
         for issue in selected:
-            number = issue.get("number")
-            if not isinstance(number, int):
-                continue
+            number = issue["number"]
             report["issues"].append(number)  # type: ignore[union-attr]
             comments = _gh_json(f"issues/{number}/comments?per_page=100")
             if not isinstance(comments, list):
@@ -80,46 +93,55 @@ def collect_results(  # noqa: PLR0912
                     comment.get("body"), str
                 ):
                     continue
+                comment_id = comment.get("id", "unknown")
                 body = comment["body"]
-                chunks = [body]
+                sources_to_parse = [(f"issue:{number}/comment:{comment_id}", body)]
                 for url in _attachment_urls(body):
                     try:
-                        chunks.append(_download(url))
+                        content = _download(url)
+                        sources_to_parse.append((url, content))
                     except Exception as exc:
-                        errors.append(f"issue {number}: attachment failed: {exc}")
-                for chunk in chunks:
-                    parsed, failures = _records(chunk)
-                    candidates.extend(parsed)
+                        errors.append(
+                            f"issue {number}: attachment failed: {str(exc)[:240]}"
+                        )
+                for source, text in sources_to_parse:
+                    parsed, failures = _records(text)
                     errors.extend(f"issue {number}: {failure}" for failure in failures)
-                    provenance.extend(
-                        [f"issue:{number}/comment:{comment.get('id')}" for _ in parsed]
-                    )
+                    for record in parsed:
+                        if _is_canary(record):
+                            continue
+                        intended_model = _issue_model(issue)
+                        identity = _strict_identity(record)
+                        if (
+                            intended_model
+                            and identity[0].partition("@")[0].casefold()
+                            != intended_model.partition("@")[0].casefold()
+                        ):
+                            errors.append(
+                                f"issue {number}: record model does not "
+                                "match issue model"
+                            )
+                            continue
+                        candidates.append(record)
+                        sources.append(
+                            {
+                                "source": source,
+                                "sha256": hashlib.sha256(text.encode()).hexdigest(),
+                                "records": 1,
+                            }
+                        )
         report["records"] = len(candidates)
-        report["provenance"] = provenance[:100]
-        report["errors"] = errors[:100]
+        report["provenance"] = sources[:100]
         if errors:
+            report["errors"] = errors[:100]
             report["ok"] = False
             return report
-        if write and _pipeline_active():
-            report["ok"] = False
-            report["errors"] = [
-                "an active leaderboard pipeline was detected; refusing to stage"
-            ]
-            return report
-        baseline = STAGING.read_bytes() if STAGING.exists() else b""
         existing = _parse_staging(baseline)
-        canonical = _canonical_identities()
+        canonical = _canonical_identities(results_dir)
         by_key: dict[tuple[object, ...], dict[str, object]] = {}
         conflict_keys: set[tuple[object, ...]] = set()
         for record in [*existing, *candidates]:
-            identity = identity_from_eee_record(record)
-            if (
-                identity[1] == "contamination-canary"
-                or str(identity[1]).startswith("contamination-canary-")
-                or is_canary_record(record)
-            ):
-                continue
-            key = tuple(identity)
+            key = tuple(_strict_identity(record))
             previous = by_key.get(key) or canonical.get(key)
             if previous is not None and _fingerprint(previous) != _fingerprint(record):
                 conflict_keys.add(key)
@@ -127,46 +149,43 @@ def collect_results(  # noqa: PLR0912
         report["conflicts"] = [list(key) for key in sorted(conflict_keys, key=str)][
             :100
         ]
-        new_records = [
-            record
-            for record in candidates
-            if tuple(identity_from_eee_record(record)) not in canonical
-            or _fingerprint(record)
-            != _fingerprint(canonical[tuple(identity_from_eee_record(record))])
-        ]
-        # Preserve existing lines byte-for-byte; append only semantic novelties.
-        merged = list(existing)
-        fingerprints = {_fingerprint(record) for record in merged}
-        for record in new_records:
-            digest = _fingerprint(record)
-            if digest not in fingerprints:
-                merged.append(record)
-                fingerprints.add(digest)
-        report["staged"] = len(merged) - len(existing)
-        report["ok"] = True
-        if write:
-            if STAGING.exists() and STAGING.read_bytes() != baseline:
-                report["ok"] = False
-                report["errors"] = ["new_results.jsonl changed during collection"]
-                return report
-            payload = baseline
-            if payload and not payload.endswith(b"\n"):
-                payload += b"\n"
-            additions = [record for record in merged[len(existing) :]]
-            payload += b"".join(
-                (json.dumps(item, separators=(",", ":")) + "\n").encode()
-                for item in additions
+        # Same identity with differing payload is a conflict, not an auto-approval;
+        # stage only identity-novel results or exact canonical matches' absence.
+        additions: list[dict[str, object]] = []
+        seen: set[tuple[object, ...]] = set()
+        for record in candidates:
+            key = tuple(_strict_identity(record))
+            if key in seen:
+                continue
+            seen.add(key)
+            prior = next(
+                (item for item in existing if tuple(_strict_identity(item)) == key),
+                None,
             )
-            fd, name = tempfile.mkstemp(prefix=".new_results.", dir=ROOT)
-            try:
-                with os.fdopen(fd, "wb") as stream:
-                    stream.write(payload)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.replace(name, STAGING)
-            finally:
-                if os.path.exists(name):
-                    os.unlink(name)
+            canonical_record = canonical.get(key)
+            if prior is not None:
+                if _fingerprint(prior) != _fingerprint(record):
+                    continue
+            elif canonical_record is not None:
+                if _fingerprint(canonical_record) != _fingerprint(record):
+                    continue
+            else:
+                additions.append(record)
+        report["staged"] = len(additions)
+        report["ok"] = True
+        if write and additions:
+            failure = _write_records(
+                root=staging.parent,
+                staging=staging,
+                additions=additions,
+                baseline=baseline,
+                baseline_exists=baseline_exists,
+                baseline_stat=baseline_stat,
+            )
+            if failure:
+                report.update(ok=False, errors=[failure])
+                return report
+        if write:
             report["written"] = len(additions)
         return report
     except Exception as exc:
@@ -176,94 +195,135 @@ def collect_results(  # noqa: PLR0912
 
 
 def _attachment_urls(text: str) -> list[str]:
-    return list(dict.fromkeys(re.findall(r"https?://[^\s<>\])]+", text)))
+    urls = re.findall(r"(?:https?|ftp)://[^\s<>\])]+", text)
+    candidates = []
+    for raw in urls:
+        url = raw.rstrip(".,;:")
+        parsed = urllib.parse.urlparse(url)
+        result_file = parsed.path.lower().endswith((".json", ".jsonl"))
+        attachment = "/user-attachments/files/" in parsed.path.lower()
+        if result_file or (
+            attachment and re.search(r"\.(json|jsonl)(?:$|[?#])", url, re.I)
+        ):
+            candidates.append(url)
+    return list(dict.fromkeys(candidates))
 
 
-def _canonical_identities() -> dict[tuple[object, ...], dict[str, object]]:
+def _canonical_identities(
+    results_dir: Path,
+) -> dict[tuple[object, ...], dict[str, object]]:
     records: dict[tuple[object, ...], dict[str, object]] = {}
-    if RESULTS_DIR.exists():
-        for path in RESULTS_DIR.rglob("*.json"):
+    if results_dir.exists():
+        for path in results_dir.rglob("*.json"):
             try:
                 record = json.loads(path.read_text(encoding="utf-8"))
                 if (
                     isinstance(record, dict)
                     and _valid(record)
-                    and not is_canary_record(record)
+                    and not _is_canary(record)
                 ):
-                    records.setdefault(tuple(identity_from_eee_record(record)), record)
+                    records.setdefault(tuple(_strict_identity(record)), record)
             except (OSError, ValueError, json.JSONDecodeError):
                 continue
     return records
 
 
+def _is_canary(record: dict[str, object]) -> bool:
+    identity = _strict_identity(record)
+    return (
+        identity[1] == "contamination-canary"
+        or identity[1].startswith("contamination-canary-")
+        or is_canary_record(record)
+    )
+
+
+def _strict_identity(record: dict[str, object]) -> tuple[str, str, bool, bool]:
+    identity = identity_from_eee_record(record)
+    model, dataset, validation, few_shot = identity
+    if (
+        not isinstance(model, str)
+        or not model.strip()
+        or not isinstance(dataset, str)
+        or not dataset.strip()
+    ):
+        raise ValueError("result identity model and dataset must be non-empty strings")
+    eval_library = record.get("eval_library")
+    if not isinstance(eval_library, dict):
+        raise ValueError("result eval_library must be an object")
+    details = eval_library.get("additional_details")
+    if (
+        not isinstance(details, dict)
+        or type(details.get("validation_split")) is not bool
+        or type(details.get("few_shot")) is not bool
+        or type(validation) is not bool
+        or type(few_shot) is not bool
+    ):
+        raise ValueError("result identity split and few_shot must be booleans")
+    return model, dataset, validation, few_shot
+
+
 def _valid(record: dict[str, object]) -> bool:
     try:
-        identity_from_eee_record(record)
-    except (ValueError, AttributeError, TypeError):
+        _strict_identity(record)
+    except (ValueError, AttributeError, TypeError, KeyError):
         return False
-    for name in ("commercially_licensed", "open", "trained_from_scratch"):
-        if name in record and not isinstance(record[name], bool):
-            return False
-    for key in ("model_info", "eval_library"):
-        if not isinstance(record.get(key), dict):
-            return False
-    return isinstance(record.get("results"), (dict, list))
-
-
-def _download(url: str) -> str:
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme != "https" or parsed.hostname not in {
-        "github.com",
-        "raw.githubusercontent.com",
-        "gist.githubusercontent.com",
-    }:
-        raise ValueError("unsupported attachment host")
-    request = urllib.request.Request(
-        url, headers={"User-Agent": "EuroEval-results-harvester"}
+    if not isinstance(record.get("model_info"), dict) or not isinstance(
+        record.get("eval_library"), dict
+    ):
+        return False
+    valid_results = isinstance(record.get("results"), (dict, list)) or is_eee_record(
+        record
     )
-    opener = urllib.request.build_opener(_NoRedirect())
-    with opener.open(request, timeout=15) as response:
-        if (
-            response.status != 200
-            or int(response.headers.get("Content-Length", "0") or 0) > MAX_DOWNLOAD
-        ):
-            raise ValueError("attachment response exceeds safety limits")
-        data = response.read(MAX_DOWNLOAD + 1)
-    if len(data) > MAX_DOWNLOAD:
-        raise ValueError("attachment exceeds size limit")
-    return data.decode("utf-8")
+    if not valid_results:
+        return False
+    metadata = record.get("model_info", {}).get("additional_details", {})
+    if not isinstance(metadata, dict):
+        return False
+    for details in (
+        record,
+        metadata,
+        record.get("eval_library", {}).get("additional_details", {}),
+    ):
+        if not isinstance(details, dict):
+            return False
+        for name in ("commercially_licensed", "open", "trained_from_scratch"):
+            if name in details and not isinstance(details[name], bool):
+                return False
+    return True
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Reject redirects to prevent host allowlist bypass."""
-
-    def redirect_request(
-        self, req: object, fp: object, code: int, msg: str, headers: object, newurl: str
-    ) -> None:
-        del fp, newurl
-        raise urllib.error.URLError("redirect rejected")
-
-
-def _fingerprint(record: dict[str, object]) -> str:
-    return hashlib.sha256(
-        json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+def _check_rate_limit() -> None:
+    limit = _gh_json("rate_limit")
+    core = limit.get("resources", {}).get("core", {}) if isinstance(limit, dict) else {}
+    if not isinstance(core, dict) or not isinstance(core.get("remaining"), int):
+        raise ValueError("could not verify GitHub API rate limit")
+    if core["remaining"] < 1:
+        raise ValueError("GitHub API rate limit is exhausted")
 
 
 def _gh_json(endpoint: str) -> object:
-    """Fetch every GitHub API page using gh authentication.
+    """Fetch GitHub API pages through authenticated gh with an explicit GET.
 
     Returns:
-        The decoded GitHub response.
+        The decoded API response, with list responses joined across pages.
     """
     items: list[object] = []
     page = 1
     while True:
         result = subprocess.run(
-            ["gh", "api", f"repos/{REPO}/{endpoint}", "-F", f"page={page}"],
+            [
+                "gh",
+                "api",
+                "--method",
+                "GET",
+                endpoint if endpoint == "rate_limit" else f"repos/{REPO}/{endpoint}",
+                "-F",
+                f"page={page}",
+            ],
             check=True,
             capture_output=True,
             text=True,
+            timeout=30,
         )
         value = json.loads(result.stdout)
         if not isinstance(value, list):
@@ -274,8 +334,137 @@ def _gh_json(endpoint: str) -> object:
         page += 1
 
 
+def _discover_issues(numbers: list[int] | None) -> list[dict[str, object]]:
+    if numbers is None:
+        issues = _gh_json(
+            f"issues?state=open&labels={urllib.parse.quote(MODEL_REQUEST_LABEL)}&per_page=100"
+        )
+        if not isinstance(issues, list):
+            raise ValueError("GitHub issues response was not a list")
+        return [
+            item for item in issues if isinstance(item, dict) and _selected(item, None)
+        ]
+    selected: list[dict[str, object]] = []
+    for number in dict.fromkeys(numbers):
+        if number <= 0:
+            raise ValueError(f"invalid issue number: {number}")
+        issue = _gh_json(f"issues/{number}")
+        if not isinstance(issue, dict) or issue.get("number") != number:
+            raise ValueError(f"issue {number} was not found")
+        if "pull_request" in issue or not _has_label(issue):
+            raise ValueError(f"issue {number} is unlabelled or is a pull request")
+        selected.append(issue)
+    return selected
+
+
+def _has_label(issue: dict[str, object]) -> bool:
+    labels = issue.get("labels", [])
+    return isinstance(labels, list) and any(
+        isinstance(label, dict) and label.get("name") == MODEL_REQUEST_LABEL
+        for label in labels
+    )
+
+
+def _selected(issue: dict[str, object], numbers: list[int] | None) -> bool:
+    return (
+        "pull_request" not in issue
+        and _has_label(issue)
+        and (numbers is not None or issue.get("state") == "open")
+    )
+
+
+def _download(url: str) -> str:
+    url = _normalise_attachment(url)
+    for _ in range(5):
+        request = urllib.request.Request(
+            url, headers={"User-Agent": "EuroEval-results-harvester"}
+        )
+        try:
+            opener = urllib.request.build_opener(_SafeRedirect())
+            with opener.open(request, timeout=15) as response:
+                if (
+                    response.status != 200
+                    or int(response.headers.get("Content-Length", "0") or 0)
+                    > MAX_DOWNLOAD
+                ):
+                    raise ValueError("attachment response exceeds safety limits")
+                data = response.read(MAX_DOWNLOAD + 1)
+                if len(data) > MAX_DOWNLOAD:
+                    raise ValueError("attachment exceeds size limit")
+                return data.decode("utf-8", errors="strict")
+        except urllib.error.HTTPError as exc:
+            if exc.code not in {301, 302, 303, 307, 308} or not exc.headers.get(
+                "Location"
+            ):
+                raise
+            url = _normalise_attachment(
+                urllib.parse.urljoin(url, exc.headers["Location"]), allow_cdn=True
+            )
+    raise ValueError("too many attachment redirects")
+
+
+class _SafeRedirect(urllib.request.HTTPRedirectHandler):
+    """Permit bounded redirects only to approved GitHub attachment hosts."""
+
+    max_redirections = 5
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: t.IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        _normalise_attachment(newurl, allow_cdn=True)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _normalise_attachment(url: str, *, allow_cdn: bool = False) -> str:
+    parsed = urllib.parse.urlsplit(url)
+    if (
+        parsed.scheme != "https"
+        or parsed.username
+        or parsed.password
+        or parsed.port not in (None, 443)
+    ):
+        raise ValueError("unsafe attachment URL")
+    host = (parsed.hostname or "").lower()
+    if host not in ALLOWED_HOSTS and not (
+        allow_cdn and host.endswith(".githubusercontent.com")
+    ):
+        raise ValueError("unsupported result attachment host")
+    if host == "github.com" and "/blob/" in parsed.path:
+        prefix, rest = parsed.path.split("/blob/", 1)
+        url = urllib.parse.urlunsplit(
+            ("https", "raw.githubusercontent.com", f"{prefix}/{rest}", parsed.query, "")
+        )
+    return url
+
+
+def _fingerprint(record: dict[str, object]) -> str:
+    return hashlib.sha256(
+        json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _issue_model(issue: dict[str, object]) -> str | None:
+    body = issue.get("body", "")
+    title = issue.get("title", "")
+    text = "\n".join(value for value in (body, title) if isinstance(value, str))
+    match = re.search(
+        r"(?:model(?:\s+id)?|model_id)\s*[:=]\s*['\"`]?([^\s'\"`]+)", text, re.I
+    )
+    if match is None:
+        match = re.search(
+            r"^#{1,4}\s*model(?:\s+id)?\s*\n+\s*([^\s]+)", text, re.I | re.M
+        )
+    return match.group(1).rstrip(".,)") if match else None
+
+
 def _parse_staging(data: bytes) -> list[dict[str, object]]:
-    records: list[dict[str, object]] = []
+    records = []
     for line_number, line in enumerate(data.decode("utf-8").splitlines(), start=1):
         try:
             item = json.loads(line)
@@ -287,15 +476,139 @@ def _parse_staging(data: bytes) -> list[dict[str, object]]:
             raise ValueError(
                 f"existing staging line {line_number} is not a result record"
             )
-        records.append(item)
+        if not _is_canary(item):
+            records.append(item)
     return records
 
 
-def _pipeline_active() -> bool:
-    """Detect known or obvious active leaderboard writers without touching them.
+def _records(text: str) -> tuple[list[dict[str, object]], list[str]]:
+    blocks = re.findall(r"```(?:json|jsonl)?\s*\n(.*?)```", text, re.S | re.I)
+    candidates = blocks if blocks else [text.strip()]
+    records: list[dict[str, object]] = []
+    errors: list[str] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        if not candidate:
+            continue
+        value: object | None = None
+        try:
+            value = json.loads(candidate)
+            items = value if isinstance(value, list) else [value]
+        except json.JSONDecodeError:
+            if not blocks and not _looks_like_json(candidate):
+                continue
+            # JSONL requires each non-empty line to be a complete object record.
+            items = []
+            line_errors: list[str] = []
+            for line_number, line in enumerate(candidate.splitlines(), start=1):
+                if not line.strip():
+                    continue
+                try:
+                    parsed = json.loads(line)
+                    if not isinstance(parsed, dict):
+                        raise ValueError("line is not an object")
+                    items.append(parsed)
+                except (json.JSONDecodeError, ValueError):
+                    line_errors.append(
+                        f"malformed result JSON/JSONL at line {line_number}"
+                    )
+            if line_errors:
+                errors.extend(line_errors)
+                continue
+        # Accept the established EEE envelope shape as well as direct records.
+        if (
+            isinstance(value, dict)
+            and isinstance(value.get("results"), list)
+            and isinstance(value.get("metadata"), dict)
+        ):
+            items = value["results"]
+        for item in items:
+            if not isinstance(item, dict) or not _valid(item):
+                errors.append("JSON candidate is not a valid result record")
+                continue
+            digest = _fingerprint(item)
+            if digest not in seen:
+                records.append(item)
+                seen.add(digest)
+    return records, errors
+
+
+def _looks_like_json(text: str) -> bool:
+    return text.lstrip().startswith(("{", "["))
+
+
+def _write_records(
+    *,
+    root: Path,
+    staging: Path,
+    additions: list[dict[str, object]],
+    baseline: bytes,
+    baseline_exists: bool,
+    baseline_stat: os.stat_result | None,
+) -> str | None:
+    """Append novel records only while staging and pipeline state are unchanged.
 
     Returns:
-        Whether a likely pipeline or known live session exists.
+        A bounded refusal reason, or ``None`` after a successful write.
+    """
+    if _pipeline_active():
+        return "an active leaderboard pipeline was detected; refusing to stage"
+    if not _same_file(staging, baseline_exists, baseline, baseline_stat):
+        return "new_results.jsonl changed during collection"
+    payload = baseline
+    if payload and not payload.endswith(b"\n"):
+        payload += b"\n"
+    payload += b"".join(
+        (json.dumps(item, separators=(",", ":")) + "\n").encode() for item in additions
+    )
+    _atomic_replace(
+        root=root,
+        staging=staging,
+        payload=payload,
+        existed=baseline_exists,
+        baseline=baseline,
+        previous_stat=baseline_stat,
+    )
+    return None
+
+
+def _atomic_replace(
+    *,
+    root: Path,
+    staging: Path,
+    payload: bytes,
+    existed: bool,
+    baseline: bytes,
+    previous_stat: os.stat_result | None,
+) -> None:
+    if _pipeline_active():
+        raise RuntimeError(
+            "an active leaderboard pipeline was detected; refusing to stage"
+        )
+    if not _same_file(staging, existed, baseline, previous_stat):
+        raise RuntimeError("new_results.jsonl changed during collection")
+    fd, name = tempfile.mkstemp(prefix=".new_results.", dir=root)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if existed:
+            os.replace(name, staging)
+        else:
+            # Hard-link creation is exclusive: it cannot overwrite a staging file
+            # created after the last check.
+            os.link(name, staging)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def _pipeline_active() -> bool:
+    """Fail closed when tmux or process inspection cannot be trusted.
+
+    Returns:
+        Whether a likely leaderboard pipeline or inspection failure was detected.
     """
     try:
         sessions = subprocess.run(
@@ -303,57 +616,46 @@ def _pipeline_active() -> bool:
             capture_output=True,
             text=True,
             check=False,
+            timeout=10,
         )
-        if "euroeval-2320-leaderboards" in sessions.stdout.splitlines():
+        if sessions.returncode not in (0, 1):
             return True
-    except OSError:
-        pass
-    try:
+        if sessions.returncode == 0 and sessions.stdout.strip():
+            # Session names alone are not proof; inspect every process regardless.
+            pass
         processes = subprocess.run(
-            ["pgrep", "-af", "make (force-)?leaderboards|generate_leaderboards.py"],
+            [
+                "pgrep",
+                "-af",
+                "make (force-)?leaderboards|generate_leaderboards.py|"
+                "collect_evaluation_results.py",
+            ],
             capture_output=True,
             text=True,
             check=False,
+            timeout=10,
         )
+        if processes.returncode not in (0, 1):
+            return True
         return any("pgrep -af" not in line for line in processes.stdout.splitlines())
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
+        return True
+
+
+def _same_file(
+    staging: Path, existed: bool, baseline: bytes, previous_stat: os.stat_result | None
+) -> bool:
+    if staging.exists() != existed:
         return False
-
-
-def _records(text: str) -> tuple[list[dict[str, object]], list[str]]:
-    chunks = [text, *re.findall(r"```(?:json|jsonl)?\s*\n(.*?)```", text, re.S | re.I)]
-    records: list[dict[str, object]] = []
-    errors: list[str] = []
-    seen: set[str] = set()
-    for chunk in chunks:
-        for candidate in (chunk, *chunk.splitlines()):
-            try:
-                value = json.loads(candidate)
-            except json.JSONDecodeError:
-                continue
-            values = value if isinstance(value, list) else [value]
-            for item in values:
-                if isinstance(item, dict) and _valid(item):
-                    digest = _fingerprint(item)
-                    if digest not in seen:
-                        records.append(item)
-                        seen.add(digest)
-                elif isinstance(item, dict):
-                    errors.append("JSON object is not a valid result record")
-    return records, errors
-
-
-def _selected(issue: dict[str, object], numbers: list[int] | None) -> bool:
-    labels = issue.get("labels", [])
-    has_label = isinstance(labels, list) and any(
-        isinstance(label, dict) and label.get("name") == MODEL_REQUEST_LABEL
-        for label in labels
+    if not existed:
+        return True
+    current = staging.stat()
+    return (
+        staging.read_bytes() == baseline
+        and previous_stat is not None
+        and (current.st_ino, current.st_mtime_ns)
+        == (previous_stat.st_ino, previous_stat.st_mtime_ns)
     )
-    if numbers is None:
-        return (
-            issue.get("state") == "open" and has_label and "pull_request" not in issue
-        )
-    return issue.get("number") in numbers and has_label and "pull_request" not in issue
 
 
 if __name__ == "__main__":
