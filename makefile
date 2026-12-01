@@ -71,7 +71,7 @@ install-pre-commit:
 test:  ## Run tests
 	@uv run pytest && uv run readme-cov && rm .coverage*
 
-frontend: CLOUDFLARE_PAGES_PROJECT := euroeval-git
+frontend leaderboards force-leaderboards: CLOUDFLARE_PAGES_PROJECT := euroeval-git
 frontend:  ## Build and deploy the frontend
 	@uv run python src/scripts/build_pages_frontend.py && uv run python src/scripts/deploy_pages_frontend.py
 

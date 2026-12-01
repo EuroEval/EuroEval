@@ -78,7 +78,20 @@ def static_site(path: Path) -> None:
     (assets / "app.css").write_text("body { color: black }")
 
 
-def test_make_frontend_overrides_inherited_cloudflare_project(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("target", "deployment_command"),
+    [
+        ("frontend", "python src/scripts/deploy_pages_frontend.py"),
+        ("leaderboards", "python src/scripts/collect_evaluation_results.py"),
+        (
+            "force-leaderboards",
+            "python src/scripts/collect_evaluation_results.py --force",
+        ),
+    ],
+)
+def test_make_frontend_overrides_inherited_cloudflare_project(
+    tmp_path: Path, target: str, deployment_command: str
+) -> None:
     """Deploy through the public make target to its configured Pages project."""
     home = tmp_path / "home"
     home.mkdir()
@@ -98,7 +111,7 @@ def test_make_frontend_overrides_inherited_cloudflare_project(tmp_path: Path) ->
     }
 
     subprocess.run(
-        ["make", "-f", str(Path(__file__).parents[2] / "makefile"), "frontend"],
+        ["make", "-f", str(Path(__file__).parents[2] / "makefile"), target],
         cwd=Path(__file__).parents[2],
         env=environment,
         check=True,
@@ -106,7 +119,7 @@ def test_make_frontend_overrides_inherited_cloudflare_project(tmp_path: Path) ->
         text=True,
     )
 
-    assert "deploy_pages_frontend.py|euroeval-git" in record.read_text(encoding="utf-8")
+    assert f"{deployment_command}|euroeval-git" in record.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("entry", ["_worker.js", "wrangler.toml", ".env"])
