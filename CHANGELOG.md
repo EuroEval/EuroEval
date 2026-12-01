@@ -19,6 +19,9 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Accept omitted non-required tool-call arguments when BFCL reference values mark
+  omission as valid, avoiding false negatives in tool-calling accuracy.
+  This was contributed by @chenyangsu ✨
 - Release owned inference engines after successful or interrupted benchmarks and
   scoring failures, preserving the original evaluation error and respecting the
   configured error-handling policy during teardown.

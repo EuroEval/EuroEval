@@ -105,6 +105,15 @@ a52d4598fe08  # euroeval/task_group_utils/question_answering.py, euroeval/task_g
 1ac2077b354d  # euroeval/benchmark_modules/litellm.py, euroeval/benchmark_modules/vllm.py
 
 
+# ---------- API and leaderboard boundaries: reviewed small, context-specific helpers ----------
+# Keep synchronous/asynchronous I/O adapters and strict/tolerant parsing distinct.
+# Tiny JSON encoders intentionally preserve the same wire format in each API flow.
+
+a5b39f81a788  # leaderboards/github_api.py, euroeval_api/github.py; sync and async issue-update adapters
+b713c609e1b1  # euroeval_api/finalise.py, euroeval_api/promotion.py; small flow-local JSON encoders
+e242718e00d5  # leaderboards/queue_parsing.py, euroeval_api/markers.py; tolerant queue parsing vs strict API validation
+
+
 # ---------- Operational marker predicates: separate queue contexts share one invariant ----------
 
 c98734bad7f2  # scripts/process_evaluation_queue.py, leaderboards/queue_markers.py
