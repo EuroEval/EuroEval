@@ -326,6 +326,13 @@ A huge thank you to all the contributors who have helped make this project a suc
         alt="Contributor avatar for TheAstroByte"
     />
 </a>
+<a href="https://github.com/chenyangsu">
+    <img
+        src="https://avatars.githubusercontent.com/u/38952877"
+        width=50
+        alt="Contributor avatar for chenyangsu"
+    />
+</a>
 
 ### Contribute to EuroEval
 
