@@ -428,9 +428,17 @@ def test_bulk_publication_request_budget(tmp_path: Path, count: int) -> None:
     with publisher.session() as session:
         assert session.publish(records=records) == count
     batches = (count + 499) // 500
+    metadata_batches = (count + 999) // 1000
     assert api.upload_calls == batches
-    assert len(api.events) == 4 * batches
-    assert max(len(paths) for _, paths in api.events) <= 500
+    assert len(api.events) == metadata_batches + 3 * batches
+    assert (
+        max(len(paths) for operation, paths in api.events if operation == "metadata")
+        <= 1000
+    )
+    assert (
+        max(len(paths) for operation, paths in api.events if operation != "metadata")
+        <= 500
+    )
     assert len(api.objects) == count
     assert api.downloaded_bytes == 0
     assert api.downloaded_files == 0
@@ -443,7 +451,7 @@ def test_bulk_publication_request_budget(tmp_path: Path, count: int) -> None:
     # Reconstructed publisher must still fetch fresh metadata, but no bodies.
     with bulk_publisher(tmp_path=tmp_path, api=api).session() as session:
         assert session.publish(records=records) == 0
-    assert len(api.events) == batches
+    assert len(api.events) == metadata_batches
     assert all(operation == "metadata" for operation, _ in api.events)
 
 
@@ -473,7 +481,7 @@ def test_bulk_sleep_adapter_comparison(
     serial_seconds = time.perf_counter() - started
     serial_requests = len(serial_api.events)
     assert serial_requests == 3 * count
-    assert bulk_requests == 4 * ((count + 499) // 500)
+    assert bulk_requests == (count + 999) // 1000 + 3 * ((count + 499) // 500)
     assert api.downloaded_bytes == 0
     assert api.downloaded_files == 0
     assert bulk_requests * 2 < 900
