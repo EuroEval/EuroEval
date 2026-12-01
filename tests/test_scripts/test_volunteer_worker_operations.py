@@ -1023,12 +1023,17 @@ def test_plan_does_not_run_commands_or_print_secret_values(
         raise AssertionError(f"unexpected command: {command}")
 
     monkeypatch.setattr(operations, "run_command", fail_command)
-    operations.print_plan(environment={"GITHUB_TOKEN": secret})
+    environment = {name: secret for name in operations.REQUIRED_ENVIRONMENT}
+    operations.print_plan(environment=environment)
 
     output = capsys.readouterr().out
     assert not called
-    assert "GITHUB_TOKEN (present)" in output
+    assert all(
+        f"{name} (present)" in output for name in operations.REQUIRED_ENVIRONMENT
+    )
     assert secret not in output
+    assert "GITHUB_OAUTH_CLIENT_ID" not in output
+    assert "GITHUB_OAUTH_CLIENT_SECRET" not in output
     assert "EuroEval/EuroEval" in output
     assert "hf_region=eu" in output
     assert "EU creation requires an eligible organisation plan" in output

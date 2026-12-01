@@ -141,6 +141,21 @@ def app_grant_enabled() -> bool:
         raise HTTPException(
             503, "GitHub App token encryption key must be 32 bytes in base64."
         )
+    private_key = os.getenv(_NAMES[3], "").replace("\\n", "\n")
+    try:
+        if not private_key.strip().startswith("-----BEGIN PRIVATE KEY-----"):
+            raise HTTPException(
+                503, "GitHub App private key must be a valid PKCS8 RSA key."
+            )
+        parsed_key = serialization.load_pem_private_key(
+            private_key.encode(), password=None
+        )
+    except (ValueError, TypeError) as error:
+        raise HTTPException(
+            503, "GitHub App private key must be a valid PKCS8 RSA key."
+        ) from error
+    if not isinstance(parsed_key, rsa.RSAPrivateKey):
+        raise HTTPException(503, "GitHub App private key must be RSA.")
     return True
 
 
@@ -640,12 +655,19 @@ class UserGrants:
                 if config is None:
                     await self.redis.set(name=pending_key, value=encrypted, ex=2592000)
                 else:
-                    with suppress(InvalidGrant):
+                    try:
                         grant = self._unseal(
                             raw=encrypted,
                             config=config,
                             credential_hash=identity["hash"],
                         )
+                    except InvalidGrant:
+                        # Keep the original encrypted envelope so a later retry with
+                        # restored configuration can still authenticate its cleanup.
+                        await self.redis.set(
+                            name=pending_key, value=encrypted, ex=2592000
+                        )
+                    else:
                         pending: _Grant = {
                             **grant,
                             "generation": secrets.token_urlsafe(nbytes=18),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import subprocess
 import tempfile
@@ -12,6 +13,8 @@ from pathlib import Path
 
 import pytest
 import redis
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from redis.asyncio import Redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
@@ -164,3 +167,35 @@ def redis_socket_path() -> t.Iterator[Path]:
             client.close()
             process.terminate()
             process.wait(timeout=5)
+
+
+@pytest.fixture
+def valid_app_configuration(monkeypatch: pytest.MonkeyPatch) -> rsa.RSAPrivateKey:
+    """Install a complete synthetic GitHub App configuration for HTTP workflows.
+
+    Args:
+        monkeypatch:
+            Isolated process environment updates.
+
+    Returns:
+        RSA private key used by the synthetic provider adapter.
+    """
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    values = {
+        "VOLUNTEER_GITHUB_APP_CLIENT_ID": "test-client",
+        "VOLUNTEER_GITHUB_APP_CLIENT_SECRET": "test-secret",
+        "VOLUNTEER_GITHUB_APP_ID": "1",
+        "VOLUNTEER_GITHUB_APP_PRIVATE_KEY": key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        ).decode(),
+        "VOLUNTEER_GITHUB_APP_INSTALLATION_ID": "2",
+        "VOLUNTEER_GITHUB_APP_REPOSITORY_ID": "386992479",
+        "VOLUNTEER_GITHUB_APP_TOKEN_ENCRYPTION_KEY": base64.b64encode(
+            bytes(range(32))
+        ).decode(),
+    }
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+    return key

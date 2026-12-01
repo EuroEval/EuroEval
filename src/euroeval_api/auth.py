@@ -125,6 +125,9 @@ async def _complete_poll(
         or device.get("app_mode") is not True
         or device.get("repository_id") != 386992479
         or not isinstance(device.get("client_id"), str)
+        or not device.get("client_id")
+        or not isinstance(device.get("device_code"), str)
+        or not device.get("device_code")
     ):
         await redis.delete(key)
         raise HTTPException(400, "Device authorisation session is invalid.")

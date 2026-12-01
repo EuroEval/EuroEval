@@ -46,6 +46,7 @@ async def test_claim_preserves_no_work_and_affinity_priority(
     scenario: str,
     expected_order: list[str],
     native_redis_client: Redis,
+    valid_app_configuration: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Inspect candidates in signed own-work order without claiming diskless work."""
@@ -129,7 +130,7 @@ async def test_claim_preserves_no_work_and_affinity_priority(
     digest = hashlib.sha256(b"credential").hexdigest()
     await native_redis_client.set(
         name=f"euroeval:worker:credential:{digest}",
-        value=json.dumps({"contributor": "alice"}),
+        value=json.dumps({"contributor": "alice", "grant_mode": "app"}),
     )
     inspected: list[str] = []
 
@@ -193,10 +194,21 @@ async def test_partial_github_app_configuration_stops_claim_before_provider_muta
     native_redis_client: Redis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Reject partial App authority before making any outbound provider request."""
+    for name in (
+        "VOLUNTEER_GITHUB_APP_CLIENT_ID",
+        "VOLUNTEER_GITHUB_APP_CLIENT_SECRET",
+        "VOLUNTEER_GITHUB_APP_ID",
+        "VOLUNTEER_GITHUB_APP_PRIVATE_KEY",
+        "VOLUNTEER_GITHUB_APP_INSTALLATION_ID",
+        "VOLUNTEER_GITHUB_APP_REPOSITORY_ID",
+        "VOLUNTEER_GITHUB_APP_TOKEN_ENCRYPTION_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("VOLUNTEER_GITHUB_APP_ID", "12345")
     digest = hashlib.sha256(b"credential").hexdigest()
     await native_redis_client.set(
-        f"euroeval:worker:credential:{digest}", json.dumps({"contributor": "alice"})
+        f"euroeval:worker:credential:{digest}",
+        json.dumps({"contributor": "alice", "grant_mode": "app"}),
     )
     requests: list[httpx.Request] = []
 
