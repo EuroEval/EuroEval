@@ -335,7 +335,9 @@ def find_results_for_issue(
         model_files = [
             bucket_file
             for bucket_file in tqdm(
-                api.list_bucket_tree(bucket_id=HF_RESULTS_BUCKET, recursive=True),
+                api.list_bucket_tree(
+                    bucket_id=HF_RESULTS_BUCKET, prefix=f"{model_dir}/", recursive=True
+                ),
                 desc=f"#{number}: searching bucket",
                 unit="file",
             )
@@ -984,20 +986,14 @@ def upload_results_to_hf(
     except (HfHubHTTPError, RuntimeError, ValueError) as error:
         logger.error("Could not checkpoint publication evidence: %s", error)
         return False
+    publication_identities: set[ResultIdentity] | None = None
     if pending_lines is not None:
-        staged_identities: set[ResultIdentity] = set()
-        for line in pending_lines:
-            if not line.strip():
-                continue
-            try:
-                identity = _extract_identity_key(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-            if identity is not None:
-                staged_identities.add(identity)
+        publication_identities = _staged_result_identities(
+            lines=pending_lines, decisions=decisions
+        )
         staged = [
             json.dumps(existing[identity], separators=(",", ":"))
-            for identity in sorted(staged_identities, key=identity_to_path)
+            for identity in sorted(publication_identities, key=identity_to_path)
             if identity in existing and not is_canary_record(existing[identity])
         ]
         new_results_path.write_text(
@@ -1019,10 +1015,30 @@ def upload_results_to_hf(
         f"({records_unchanged:,} unchanged) to {RESULTS_DIR}, uploading to bucket..."
     )
 
+    publication_records = existing
+    publication_sources = source_bytes
+    publication_decisions = decisions
+    if publication_identities is not None:
+        publication_records = {
+            identity: record
+            for identity, record in existing.items()
+            if identity in publication_identities
+        }
+        publication_sources = {
+            identity: content
+            for identity, content in source_bytes.items()
+            if identity in publication_identities
+        }
+        publication_decisions = [
+            decision
+            for decision in decisions
+            if decision.evidence.identity in publication_identities
+        ]
+
     return _upload_to_bucket(
-        records=existing,
-        source_bytes=source_bytes,
-        decisions=decisions,
+        records=publication_records,
+        source_bytes=publication_sources,
+        decisions=publication_decisions,
         accepted_results=accepted_results,
         accepted_predecessors=accepted_predecessors,
     )
@@ -1268,6 +1284,31 @@ def _process_new_results(
             logger.warning(f"Skipping invalid JSON line: {line[:80]}...")
     existing.clear()
     existing.update(merged)
+
+
+def _staged_result_identities(
+    *, lines: list[str], decisions: list[ConflictDecision]
+) -> set[ResultIdentity]:
+    """Return identities named by staged lines or explicit conflict evidence.
+
+    Args:
+        lines: Staged JSONL records requested for publication.
+        decisions: Explicit decisions that must retain retry evidence.
+
+    Returns:
+        The staged and decision-bound result identities.
+    """
+    identities = {decision.evidence.identity for decision in decisions}
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            identity = _extract_identity_key(json.loads(line))
+        except (json.JSONDecodeError, TypeError, ValueError):
+            continue
+        if identity is not None:
+            identities.add(identity)
+    return identities
 
 
 def _upload_to_bucket(
