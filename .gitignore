@@ -167,7 +167,11 @@ PLAN.md
 data/
 
 # Pi agent
-.pi/
+.pi/*
+!.pi/extensions/
+.pi/extensions/*
+!.pi/extensions/euroeval-results/
+!.pi/extensions/euroeval-results/index.ts
 
 # Slopo code duplication detection
 .slopo-check-*/
