@@ -70,6 +70,7 @@ async function terminalFixture(
     markerStolen: false,
     launches: 0,
     harvestWrites: 0,
+    harvestArgs: [],
     notifications: [],
     prompts: [...prompts],
     returnOnCapture: false,
@@ -131,6 +132,7 @@ async function terminalFixture(
       if (operation === "has-session")
         return pane(args) ? {} : { code: 1, stderr: "can't find session\n" };
       if (operation === "new-session") {
+        assert.equal(args.length, args.indexOf("-c") + 2);
         sessions.set(args[args.indexOf("-s") + 1], { marker: "", literal: "" });
         return { stdout: "$1\n" };
       }
@@ -208,6 +210,7 @@ async function terminalFixture(
       if (operation === "kill-session") return {};
     }
     if (program === "uv" && args.includes("src/scripts/harvest.py")) {
+      terminal.harvestArgs = [...args];
       if (args.includes("--write")) terminal.harvestWrites++;
       return { stdout: '{"ok":true}\n' };
     }
@@ -247,7 +250,11 @@ async function answer(workflow, current, value) {
   });
 }
 
-function reviewCommands({ fail = false, changePlan = false } = {}) {
+function reviewCommands({
+  fail = false,
+  changePlan = false,
+  omitModel = false,
+} = {}) {
   const effects = { decisions: [], shows: 0 };
   return {
     effects,
@@ -265,7 +272,7 @@ function reviewCommands({ fail = false, changePlan = false } = {}) {
             ? "1234567890abcdef1234567890abcdef"
             : FINGERPRINT;
         return {
-          stderr: `Submission: ${args[args.indexOf("show") + 1]}\nModel revision: revision-a\nProvenance: manifest validated\nRecord ('org/model', 'dataset', False, False) sha256=${"a".repeat(64)}\nApproval plan fingerprint: ${fingerprint}\n`,
+          stderr: `Submission: ${args[args.indexOf("show") + 1]}\n${omitModel ? "" : "Model: org/model@revision-a\n"}Model revision: revision-a\nProvenance: manifest validated\nRecord ('org/model', 'dataset', False, False) sha256=${"a".repeat(64)}\nApproval plan fingerprint: ${fingerprint}\n`,
         };
       }
       if (args.includes("approve") || args.includes("reject")) {
@@ -484,7 +491,9 @@ test("review list consumes real stderr logging without dropping early IDs in a l
   );
 });
 
-test("both terminal decisions require reasons and a fresh show plan, preserving rejected/pending findings", async (t) => {
+test(
+  "rejected and pending models are excluded while canonical pipeline continuation remains possible",
+  async (t) => {
   const review = reviewCommands();
   const { workflow, terminal } = await terminalFixture(t, {
     review: review.respond,
@@ -510,18 +519,30 @@ test("both terminal decisions require reasons and a fresh show plan, preserving 
       "Repeated canary matches on test zero-shot; canonical org/base comparison confirms a concrete suspicious score jump.",
     ],
   });
-  await assert.rejects(
-    workflow.execute({ action: "harvest-write" }),
-    /rejected, pending/,
-  );
   await workflow.execute({ action: "review-show", submission_id: "other456" });
   const current = await workflow.execute({ action: "pipeline-inspect" });
-  await assert.rejects(answer(workflow, current, "yes"), /blocked/);
+  await assert.rejects(answer(workflow, current, "yes"), /stop at the pause/);
+  await workflow.execute({ action: "pipeline-stop-paused" });
+  await workflow.execute({ action: "harvest-preview" });
+  await workflow.execute({ action: "harvest-write" });
+  assert.ok(terminal.harvestArgs.includes("--exclude-models"));
+  assert.ok(terminal.harvestArgs.includes("org/model"));
+  const restarted = await workflow.execute({ action: "pipeline-start" });
+  await workflow.execute({ action: "review-list" });
+  await workflow.execute({ action: "review-show", submission_id: "abc123" });
+  await workflow.execute({ action: "review-show", submission_id: "other456" });
+  await answer(workflow, restarted, "yes");
+  assert.equal(
+    (await workflow.execute({ action: "pipeline-inspect" })).state,
+    "completed",
+  );
   const final = await workflow.execute({ action: "report" });
-  assert.equal(final.status, "blocked");
   assert.ok(
     final.findings.some(
-      (finding) => finding.includes("abc123") && finding.includes("rejected"),
+      (finding) =>
+        finding.includes("abc123") &&
+        finding.includes("rejected") &&
+        finding.includes("org/model"),
     ),
   );
   assert.ok(
@@ -530,7 +551,29 @@ test("both terminal decisions require reasons and a fresh show plan, preserving 
     ),
   );
   assert.equal(review.effects.decisions[0].action, "reject");
+  assert.equal(terminal.harvestWrites, 1);
+});
+
+test(
+  "an unresolved submission with no trusted model ID blocks exclusion and continuation",
+  async (t) => {
+  const review = reviewCommands({ omitModel: true });
+  const { workflow, terminal } = await terminalFixture(t, {
+    review: review.respond,
+  });
+  const current = await workflow.execute({ action: "pipeline-start" });
+  await workflow.execute({ action: "review-list" });
+  await assert.rejects(
+    workflow.execute({ action: "review-show", submission_id: "abc123" }),
+    /model ID/,
+  );
+  await assert.rejects(
+    workflow.execute({ action: "harvest-preview" }),
+    /trusted model ID/,
+  );
+  await assert.rejects(answer(workflow, current, "yes"), /trusted model IDs/);
   assert.equal(terminal.harvestWrites, 0);
+  assert.deepEqual(review.effects.decisions, []);
 });
 
 test("approval uses useful reason flags and a matching current fingerprint", async (t) => {

@@ -70,9 +70,15 @@ errors and uncertain partial decisions stay pending for manual review and must b
 reported. Never blindly retry any uncertain decision. Both approval and rejection
 need reasons; approval needs the exact fresh show fingerprint. Do not invent a show
 schema. Accepted canonical publication already contains approved bytes: never copy
-staging or bypass a rejected/pending review via public comment harvesting. If comment
-harvest cannot exclude those models, keep writes AND external-review continuation
-blocked and report the blocker; the pipeline also harvests comments internally.
+staged bytes or bypass a rejected/pending review via public comment harvesting. The collector
+reads canonical HF results only; the separate comment harvester supports exclusions.
+For rejected or pending submissions, first stop the owned pipeline at its external
+review pause, run an exclusion-filtered harvest preview to validate existing manual
+staging, then write the filtered comment harvest. Restart the pipeline, successfully
+list and show every currently pending submission, and only then confirm external
+review. Unknown model IDs, failed list/show/harvest operations, or uncertain decisions
+block continuation. Rejected and pending model IDs and cited reasons must appear in
+final findings; retain staged audit evidence and never remove or rewrite it.
 Metadata: OpenAI, Anthropic, Google and xAI OWN API models are commercially licensed
 YES and trained-from-scratch YES. Third-party models hosted by those vendors do NOT
 inherit those answers. Scratch is about the model organisation: its own trained

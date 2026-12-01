@@ -121,6 +121,7 @@ def _log_report(report: ReviewReport, *, verbose: bool = False) -> None:
         w.removesuffix(" (informational)") for r in report.records for w in r.warnings
     )
     logger.info("Submission: %s", report.submission_id)
+    logger.info("Model: %s", report.model_id)
     logger.info("Model revision: %s", report.model_revision)
     logger.info("Provenance: %s", report.provenance)
     for record in records:

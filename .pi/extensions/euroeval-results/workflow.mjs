@@ -39,7 +39,18 @@ const SAFE_HOSTS = new Set([
   "api.github.com",
   "opensource.org",
 ]);
-const SHELLS = new Set(["bash", "zsh", "sh", "fish", "dash", "ksh"]);
+const SHELLS = new Set([
+  "bash",
+  "zsh",
+  "sh",
+  "fish",
+  "dash",
+  "ksh",
+  "mksh",
+  "tcsh",
+  "csh",
+  "nu",
+]);
 
 /**
  * Create the fixed-action EuroEval results workflow.
@@ -73,9 +84,13 @@ export function createResultsWorkflow({
   let decisionUncertain = false;
   let attempt = null;
   let reviewListed = false;
+  let pausedPipelineStopped = false;
+  let exclusionHarvestWritten = false;
+  let exclusionPreviewSafe = false;
   const reviewedSubmissions = new Set();
   const observedSubmissions = new Set();
   const decisions = new Map();
+  const submissionModels = new Map();
   let lastShown = new Map();
   let listedSubmissions = new Set();
   let findings = [];
@@ -161,9 +176,20 @@ export function createResultsWorkflow({
   }
 
   async function harvest(write) {
-    if (write && (decisionUncertain || reviewFindings().length))
+    if (decisionUncertain)
+      throw new Error("Comment harvest is blocked by an uncertain review decision.");
+    const excluded = excludedReviewModels();
+    if (excluded.unknown.length)
       throw new Error(
-        "Comment harvest writes are blocked by rejected, pending, or uncertain volunteer reviews; the harvester cannot exclude their models safely.",
+        `Cannot safely exclude unresolved submissions without a trusted model ID: ${excluded.unknown.join(", ")}.`,
+      );
+    if (write && excluded.models.length && !pausedPipelineStopped)
+      throw new Error(
+        "Stop the pipeline at its external-review pause before writing the exclusion-filtered comment harvest.",
+      );
+    if (write && excluded.models.length && !exclusionPreviewSafe)
+      throw new Error(
+        "Run an exclusion-filtered harvest preview first to verify existing staging is safe.",
       );
     if (
       write &&
@@ -177,8 +203,14 @@ export function createResultsWorkflow({
       throw new Error(
         "Refusing to write harvested results while any collection pipeline is active.",
       );
+    if (excluded.models.length) {
+      if (write) exclusionHarvestWritten = false;
+      else exclusionPreviewSafe = false;
+    }
     const args = ["run", "src/scripts/harvest.py"];
     if (write) args.push("--write");
+    if (excluded.models.length)
+      args.push("--exclude-models", ...excluded.models);
     const result = await checked("uv", args);
     let report;
     try {
@@ -186,13 +218,16 @@ export function createResultsWorkflow({
     } catch {
       throw new Error("Harvester did not return valid JSON.");
     }
-    if (report?.ok === false) {
+    if (report?.ok !== true) {
+      exclusionPreviewSafe = false;
       const error = new Error(
-        `Harvester reported failure: ${JSON.stringify(report)}`,
+        `Harvester reported failure or omitted its success marker: ${JSON.stringify(report)}`,
       );
       error.details = report;
       throw error;
     }
+    if (!write && excluded.models.length) exclusionPreviewSafe = true;
+    if (write && excluded.models.length) exclusionHarvestWritten = true;
     return report;
   }
 
@@ -222,7 +257,6 @@ export function createResultsWorkflow({
       name,
       "-c",
       project,
-      "exec bash --noprofile --norc",
     ]);
     await tmux(["set-option", "-t", name, "@pi_agent", marker]);
     const pane = await checked("tmux", [
@@ -247,7 +281,7 @@ export function createResultsWorkflow({
 
   async function startWatcher(name) {
     // Watch only this marked session and close it after 60s of verified idle shell.
-    const script = `session=$1 marker=$2; idle_since=; while tmux has-session -t "$session" 2>/dev/null; do marked=$(tmux show-option -qv -t "$session" @pi_agent 2>/dev/null); [[ $marked == "$marker" ]] || exit 0; attached=$(tmux display-message -pt "$session" '#{session_attached}' 2>/dev/null) || exit 0; panes=$(tmux list-panes -s -t "$session" -F '#{pane_pid} #{pane_current_command}' 2>/dev/null) || exit 0; idle=1; [[ $attached == 0 && -n $panes ]] || idle=0; while read -r pid shell; do case $shell in sh|bash|zsh|fish|dash|ksh) ;; *) idle=0;; esac; status=$(ps -p "$pid" -o pgid= -o tpgid= -o comm=) || idle=0; read -r pgid fg comm <<< "$status"; [[ $pgid == "$fg" && \${comm##*/} == "$shell" ]] || idle=0; pgrep -P "$pid" >/dev/null 2>&1; [[ $? == 1 ]] || idle=0; done <<< "$panes"; if [[ $idle == 1 ]]; then [[ -n $idle_since ]] || idle_since=$SECONDS; if (( SECONDS-idle_since >= 60 )); then tmux kill-session -t "$session"; exit 0; fi; else idle_since=; fi; sleep 5; done`;
+    const script = `session=$1 marker=$2; idle_since=; while tmux has-session -t "$session" 2>/dev/null; do marked=$(tmux show-option -qv -t "$session" @pi_agent 2>/dev/null); [[ $marked == "$marker" ]] || exit 0; attached=$(tmux display-message -pt "$session" '#{session_attached}' 2>/dev/null) || exit 0; panes=$(tmux list-panes -s -t "$session" -F '#{pane_pid} #{pane_current_command}' 2>/dev/null) || exit 0; idle=1; [[ $attached == 0 && -n $panes ]] || idle=0; while read -r pid shell; do case $shell in sh|bash|zsh|fish|dash|ksh|mksh|tcsh|csh|nu) ;; *) idle=0;; esac; status=$(ps -p "$pid" -o pgid= -o tpgid= -o comm=) || idle=0; read -r pgid fg comm <<< "$status"; comm=\${comm##*/}; comm=\${comm#-}; [[ $pgid == "$fg" && $comm == "$shell" ]] || idle=0; pgrep -P "$pid" >/dev/null 2>&1; [[ $? == 1 ]] || idle=0; done <<< "$panes"; if [[ $idle == 1 ]]; then [[ -n $idle_since ]] || idle_since=$SECONDS; if (( SECONDS-idle_since >= 60 )); then tmux has-session -t "$session" 2>/dev/null || exit 0; tmux show-option -qv -t "$session" @pi_agent 2>/dev/null | grep -Fxq "$marker" || exit 0; tmux kill-session -t "$session"; exit 0; fi; else idle_since=; fi; sleep 5; done`;
     const child = exec("bash", ["-c", script, "watcher", name, marker], {
       cwd: project,
       stdio: "ignore",
@@ -364,6 +398,7 @@ export function createResultsWorkflow({
     const commandText = `EUROEVAL_RESULTS_LOCAL_REVIEW=1 EUROEVAL_RESULTS_REPORT_PATH=${shellQuote(collectorReport)} make leaderboards; printf '\\n${attempt}:%s\\n' "$?"`;
     ownedPipeline = true;
     await sendOwned(name, commandText);
+    pausedPipelineStopped = false;
     await startWatcher(name);
     // A shell may still be idle just after send-keys; wait for the launch.
     const outcome = await waitForPrompt(10000);
@@ -466,6 +501,7 @@ export function createResultsWorkflow({
     do {
       if ((await foreground(name)).idle) {
         ownedPipeline = false;
+        pausedPipelineStopped = true;
         attempt = null;
         return { state: "stopped-paused", session: name };
       }
@@ -523,12 +559,18 @@ export function createResultsWorkflow({
     const fingerprint = output.match(
       /^Approval plan fingerprint:\s*([a-f0-9]{32,128})$/im,
     )?.[1];
-    if (!fingerprint || !output.split("\n").includes(`Submission: ${sid}`))
+    const modelId = output.match(/^Model: ([^\r\n]+)$/m)?.[1];
+    if (
+      !fingerprint ||
+      !modelId ||
+      !output.split("\n").includes(`Submission: ${sid}`)
+    )
       throw new Error(
         "Review show lacked the documented submission and approval-plan markers; no decision is permitted.",
       );
     reviewedSubmissions.add(sid);
-    lastShown.set(sid, { fingerprint, output, at: Date.now() });
+    submissionModels.set(sid, exclusionModelId(modelId));
+    lastShown.set(sid, { fingerprint, output, at: Date.now(), modelId });
     return { submission_id: sid, output, fingerprint: fingerprint ?? null };
   }
 
@@ -610,6 +652,7 @@ export function createResultsWorkflow({
     decisions.set(sid, {
       outcome: action === "review-approve" ? "accepted" : "rejected",
       reasons: input.reasons,
+      modelId: submissionModels.get(sid),
     });
     lastShown.delete(sid);
     return {
@@ -855,14 +898,24 @@ export function createResultsWorkflow({
       throw new Error(
         "List and show every pending submission before confirming review.",
       );
-    if (
-      current.prompt_kind === "external-review" &&
-      input.answer === "yes" &&
-      reviewFindings().length
-    )
-      throw new Error(
-        "Pipeline continuation is blocked by rejected or pending reviews: its internal comment harvesting cannot safely exclude their models. Leave these reviews for manual follow-up.",
-      );
+    if (current.prompt_kind === "external-review" && input.answer === "yes") {
+      const excluded = excludedReviewModels();
+      if (excluded.unknown.length)
+        throw new Error(
+          `External review cannot continue without trusted model IDs for: ${excluded.unknown.join(", ")}.`,
+        );
+      if (excluded.models.length && !exclusionHarvestWritten)
+        throw new Error(
+          "For rejected or pending reviews, stop at the pause, verify/write the exclusion-filtered comment harvest, restart the pipeline, and list/show all currently pending submissions before confirming.",
+        );
+      if (
+        !reviewListed ||
+        [...listedSubmissions].some((sid) => !reviewedSubmissions.has(sid))
+      )
+        throw new Error(
+          "List and show every pending submission before confirming review.",
+        );
+    }
     const value = {
       yes: "y",
       no: "n",
@@ -1089,13 +1142,30 @@ export function createResultsWorkflow({
     };
   }
 
+  function excludedReviewModels() {
+    const ids = new Set([...observedSubmissions, ...decisions.keys()]);
+    const models = new Set();
+    const unknown = [];
+    for (const sid of ids) {
+      if (decisions.get(sid)?.outcome === "accepted") continue;
+      const model = submissionModels.get(sid) ?? decisions.get(sid)?.modelId;
+      if (!model) unknown.push(sid);
+      else models.add(model);
+    }
+    return { models: [...models].sort(), unknown };
+  }
+
   function reviewFindings() {
     const ids = new Set([...observedSubmissions, ...decisions.keys()]);
     return [...ids].flatMap((sid) => {
       const decision = decisions.get(sid);
       if (decision?.outcome === "accepted") return [];
+      const model =
+        decision?.modelId ?? submissionModels.get(sid) ?? "unknown model";
+      const rationale = decision?.reasons?.join("; ")
+        ?? "No terminal decision recorded; manual review is required";
       return [
-        `Volunteer submission ${sid}: ${decision?.outcome ?? "pending manual review"}${decision?.reasons ? `; ${decision.reasons.join("; ")}` : ""}. Staged audit evidence retained.`,
+        `Volunteer submission ${sid} (${model}): ${decision?.outcome ?? "pending manual review"}; ${rationale}. Staged audit evidence retained.`,
       ];
     });
   }
@@ -1146,6 +1216,10 @@ function plainModelId(value) {
     .trim()
     .replace(/^<a\s[^>]*>(.*?)<\/a>$/i, "$1")
     .replace(/\s*\((?:zero-shot|val)(?:,\s*(?:zero-shot|val))*\)$/, "");
+}
+
+function exclusionModelId(value) {
+  return plainModelId(value).split(/[@#]/, 1)[0].toLowerCase();
 }
 function cleanOutput(text) {
   return stripVTControlCharacters(text)
