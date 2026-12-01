@@ -19,10 +19,15 @@ def test_canonical_duplicates_conflicts_and_canaries_are_not_staged(
     results = tmp_path / "results"
     results.mkdir()
     (results / "canonical.json").write_text(json.dumps(canonical))
-    conflict = {**canonical, "results": {"accuracy": 0.7}}
-    github = GitHub(issue=_issue(), comments=[{"id": 1, "body": json.dumps(conflict)}])
+    github = GitHub(issue=_issue(), comments=[{"id": 1, "body": json.dumps(canonical)}])
     _configure(monkeypatch, github)
+    duplicate = harvest.collect_results(write=True, repo_root=tmp_path)
+    assert duplicate["ok"] is True
+    assert duplicate["written"] == 0
+    assert not (tmp_path / "new_results.jsonl").exists()
 
+    conflict = {**canonical, "results": {"accuracy": 0.7}}
+    github.comments = [{"id": 2, "body": json.dumps(conflict)}]
     report = harvest.collect_results(write=True, repo_root=tmp_path)
     assert report["ok"] is True
     assert report["conflicts"]
@@ -250,6 +255,52 @@ def test_invalid_attachment_and_unsafe_result_url_block_all_writes(
     redirected = harvest.collect_results(write=True, repo_root=tmp_path)
     assert redirected["ok"] is False
     assert not (tmp_path / "new_results.jsonl").exists()
+
+
+def test_invalid_identity_staging_and_deleted_staging_fail_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reject malformed identities/staging and never recreate deleted staging."""
+    invalid = _record()
+    eval_library = invalid["eval_library"]
+    assert isinstance(eval_library, dict)
+    details = eval_library["additional_details"]
+    assert isinstance(details, dict)
+    details["validation_split"] = "not-a-boolean"
+    github = GitHub(issue=_issue(), comments=[{"id": 1, "body": json.dumps(invalid)}])
+    _configure(monkeypatch, github)
+    malformed_identity = harvest.collect_results(write=True, repo_root=tmp_path)
+    assert malformed_identity["ok"] is False
+    assert not (tmp_path / "new_results.jsonl").exists()
+
+    valid = _record()
+    github.comments = [{"id": 2, "body": json.dumps(valid)}]
+    staging = tmp_path / "new_results.jsonl"
+    staging.write_text("invalid staging\n")
+    invalid_staging = harvest.collect_results(write=True, repo_root=tmp_path)
+    assert invalid_staging["ok"] is False
+    assert staging.read_text() == "invalid staging\n"
+
+    staging.write_text(json.dumps(_record()) + "\n")
+    different_identity = _record(few_shot=True)
+    github.comments = [{"id": 3, "body": json.dumps(different_identity)}]
+    original_run = github.run
+
+    def deleting_run(command: list[str], **kwargs: object) -> SimpleNamespace:
+        """Delete staging after discovery to exercise the write-time check.
+
+        Returns:
+            The GitHub adapter's response for the intercepted command.
+        """
+        response = original_run(command, **kwargs)
+        if command[0] == "gh" and "/comments?" in command[4]:
+            staging.unlink()
+        return response
+
+    monkeypatch.setattr(harvest.subprocess, "run", deleting_run)
+    deleted = harvest.collect_results(write=True, repo_root=tmp_path)
+    assert deleted["ok"] is False
+    assert not staging.exists()
 
 
 def test_invalid_selected_issue_and_malformed_candidate_fail_closed(
