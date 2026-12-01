@@ -13,12 +13,12 @@ function fixture() {
   const root = mkdtempSync(join(tmpdir(), "euroeval-launcher-"));
   temporary.push(root);
   mkdirSync(join(root, ".pi/extensions/euroeval-results"), { recursive: true });
+  mkdirSync(join(root, ".pi/euroeval-results"), { recursive: true });
   copyFileSync(source, join(root, ".pi/extensions/euroeval-results/run.mjs"));
   return root;
 }
 
-function executable(root, name, contents) {
-  const bin = join(root, "bin");
+function executable(bin, name, contents) {
   mkdirSync(bin, { recursive: true });
   const path = join(bin, name);
   writeFileSync(path, contents, { mode: 0o700 });
@@ -75,8 +75,9 @@ test("does not accept stale completion when worker exits without writing this ru
 
 test("cleans its lock and writes a failed report when the worker cannot spawn", () => {
   const root = fixture();
-  const bin = executable(root, "pgrep", "#!/bin/sh\nexit 1\n");
-  const result = invoke(root, [], { path: bin });
+  const bin = join(root, "bin");
+  executable(bin, "pgrep", "#!/bin/sh\nexit 1\n");
+  const result = invoke(root, [], { path: bin, values: { PATH: bin } });
   assert.equal(result.status, 1);
   assert.match(result.stdout, /failed/);
   assert.equal(readdirSync(join(root, ".pi/euroeval-results")).includes("run.lock"), false);

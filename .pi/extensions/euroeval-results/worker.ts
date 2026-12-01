@@ -36,7 +36,7 @@ const Parameters = Type.Object(
     answer: Type.Optional(
       Type.Union([Type.Literal("yes"), Type.Literal("no")]),
     ),
-    text: optional(Type.String({ maxLength: 1000 })),
+    text: Type.Optional(Type.String({ maxLength: 1000 })),
     findings: Type.Optional(
       Type.Array(Type.String({ maxLength: 1000 }), { maxItems: 100 }),
     ),

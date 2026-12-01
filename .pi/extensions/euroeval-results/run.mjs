@@ -290,7 +290,7 @@ async function run(model) {
     logFd = openSync(logPath, "a", 0o600);
     const args = [
       "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates",
-      "--tools", "euroeval_results_step", "-e", WORKER, "-p", "--no-session", "--trust",
+      "--tools", "euroeval_results_step", "-e", WORKER, "-p", "--no-session", "--approve",
     ];
     if (model) args.push("--model", model);
     args.push(workerPrompt(runId));
