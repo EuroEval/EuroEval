@@ -2,8 +2,10 @@
 
 import io
 import json
+from http.client import HTTPMessage
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.request import HTTPRedirectHandler, Request
 
 import harvest
 import pytest
@@ -216,6 +218,37 @@ def test_invalid_attachment_and_unsafe_result_url_block_all_writes(
     )
     invalid_utf8 = harvest.collect_results(write=True, repo_root=tmp_path)
     assert invalid_utf8["ok"] is False
+    assert not (tmp_path / "new_results.jsonl").exists()
+
+    class RedirectingOpener:
+        def __init__(self, handlers: tuple[HTTPRedirectHandler, ...]) -> None:
+            """Retain the production redirect policy installed on the opener."""
+            self.handler = handlers[0]
+
+        def open(self, request: Request, *, timeout: int) -> io.BytesIO:
+            """Model an attachment host redirecting to an untrusted destination.
+
+            Raises:
+                AssertionError: If the redirect policy unexpectedly permits the URL.
+            """
+            del timeout
+            self.handler.redirect_request(
+                request,
+                io.BytesIO(),
+                302,
+                "Found",
+                HTTPMessage(),
+                "https://evil.example/redirected.json",
+            )
+            raise AssertionError("unsafe redirect unexpectedly succeeded")
+
+    monkeypatch.setattr(
+        harvest.urllib.request,
+        "build_opener",
+        lambda *handlers: RedirectingOpener(handlers),
+    )
+    redirected = harvest.collect_results(write=True, repo_root=tmp_path)
+    assert redirected["ok"] is False
     assert not (tmp_path / "new_results.jsonl").exists()
 
 
