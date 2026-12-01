@@ -396,7 +396,6 @@ def test_bulk_precondition_mismatch_never_overwrites(tmp_path: Path) -> None:
     api = BulkApi()
     records = bulk_records(count=501)
     path = identity_to_path(identity_from_eee_record(json.loads(records[0]))).as_posix()
-    metadata_calls = 0
     metadata = api.get_bucket_paths_info
 
     def race_metadata(bucket_id: str, paths: list[str], *, token: str) -> list[object]:
@@ -405,9 +404,9 @@ def test_bulk_precondition_mismatch_never_overwrites(tmp_path: Path) -> None:
         Returns:
             The fresh metadata response after the mutation.
         """
-        nonlocal metadata_calls
-        metadata_calls += 1
-        if metadata_calls == 3:
+        # Initial discovery covers every candidate; the bounded lookup before
+        # the first write must see a concurrently created predecessor.
+        if len(paths) < len(records) and api.upload_calls == 0:
             api.objects[path] = _record(version="9.0.0")
         return metadata(bucket_id=bucket_id, paths=paths, token=token)
 
@@ -428,9 +427,17 @@ def test_bulk_publication_request_budget(tmp_path: Path, count: int) -> None:
     with publisher.session() as session:
         assert session.publish(records=records) == count
     batches = (count + 499) // 500
+    metadata_batches = (count + 999) // 1000
     assert api.upload_calls == batches
-    assert len(api.events) == 4 * batches
-    assert max(len(paths) for _, paths in api.events) <= 500
+    assert len(api.events) == metadata_batches + 3 * batches
+    assert (
+        max(len(paths) for operation, paths in api.events if operation == "metadata")
+        <= 1000
+    )
+    assert (
+        max(len(paths) for operation, paths in api.events if operation != "metadata")
+        <= 500
+    )
     assert len(api.objects) == count
     assert api.downloaded_bytes == 0
     assert api.downloaded_files == 0
@@ -443,7 +450,7 @@ def test_bulk_publication_request_budget(tmp_path: Path, count: int) -> None:
     # Reconstructed publisher must still fetch fresh metadata, but no bodies.
     with bulk_publisher(tmp_path=tmp_path, api=api).session() as session:
         assert session.publish(records=records) == 0
-    assert len(api.events) == batches
+    assert len(api.events) == metadata_batches
     assert all(operation == "metadata" for operation, _ in api.events)
 
 
@@ -473,7 +480,7 @@ def test_bulk_sleep_adapter_comparison(
     serial_seconds = time.perf_counter() - started
     serial_requests = len(serial_api.events)
     assert serial_requests == 3 * count
-    assert bulk_requests == 4 * ((count + 499) // 500)
+    assert bulk_requests == (count + 999) // 1000 + 3 * ((count + 499) // 500)
     assert api.downloaded_bytes == 0
     assert api.downloaded_files == 0
     assert bulk_requests * 2 < 900
@@ -1545,8 +1552,12 @@ def test_replacement_request_budget(tmp_path: Path, count: int) -> None:
         )
     batches = (count + 499) // 500
     assert api.upload_calls == 2 * batches
-    assert len(api.events) == 9 * batches
-    assert max(len(paths) for _, paths in api.events) <= 500
+    metadata_batches = (count + 999) // 1000
+    assert len(api.events) == 2 * metadata_batches + 7 * batches
+    assert all(
+        len(paths) <= (1000 if operation == "metadata" else 500)
+        for operation, paths in api.events
+    )
     assert (len(api.events)) * 2 < 900
 
 

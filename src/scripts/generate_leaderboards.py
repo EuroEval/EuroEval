@@ -11,6 +11,7 @@ from pathlib import Path
 
 import click
 from dotenv import load_dotenv
+from tqdm.auto import tqdm
 from yaml import safe_load
 
 from euroeval.string_utils import split_model_id
@@ -37,12 +38,10 @@ from leaderboards.leaderboard_generation import (
     prepare_leaderboard_results,
 )
 from leaderboards.leaderboard_visibility import leaderboard_should_be_shown
+from leaderboards.progress import action_progress
 from leaderboards.records import plain_model_id
 from leaderboards.result_conflict_prompt import resolve_result_interactively
-from leaderboards.result_loading import (
-    load_raw_results,
-    reset_leaderboard_result_filter,
-)
+from leaderboards.result_loading import reset_leaderboard_result_filter
 from leaderboards.result_processing import (
     configure_canary_result_filter,
     process_results,
@@ -150,12 +149,13 @@ def main(
             trained_from_scratch_patterns=TRAINED_FROM_SCRATCH_PATTERNS,
             upload_to_bucket=upload,
             conflict_resolver=resolve_result_interactively,
+            backup_offsite=False,
         )
     else:
-        configure_canary_result_filter()
-        processed_records = load_raw_results()
+        processed_records = configure_canary_result_filter(backup_offsite=False)
 
-    prepared_results = prepare_leaderboard_results(results=processed_records)
+    with action_progress(description="Preparing leaderboard result scopes"):
+        prepared_results = prepare_leaderboard_results(results=processed_records)
 
     # Offer to refresh the core-model list if it hasn't been touched in
     # over a month. Doing this inside `generate_leaderboards` keeps it on
@@ -169,7 +169,9 @@ def main(
 
     # Monolingual leaderboards are derived directly from the lib: one per
     # language that has at least one official leaderboard dataset.
-    for language in languages_with_official_datasets():
+    for language in tqdm(
+        languages_with_official_datasets(), desc="Generating language leaderboards"
+    ):
         generate_leaderboard(
             leaderboard_name=language,
             language_names=[language],
@@ -180,7 +182,10 @@ def main(
         )
     # Multilingual leaderboards stay yaml-configured since they encode a
     # curated grouping (e.g. Scandinavian, Slavic).
-    for config_path in sorted(LEADERBOARD_CONFIGS_DIR.glob("*.yaml")):
+    for config_path in tqdm(
+        sorted(LEADERBOARD_CONFIGS_DIR.glob("*.yaml")),
+        desc="Generating configured leaderboards",
+    ):
         with config_path.open(mode="r") as f:
             config = safe_load(stream=f)
         generate_leaderboard(
@@ -193,19 +198,20 @@ def main(
         )
 
     # Keep the frontend's task -> metric-names map in sync with euroeval.
-    generate_task_metrics()
+    with action_progress(description="Finalising leaderboard manifests"):
+        generate_task_metrics()
 
-    # Keep the HF Space's model list in sync so it shows up on model cards.
-    generate_model_list()
+        # Keep the HF Space's model list in sync so it shows up on model cards.
+        generate_model_list()
 
-    # Let the frontend know which category tabs have ranked models, without
-    # it having to load each category's leaderboard before deciding.
-    generate_category_ranked()
+        # Let the frontend know which category tabs have ranked models, without
+        # it having to load each category's leaderboard before deciding.
+        generate_category_ranked()
 
     # Snapshot the (possibly updated) results to the backup directory,
     # rotating out oldest backups to keep total size under the cap.
     try:
-        backup_results()
+        backup_results(offsite=True)
     except OSError as exc:  # pCloud unavailable / disk full / etc.
         logger.warning(f"Results backup failed: {exc}")
     finally:

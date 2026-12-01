@@ -18,6 +18,7 @@ from leaderboards.backup import (
     _remove_archived_local,
     _validate_results,
     _write_snapshot,
+    archive_results_snapshot,
     backup_results,
     restore_from_backup_if_missing,
 )
@@ -303,6 +304,52 @@ class TestArchiveOffsite:
 class TestBackupResultsIntegration:
     """Integration tests for backup_results with tree structure results."""
 
+    def test_already_archived_snapshot_is_not_uploaded_again(
+        self, tmp_path: Path
+    ) -> None:
+        """An unchanged snapshot already in the Archive needs no re-upload."""
+        results = tmp_path / "results"
+        model_dir = results / "model"
+        model_dir.mkdir(parents=True)
+        (model_dir / "record.json").write_text(
+            json.dumps(_create_eee_record()), encoding="utf-8"
+        )
+        backups = tmp_path / "backups"
+        with (
+            patch("leaderboards.backup.RESULTS_DIR", results),
+            patch("leaderboards.backup.BACKUPS_DIR", backups),
+            patch("leaderboards.backup.BACKUPS_MAX_BYTES", 10**9),
+        ):
+            snapshot = backup_results(source=results, offsite=False)
+            assert snapshot is not None
+            listing = json.dumps(
+                {
+                    "Files": [
+                        {
+                            "Name": snapshot.name,
+                            "Size": snapshot.stat().st_size,
+                            "Modified": 1,
+                        }
+                    ]
+                }
+            )
+            with (
+                patch("leaderboards.backup.shutil.which", return_value="jotta-cli"),
+                patch(
+                    "leaderboards.backup.subprocess.run",
+                    return_value=MagicMock(returncode=0, stdout=listing, stderr=""),
+                ) as run,
+            ):
+                assert backup_results(source=results, offsite=True) is None
+
+        assert all(command.args[0][1] == "ls" for command in run.call_args_list)
+        assert snapshot.is_file()
+
+    def test_archive_snapshot_rejects_missing_local_copy(self, tmp_path: Path) -> None:
+        """The offsite interface cannot claim success without a local archive."""
+        with pytest.raises(FileNotFoundError):
+            archive_results_snapshot(backup_path=tmp_path / "missing.tar.gz")
+
     def test_backup_results_with_raw_results_no_precious_metadata(
         self, temp_results_dir: Path, tmp_path: Path
     ) -> None:
@@ -336,6 +383,90 @@ class TestBackupResultsIntegration:
             backup_path = backup_results(source=temp_results_dir)
             assert backup_path is not None
             assert backup_path.exists()
+
+    def test_offsite_false_keeps_local_snapshot_without_upload(
+        self, tmp_path: Path
+    ) -> None:
+        """Local recovery remains available when offsite upload is disabled."""
+        results = tmp_path / "results"
+        model_dir = results / "model"
+        model_dir.mkdir(parents=True)
+        (model_dir / "record.json").write_text(
+            json.dumps(_create_eee_record()), encoding="utf-8"
+        )
+        backups = tmp_path / "backups"
+        with (
+            patch("leaderboards.backup.RESULTS_DIR", results),
+            patch("leaderboards.backup.BACKUPS_DIR", backups),
+            patch("leaderboards.backup.BACKUPS_MAX_BYTES", 10**9),
+        ):
+            snapshot = backup_results(source=results, offsite=False)
+
+        assert snapshot is not None
+        assert snapshot.is_file()
+
+    def test_recovery_snapshot_is_archived_on_final_run_without_recompression(
+        self, tmp_path: Path
+    ) -> None:
+        """An unchanged recovery snapshot can be uploaded on the final run."""
+        results = tmp_path / "results"
+        model_dir = results / "model"
+        model_dir.mkdir(parents=True)
+        (model_dir / "record.json").write_text(
+            json.dumps(_create_eee_record()), encoding="utf-8"
+        )
+        backups = tmp_path / "backups"
+        with (
+            patch("leaderboards.backup.RESULTS_DIR", results),
+            patch("leaderboards.backup.BACKUPS_DIR", backups),
+            patch("leaderboards.backup.BACKUPS_MAX_BYTES", 10**9),
+            patch(
+                "leaderboards.backup.archive_results_snapshot", return_value=True
+            ) as archive,
+            patch(
+                "leaderboards.backup.subprocess.run",
+                return_value=MagicMock(returncode=0, stdout='{"Files": []}', stderr=""),
+            ),
+        ):
+            recovery_snapshot = backup_results(source=results, offsite=False)
+            assert recovery_snapshot is not None
+            final_snapshot = backup_results(source=results, offsite=True)
+
+        assert final_snapshot is None
+        assert list(backups.glob("results_*.tar.gz")) == [recovery_snapshot]
+        archive.assert_called_once_with(backup_path=recovery_snapshot)
+
+    def test_unchanged_snapshot_retries_failed_offsite_archive(
+        self, tmp_path: Path
+    ) -> None:
+        """A failed upload is retried when unchanged results are backed up."""
+        results = tmp_path / "results"
+        model_dir = results / "model"
+        model_dir.mkdir(parents=True)
+        (model_dir / "record.json").write_text(
+            json.dumps(_create_eee_record()), encoding="utf-8"
+        )
+        backups = tmp_path / "backups"
+        with (
+            patch("leaderboards.backup.RESULTS_DIR", results),
+            patch("leaderboards.backup.BACKUPS_DIR", backups),
+            patch("leaderboards.backup.BACKUPS_MAX_BYTES", 10**9),
+            patch(
+                "leaderboards.backup.archive_results_snapshot",
+                side_effect=[False, True],
+            ) as archive,
+            patch(
+                "leaderboards.backup.subprocess.run",
+                return_value=MagicMock(returncode=0, stdout='{"Files": []}', stderr=""),
+            ),
+        ):
+            snapshot = backup_results(source=results, offsite=True)
+            retry_result = backup_results(source=results, offsite=True)
+
+        assert snapshot is not None
+        assert retry_result is None
+        assert archive.call_count == 2
+        assert snapshot.is_file()
 
 
 def _create_eee_record(

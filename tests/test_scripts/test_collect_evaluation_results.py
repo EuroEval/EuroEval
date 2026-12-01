@@ -26,6 +26,7 @@ class FakeHfApi:
     """In-memory adapter for canonical result-bucket operations."""
 
     objects: dict[str, bytes] = {}
+    listed_prefixes: list[str | None] = []
 
     def batch_bucket_files(
         self,
@@ -70,10 +71,15 @@ class FakeHfApi:
                 destination.write_bytes(self.objects[name])
 
     def list_bucket_tree(
-        self, bucket_id: str, prefix: str, recursive: bool, token: str
+        self,
+        bucket_id: str,
+        prefix: str | None = None,
+        recursive: bool = False,
+        token: str | None = None,
     ) -> list[object]:
-        """Return no entries for test setups that do not seed a bucket."""
-        del bucket_id, prefix, recursive, token
+        """Return entries under the requested SDK prefix."""
+        del bucket_id, recursive, token
+        self.listed_prefixes.append(prefix)
         return []
 
     def sync_bucket(
@@ -180,6 +186,7 @@ class PreflightReviewer:
 def clear_bucket_adapter() -> None:
     """Keep each test's in-memory bucket isolated."""
     FakeHfApi.objects.clear()
+    FakeHfApi.listed_prefixes.clear()
 
 
 @pytest.mark.parametrize(
@@ -722,6 +729,49 @@ def test_main_pauses_before_harvesting(monkeypatch: pytest.MonkeyPatch) -> None:
     assert callback(force=False) is None
 
 
+def test_pending_upload_leaves_unrelated_alias_for_full_retry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Unstaged aliases stay untouched until their predecessor is checkpointed."""
+    results_dir = tmp_path / "results"
+    alias_record = _ranked_collector_record()
+    alias_identity = identity_from_eee_record(alias_record)
+    canonical_path = results_dir / identity_to_path(alias_identity)
+    canonical_path.parent.mkdir(parents=True)
+    original = (json.dumps(alias_record, indent=2) + "\n").encode()
+    canonical_path.write_bytes(original)
+
+    richer_alias = json.loads(json.dumps(alias_record))
+    richer_alias["model_info"]["additional_details"] = {"open": True}
+    alias_path = results_dir / "unrelated" / "alias.json"
+    alias_path.parent.mkdir()
+    alias_path.write_text(json.dumps(richer_alias), encoding="utf-8")
+
+    pending = _ranked_collector_record()
+    pending["model_info"] = {"id": "other/model"}
+    staging = tmp_path / "staged.jsonl"
+    staging.write_text(json.dumps(pending), encoding="utf-8")
+    monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results_dir)
+    _enable_real_collector_publisher(monkeypatch=monkeypatch, tmp_path=tmp_path)
+    FakeHfApi.objects = {identity_to_path(alias_identity).as_posix(): original}
+
+    assert collect_evaluation_results.upload_results_to_hf(
+        new_results_path=staging, pending_lines=[json.dumps(pending)]
+    )
+    assert canonical_path.read_bytes() == original
+
+    full_staging = tmp_path / "full.jsonl"
+    full_staging.write_text("", encoding="utf-8")
+    assert collect_evaluation_results.upload_results_to_hf(
+        new_results_path=full_staging
+    )
+    history = f"_history/{hashlib.sha256(original).hexdigest()}.bin"
+    assert FakeHfApi.objects[history] == original
+    assert json.loads(FakeHfApi.objects[identity_to_path(alias_identity).as_posix()])[
+        "model_info"
+    ]["additional_details"] == {"open": True}
+
+
 @pytest.mark.parametrize("exception", [EOFError, KeyboardInterrupt])
 def test_preflight_cancellation_stops_before_staging(
     monkeypatch: pytest.MonkeyPatch, exception: type[BaseException]
@@ -1062,6 +1112,43 @@ def test_public_upload_accepts_multiple_new_identity_candidates_without_proof(
     assert len([name for name in FakeHfApi.objects if name.endswith(".json")]) == 2
 
 
+@pytest.mark.parametrize("field", ["validation_split", "few_shot"])
+def test_public_upload_preserves_nullable_identity_flags(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, field: str
+) -> None:
+    """Staging and publication retain distinct unknown, false, and true flags."""
+    results_dir = tmp_path / "results"
+    records = []
+    for flag in (None, False, True):
+        record = _ranked_collector_record()
+        library = t.cast(dict[str, object], record["eval_library"])
+        details = t.cast(dict[str, object], library["additional_details"])
+        details[field] = flag
+        records.append(record)
+    lines = [json.dumps(record) for record in records]
+    staging = tmp_path / "incoming.jsonl"
+    staging.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results_dir)
+    _enable_real_collector_publisher(monkeypatch=monkeypatch, tmp_path=tmp_path)
+
+    assert collect_evaluation_results.upload_results_to_hf(
+        new_results_path=staging, pending_lines=lines
+    )
+
+    expected = sorted(json.dumps(record, sort_keys=True) for record in records)
+    staged = [json.loads(line) for line in staging.read_text().splitlines()]
+    local = [json.loads(path.read_bytes()) for path in results_dir.glob("*/*.json")]
+    published = [
+        json.loads(body)
+        for name, body in FakeHfApi.objects.items()
+        if name.endswith(".json")
+    ]
+    for actual in (staged, local, published):
+        assert (
+            sorted(json.dumps(record, sort_keys=True) for record in actual) == expected
+        )
+
+
 def test_public_upload_reapproves_final_winner_after_multiple_contenders(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1188,7 +1275,9 @@ def test_staged_resolved_winner_is_not_reloaded_with_rejected_contender(
     monkeypatch.setattr(collect_evaluation_results, "NEW_RESULTS_PATH", default_staging)
     monkeypatch.setattr(result_loading, "RESULTS_DIR", results_dir)
     monkeypatch.setattr(result_loading, "NEW_RESULTS_PATH", staging)
-    monkeypatch.setattr(result_loading, "_sync_results_from_bucket", lambda: None)
+    monkeypatch.setattr(
+        result_loading, "_sync_results_from_bucket", lambda **_kwargs: None
+    )
     _enable_real_collector_publisher(monkeypatch=monkeypatch, tmp_path=tmp_path)
     resolver = collect_evaluation_results.resolve_result_interactively
     monkeypatch.setattr(
@@ -1216,6 +1305,68 @@ def test_staged_resolved_winner_is_not_reloaded_with_rejected_contender(
     assert len(records) == 1
     assert records[0]["evaluation_results"] == stored["evaluation_results"]
     assert not staging.exists()
+
+
+def test_staged_upload_publishes_only_requested_result_identities(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A collector upload leaves unrelated local-only results unpublished."""
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    requested = _ranked_collector_record(score=0.7)
+    requested_line = json.dumps(requested, separators=(",", ":"))
+    for index in range(25):
+        unrelated = _ranked_collector_record(score=float(index))
+        library = t.cast(dict[str, object], unrelated["eval_library"])
+        details = t.cast(dict[str, object], library["additional_details"])
+        details["dataset"] = f"unrelated-{index}"
+        path = results_dir / identity_to_path(identity_from_eee_record(unrelated))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(unrelated), encoding="utf-8")
+
+    incoming = tmp_path / "incoming.jsonl"
+    incoming.write_text(requested_line + "\n", encoding="utf-8")
+    monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results_dir)
+    _enable_real_collector_publisher(monkeypatch=monkeypatch, tmp_path=tmp_path)
+
+    assert collect_evaluation_results.upload_results_to_hf(
+        new_results_path=incoming, pending_lines=[requested_line]
+    )
+
+    requested_path = identity_to_path(identity_from_eee_record(requested)).as_posix()
+    assert set(FakeHfApi.objects) == {requested_path}
+    assert json.loads(FakeHfApi.objects[requested_path]) == requested
+
+
+def test_standalone_upload_includes_unstaged_local_results(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Standalone publication includes local identities absent from staging."""
+    results_dir = tmp_path / "results"
+    first = _ranked_collector_record()
+    unrelated = _ranked_collector_record()
+    unrelated["model_info"] = {"id": "unrelated/model"}
+    for record in (first, unrelated):
+        identity = identity_from_eee_record(record)
+        assert identity is not None
+        path = results_dir / identity_to_path(identity)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record), encoding="utf-8")
+
+    incoming_path = tmp_path / "incoming.jsonl"
+    incoming_path.write_text(json.dumps(first), encoding="utf-8")
+    monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results_dir)
+    _enable_real_collector_publisher(monkeypatch=monkeypatch, tmp_path=tmp_path)
+
+    assert collect_evaluation_results.upload_results_to_hf(
+        new_results_path=incoming_path
+    )
+
+    for record in (first, unrelated):
+        identity = identity_from_eee_record(record)
+        assert identity is not None
+        path = identity_to_path(identity).as_posix()
+        assert json.loads(FakeHfApi.objects[path]) == record
 
 
 @pytest.mark.parametrize(

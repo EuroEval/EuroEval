@@ -25,6 +25,7 @@ from .constants import HF_RESULTS_BUCKET, RESULTS_DIR
 from .contamination_canary import process_contamination_canaries
 from .evaluation_common import resolve_hf_token
 from .model_metadata import add_missing_entries, fix_metadata, record_is_valid
+from .progress import action_progress
 from .record_fields import deduplicate_records
 from .records import get_model_name
 from .result_conflicts import ConflictChoice, ConflictDecision, resolve_result_conflict
@@ -44,16 +45,27 @@ from .result_loading import (
 logger = logging.getLogger(__name__)
 
 
-def configure_canary_result_filter() -> None:
+def configure_canary_result_filter(
+    *, backup_offsite: bool = True
+) -> list[dict[str, t.Any]]:
     """Score stored canary evidence and configure leaderboard-only filtering.
 
     This is used when callers intentionally skip ordinary result processing but still
     need auxiliary records and positively detected models excluded from generated
-    leaderboards.
+    leaderboards. Returns the same filtered records that a subsequent leaderboard read
+    would expose, avoiding a second sync/discovery pass.
+
+    Args:
+        backup_offsite:
+            Whether the initial recovery snapshot is also archived offsite. Standalone
+            callers retain the historical offsite behaviour.
+
+    Returns:
+        Loaded records with auxiliary records and excluded models removed.
     """
     reset_leaderboard_result_filter()
-    records = load_raw_results()
-    _, _, excluded_models, canary_report = process_contamination_canaries(
+    records = load_raw_results(backup_offsite=backup_offsite)
+    records, _, excluded_models, canary_report = process_contamination_canaries(
         records=records
     )
     if canary_report.get("status") == "unavailable":
@@ -63,7 +75,17 @@ def configure_canary_result_filter() -> None:
             canary_report.get("reason", "unknown_error"),
         )
     configure_leaderboard_result_filter(excluded_models=excluded_models)
-    load_raw_results.cache_clear()
+    return [
+        record
+        for record in records
+        if not any(
+            model_id == excluded
+            or model_id.startswith(f"{excluded}@")
+            or model_id.startswith(f"{excluded}#")
+            for model_id in (identity_from_eee_record(record)[0],)
+            for excluded in excluded_models
+        )
+    ]
 
 
 def process_results(
@@ -75,6 +97,7 @@ def process_results(
     trained_from_scratch_patterns: list[re.Pattern],
     upload_to_bucket: bool = False,
     conflict_resolver: Callable[..., ConflictDecision] | None = None,
+    backup_offsite: bool = True,
 ) -> list[dict[str, t.Any]]:
     """Process EuroEval records from a JSONL file.
 
@@ -98,6 +121,9 @@ def process_results(
         conflict_resolver (optional):
             Terminal adapter for unresolved duplicate result identities. Defaults to
             automatic-only policy for library callers.
+        backup_offsite:
+            Whether the initial recovery snapshot is also archived offsite. The
+            standalone default preserves historical behaviour.
 
     Returns:
         Reconciled public records eligible for leaderboard generation. These are the
@@ -106,7 +132,7 @@ def process_results(
     """
     # Load raw results first so per-model files in RESULTS_DIR are synced.
     reset_leaderboard_result_filter()
-    records = load_raw_results()
+    records = load_raw_results(backup_offsite=backup_offsite)
     records, canary_records, excluded_models, canary_report = (
         process_contamination_canaries(records=records)
     )
@@ -118,7 +144,8 @@ def process_results(
         )
 
     # Build the metadata cache from the synced per-model result files.
-    cache = Cache.from_results_dir(RESULTS_DIR)
+    with action_progress(description="Building result metadata cache"):
+        cache = Cache.from_results_dir(RESULTS_DIR)
     num_raw_records = len(records)
 
     records = deduplicate_records(records=records)
@@ -133,7 +160,7 @@ def process_results(
 
     processed_records = [
         record
-        for record in fixed_records
+        for record in tqdm(fixed_records, desc="Validating result records")
         if record_is_valid(
             record=record,
             min_version=min_version,
@@ -144,10 +171,11 @@ def process_results(
     ]
 
     # Remove records for models with few records
-    counter = Counter([get_model_name(record) for record in processed_records])
+    with action_progress(description="Counting model result scopes"):
+        counter = Counter([get_model_name(record) for record in processed_records])
     processed_records = [
         record
-        for record in processed_records
+        for record in tqdm(processed_records, desc="Applying model result counts")
         if counter[get_model_name(record)] >= min_number_of_model_records
     ]
 
@@ -243,7 +271,7 @@ def _upload_per_model_files(
     input_decisions: dict[ResultIdentity, list[ConflictDecision]] = {}
     dropped_count = 0
 
-    for record in processed_records:
+    for record in tqdm(processed_records, desc="Reconciling result identities"):
         try:
             identity = identity_from_eee_record(record)
         except ValueError as e:
@@ -280,7 +308,9 @@ def _upload_per_model_files(
 
     final_records: dict[Path, tuple[dict[str, t.Any], ResultIdentity]] = {}
     decisions: dict[ResultIdentity, ConflictDecision] = {}
-    for relative_path, (record, identity) in records_by_path.items():
+    for relative_path, (record, identity) in tqdm(
+        records_by_path.items(), desc="Reconciling stored result predecessors"
+    ):
         source = source_bytes.get(identity)
         if source is not None:
             record, decision = _reconcile_canonical_record(
@@ -304,15 +334,20 @@ def _upload_per_model_files(
             token=hf_token or "",
             bucket=HF_RESULTS_BUCKET,
         )
-        publisher.prepare(
-            records=payloads, sources=source_bytes, decisions=list(decisions.values())
-        )
+        with action_progress(description="Preparing canonical result publication"):
+            publisher.prepare(
+                records=payloads,
+                sources=source_bytes,
+                decisions=list(decisions.values()),
+            )
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     written_files: list[tuple[str | Path | bytes, str]] = []
 
     logger.info("Writing result files...")
-    for relative_path, (record, _) in final_records.items():
+    for relative_path, (record, _) in tqdm(
+        final_records.items(), desc="Writing local result files"
+    ):
         result = _write_record_file(
             relative_path=relative_path, record=record, results_dir=RESULTS_DIR
         )
@@ -322,11 +357,12 @@ def _upload_per_model_files(
     if upload_to_bucket:
         assert publisher is not None
         with publisher.session() as session:
-            session.publish(
-                records=payloads,
-                sources=source_bytes,
-                decisions=list(decisions.values()),
-            )
+            with action_progress(description="Publishing canonical results"):
+                session.publish(
+                    records=payloads,
+                    sources=source_bytes,
+                    decisions=list(decisions.values()),
+                )
         logger.info(f"Published {len(payloads):,} result files to {hf_results_bucket}.")
     else:
         if local_only_label is not None:
@@ -359,7 +395,7 @@ def _capture_local_sources(
         Existing record bytes keyed by logical identity.
     """
     sources: dict[ResultIdentity, bytes] = {}
-    for record in records:
+    for record in tqdm(records, desc="Capturing local result predecessors"):
         try:
             identity = identity_from_eee_record(record)
         except ValueError:

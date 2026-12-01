@@ -59,7 +59,6 @@ from euroeval_worker.review import (
     VolunteerReviewer,
     reviewer_from_environment,
 )
-from leaderboards.backup import backup_results
 from leaderboards.canonical_publication import BucketApi, CanonicalPublisher
 from leaderboards.constants import (
     MODEL_REQUEST_LABEL,
@@ -77,6 +76,7 @@ from leaderboards.leaderboard_visibility import (
     count_ranked_entries,
     leaderboard_should_be_shown,
 )
+from leaderboards.progress import action_progress
 from leaderboards.queue_parsing import extract_model_id
 from leaderboards.result_conflict_prompt import resolve_result_interactively
 from leaderboards.result_conflicts import (
@@ -148,7 +148,8 @@ def main(force: bool = False, no_colour: bool = False) -> None:
     if not should_continue:
         return
 
-    issues = _fetch_issues()
+    with action_progress(description="Fetching evaluation requests"):
+        issues = _fetch_issues()
     harvested = _harvest_results(issues)
     manual_lines = _load_manual_results()
 
@@ -185,7 +186,9 @@ def main(force: bool = False, no_colour: bool = False) -> None:
         )
         sys.exit(1)
 
-    if build_frontend(project_dir=REPO_ROOT):
+    with action_progress(description="Building and verifying frontend"):
+        build_failed = build_frontend(project_dir=REPO_ROOT)
+    if build_failed:
         logger.error("Aborting: static frontend build or verification failed.")
         sys.exit(1)
 
@@ -193,17 +196,19 @@ def main(force: bool = False, no_colour: bool = False) -> None:
         logger.info("Deployment aborted by user.")
         sys.exit(0)
 
-    _commit_and_push_openai_models()
+    with action_progress(description="Updating model inventory"):
+        _commit_and_push_openai_models()
 
-    if not deploy_to_pages():
+    with action_progress(description="Deploying verified frontend"):
+        deployed = deploy_to_pages()
+    if not deployed:
         logger.error("Aborting: not closing issues because the Pages deploy failed.")
         sys.exit(1)
 
-    _sync_hf_space()
+    with action_progress(description="Syncing leaderboard Space"):
+        _sync_hf_space()
 
-    backup_path = backup_results()
-    if backup_path:
-        logger.info(f"Created backup at {backup_path}.")
+    # The generator already snapshots and archives the final result tree.
 
     _close_harvested_issues(harvested=harvested)
 
@@ -215,7 +220,7 @@ def _close_harvested_issues(harvested: list[tuple[int, list[str]]]) -> None:
         harvested:
             Issue numbers and their successfully harvested result lines.
     """
-    for number, _ in harvested:
+    for number, _ in tqdm(harvested, desc="Closing evaluation requests", unit="issue"):
         try:
             comment_on_issue(
                 number=number, body="Results now live on the leaderboards!"
@@ -287,7 +292,7 @@ def _harvest_results(issues: list[dict]) -> list[tuple[int, list[str]]]:
     harvested: list[tuple[int, list[str]]] = []
     with tempfile.TemporaryDirectory(prefix="euroeval-harvest-") as scratch:
         scratch_dir = Path(scratch)
-        for issue in issues:
+        for issue in tqdm(issues, desc="Harvesting evaluation requests", unit="issue"):
             number = issue["number"]
             lines = find_results_for_issue(issue=issue, destination=scratch_dir)
             if not lines:
@@ -330,16 +335,20 @@ def find_results_for_issue(
 
     try:
         api = HfApi()
-        # List all files in the model's directory
-        all_files = list(
-            api.list_bucket_tree(bucket_id=HF_RESULTS_BUCKET, recursive=True)
-        )
+        # Stream the recursive tree: its size is unknown, and buffering every
+        # bucket entry before filtering needlessly duplicates the listing in memory.
         model_files = [
-            f
-            for f in all_files
-            if isinstance(f, BucketFile)
-            and f.path.startswith(model_dir + "/")
-            and f.path.endswith(".json")
+            bucket_file
+            for bucket_file in tqdm(
+                api.list_bucket_tree(
+                    bucket_id=HF_RESULTS_BUCKET, prefix=f"{model_dir}/", recursive=True
+                ),
+                desc=f"#{number}: searching bucket",
+                unit="file",
+            )
+            if isinstance(bucket_file, BucketFile)
+            and bucket_file.path.startswith(model_dir + "/")
+            and bucket_file.path.endswith(".json")
         ]
 
         if not model_files:
@@ -962,11 +971,12 @@ def upload_results_to_hf(
 
     # === VALIDATE PHASE: build path->identity map before any mutation ===
     _validate_paths(existing)
-    candidate_bytes = [
-        json.dumps(record, separators=(",", ":")).encode("utf-8")
-        for record in existing.values()
-        if not is_canary_record(record)
-    ]
+    checkpoint_records, checkpoint_sources = _checkpoint_publication_inputs(
+        pending_lines=pending_lines,
+        existing=existing,
+        source_bytes=source_bytes,
+        decisions=decisions,
+    )
     try:
         publisher = CanonicalPublisher(
             api=t.cast(BucketApi, HfApi()),
@@ -975,32 +985,35 @@ def upload_results_to_hf(
         )
         prepare_options = {"decisions": decisions} if decisions else {}
         publisher.prepare(
-            records=candidate_bytes, sources=source_bytes, **prepare_options
+            records=checkpoint_records, sources=checkpoint_sources, **prepare_options
         )
     except (HfHubHTTPError, RuntimeError, ValueError) as error:
         logger.error("Could not checkpoint publication evidence: %s", error)
         return False
+    publication_identities: set[ResultIdentity] | None = None
     if pending_lines is not None:
-        staged_identities: set[ResultIdentity] = set()
-        for line in pending_lines:
-            if not line.strip():
-                continue
-            try:
-                identity = _extract_identity_key(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-            if identity is not None:
-                staged_identities.add(identity)
+        publication_identities = _staged_result_identities(
+            lines=pending_lines, decisions=decisions
+        )
         staged = [
             json.dumps(existing[identity], separators=(",", ":"))
-            for identity in sorted(staged_identities)
+            for identity in sorted(publication_identities, key=identity_to_path)
             if identity in existing and not is_canary_record(existing[identity])
         ]
         new_results_path.write_text(
             "\n".join(staged) + ("\n" if staged else ""), encoding="utf-8"
         )
     # === MUTATE PHASE: only after validation and evidence checkpoint ===
-    records_written, records_unchanged = _write_changed_records(existing=existing)
+    records_to_write = existing
+    if publication_identities is not None:
+        records_to_write = {
+            identity: record
+            for identity, record in existing.items()
+            if identity in publication_identities
+        }
+    records_written, records_unchanged = _write_changed_records(
+        existing=records_to_write
+    )
 
     # Remove stale ROOT-level RESULTS_DIR/*.jsonl artefacts
     _cleanup_stale_artefacts()
@@ -1015,10 +1028,30 @@ def upload_results_to_hf(
         f"({records_unchanged:,} unchanged) to {RESULTS_DIR}, uploading to bucket..."
     )
 
+    publication_records = existing
+    publication_sources = source_bytes
+    publication_decisions = decisions
+    if publication_identities is not None:
+        publication_records = {
+            identity: record
+            for identity, record in existing.items()
+            if identity in publication_identities
+        }
+        publication_sources = {
+            identity: content
+            for identity, content in source_bytes.items()
+            if identity in publication_identities
+        }
+        publication_decisions = [
+            decision
+            for decision in decisions
+            if decision.evidence.identity in publication_identities
+        ]
+
     return _upload_to_bucket(
-        records=existing,
-        source_bytes=source_bytes,
-        decisions=decisions,
+        records=publication_records,
+        source_bytes=publication_sources,
+        decisions=publication_decisions,
         accepted_results=accepted_results,
         accepted_predecessors=accepted_predecessors,
     )
@@ -1048,12 +1081,71 @@ def _assert_review_predecessors(
             raise ValueError("Canonical result changed since review; inspect again")
 
 
-def _cleanup_stale_artefacts() -> None:
-    """Remove stale ROOT-level RESULTS_DIR/*.jsonl artefacts."""
-    for jsonl_file in RESULTS_DIR.glob("*.jsonl"):
-        if jsonl_file.is_file():
-            jsonl_file.unlink()
-            logger.info(f"Removed stale artefact {jsonl_file}")
+def _checkpoint_publication_inputs(
+    *,
+    pending_lines: list[str] | None,
+    existing: dict[ResultIdentity, dict],
+    source_bytes: dict[ResultIdentity, bytes],
+    decisions: list[ConflictDecision],
+) -> tuple[list[bytes], dict[ResultIdentity, bytes]]:
+    """Select staged identities for the pre-mutation publication checkpoint.
+
+    Args:
+        pending_lines: Staged records supplied by the collector, if available.
+        existing: Reconciled local result records.
+        source_bytes: Exact bytes observed before local mutation.
+        decisions: Explicit conflict decisions requiring evidence.
+
+    Returns:
+        Candidate bytes and matching predecessor bytes for every identity that
+        the caller may mutate.
+    """
+    identities = {decision.evidence.identity for decision in decisions}
+    if pending_lines is None:
+        # Standalone publication may rewrite any loaded record, so checkpoint every
+        # possible candidate rather than relying on a staging-file subset.
+        identities.update(existing)
+    else:
+        identities.update(
+            _staged_result_identities(lines=pending_lines, decisions=decisions)
+        )
+
+    records = [
+        json.dumps(existing[identity], separators=(",", ":")).encode("utf-8")
+        for identity in identities
+        if identity in existing and not is_canary_record(existing[identity])
+    ]
+    sources = {
+        identity: source_bytes[identity]
+        for identity in identities
+        if identity in source_bytes
+    }
+    return records, sources
+
+
+def _staged_result_identities(
+    *, lines: list[str], decisions: list[ConflictDecision]
+) -> set[ResultIdentity]:
+    """Return identities named by staged lines or explicit conflict evidence.
+
+    Args:
+        lines: Staged JSONL records requested for publication.
+        decisions: Explicit decisions that must retain retry evidence.
+
+    Returns:
+        The staged and decision-bound result identities.
+    """
+    identities = {decision.evidence.identity for decision in decisions}
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            identity = _extract_identity_key(json.loads(line))
+        except (json.JSONDecodeError, TypeError, ValueError):
+            continue
+        if identity is not None:
+            identities.add(identity)
+    return identities
 
 
 def _extract_identity_key(result: dict) -> ResultIdentity | None:
@@ -1072,6 +1164,14 @@ def _extract_identity_key(result: dict) -> ResultIdentity | None:
         return None
 
 
+def _cleanup_stale_artefacts() -> None:
+    """Remove stale ROOT-level RESULTS_DIR/*.jsonl artefacts."""
+    for jsonl_file in RESULTS_DIR.glob("*.jsonl"):
+        if jsonl_file.is_file():
+            jsonl_file.unlink()
+            logger.info(f"Removed stale artefact {jsonl_file}")
+
+
 def _load_existing_results(
     sources: dict[ResultIdentity, bytes], decisions: list[ConflictDecision]
 ) -> dict[ResultIdentity, dict]:
@@ -1088,7 +1188,9 @@ def _load_existing_results(
     existing: dict[ResultIdentity, dict] = {}
     canonical_sources: dict[ResultIdentity, bytes] = {}
     winning_sources: dict[ResultIdentity, bytes] = {}
-    for json_file in sorted(RESULTS_DIR.glob("*/*.json")):
+    for json_file in tqdm(
+        sorted(RESULTS_DIR.glob("*/*.json")), desc="Loading local results", unit="file"
+    ):
         if not json_file.is_file():
             continue
         try:
@@ -1297,7 +1399,9 @@ def _write_changed_records(existing: dict[ResultIdentity, dict]) -> tuple[int, i
     """
     records_written = 0
     records_unchanged = 0
-    for identity, record in existing.items():
+    for identity, record in tqdm(
+        existing.items(), desc="Writing changed results", unit="file"
+    ):
         record_path = RESULTS_DIR / identity_to_path(identity)
         desired = json.dumps(record, separators=(",", ":"))
         try:
@@ -1350,7 +1454,9 @@ def verify_leaderboards() -> bool:
         csv_file.stem.removesuffix("_simplified") for csv_file in csv_files
     }
     skipped_count = 0
-    for stem in leaderboard_stems:
+    for stem in tqdm(
+        leaderboard_stems, desc="Checking publishable scopes", unit="scope"
+    ):
         simplified_csv_path = output_dir / f"{stem}_simplified.csv"
         if leaderboard_should_be_shown(simplified_csv_path=simplified_csv_path):
             continue
@@ -1372,7 +1478,7 @@ def verify_leaderboards() -> bool:
     logger.info(f"Found {len(csv_files)} publishable leaderboard CSV(s).")
 
     valid_count = 0
-    for csv_file in csv_files:
+    for csv_file in tqdm(csv_files, desc="Validating leaderboard CSVs", unit="file"):
         try:
             with csv_file.open(mode="r", encoding="utf-8") as f:
                 reader = csv.DictReader(f)
