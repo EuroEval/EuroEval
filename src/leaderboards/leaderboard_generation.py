@@ -12,6 +12,7 @@ from itertools import chain
 
 import numpy as np
 import pandas as pd
+from tqdm.auto import tqdm
 
 from euroeval.constants import ORTHOGONAL_TASKS
 
@@ -1153,7 +1154,11 @@ def generate_leaderboard(
         invalid_datasets=invalid_datasets,
     )
 
-    for category, df_pair in zip(categories, df_pairs):
+    for category, df_pair in tqdm(
+        zip(categories, df_pairs),
+        total=len(categories),
+        desc=f"Generating {leaderboard_title} categories",
+    ):
         df, df_simplified = df_pair
 
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -1187,7 +1192,7 @@ def generate_leaderboard(
             and col not in rank_score_columns
             and not col.endswith(("_version", "_failures", "_scored"))
         ]
-        if leaderboard_path.exists():
+        if leaderboard_path.exists() and not force:
             old_df = pd.read_csv(leaderboard_path, header=0, skiprows=1)
             old_df.columns = [
                 re.sub(r"<a href=['\"].*?['\"]>(.*?)</a>", r"\1", col)
@@ -1209,21 +1214,26 @@ def generate_leaderboard(
             common_columns = [
                 col for col in comparison_columns if col in old_comparison_columns
             ]
-            # Compare models on common columns
-            for model_id in set(df.Model.tolist() + old_df.Model.tolist()):
+            # Compare models on common columns using a one-time index instead of
+            # reparsing a DataFrame query for each model.
+            old_by_model = old_df.set_index("Model", drop=False)
+            new_by_model = df.set_index("Model", drop=False)
+            old_model_ids = set(old_by_model.index)
+            new_model_ids = set(new_by_model.index)
+            for model_id in old_model_ids | new_model_ids:
                 model_is_new = (
-                    model_id in df.Model.values and model_id not in old_df.Model.values
+                    model_id in new_model_ids and model_id not in old_model_ids
                 )
                 model_is_removed = (
-                    model_id in old_df.Model.values and model_id not in df.Model.values
+                    model_id in old_model_ids and model_id not in new_model_ids
                 )
                 if model_is_new or model_is_removed:
                     new_records.append(model_id)
                     continue
 
                 # Compare on common columns only
-                old_model_row = old_df[common_columns].query("Model == @model_id")
-                new_model_row = df[common_columns].query("Model == @model_id")
+                old_model_row = old_by_model.loc[model_id, common_columns]
+                new_model_row = new_by_model.loc[model_id, common_columns]
                 # Normalise placeholders to NaN for comparison ("-", "N/A", "?", "" all
                 # mean missing). Keep formatted scores like "60.17 ± 1.40" as-is.
 
@@ -1264,9 +1274,7 @@ def generate_leaderboard(
                 for model_id in df.Model.tolist():
                     if model_id in old_df.Model.values:
                         # Check if this model has real scores in any new column
-                        new_model_row = df.loc[
-                            df["Model"] == model_id, list(new_columns)
-                        ]
+                        new_model_row = new_by_model.loc[model_id, list(new_columns)]
                         # A real score is any non-placeholder value
 
                         def is_not_placeholder(x: float | str) -> bool:
@@ -1323,6 +1331,8 @@ def generate_leaderboard(
                     for model in sorted(changed_models)
                     if model not in new_records
                 ]
+        elif force:
+            new_records = []
         else:
             new_records = df.Model.tolist()
 

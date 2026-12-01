@@ -456,15 +456,11 @@ def compute_standard_ranks_from_bootstrap_scores(
 ) -> dict[str, dict[str, int]]:
     """Compute ordinal ranks from pre-computed bootstrap score distributions.
 
-    Uses a paired-bootstrap approach: for each pair of models, computes the
-    distribution of differences (model_a - model_b) across bootstrap samples,
-    then determines whether model_a is significantly worse than model_b by
-    checking if the (1-alpha) percentile of the difference distribution is
-    strictly positive.
-
-    Models are grouped into rank groups: two models share the same rank if
-    neither is significantly worse than the other. Ranks are assigned in
-    order of median bootstrap score (lower = better).
+    Models are ordered by median bootstrap score (lower = better). Each
+    candidate is compared with the first model in the current rank group; it
+    starts a worse rank group when the lower percentile bound of the paired
+    difference is strictly positive. This anchor rule preserves the intended
+    deterministic grouping even when pairwise overlap is non-transitive.
 
     This method is more statistically principled than the CI-overlap heuristic
     because it directly uses the paired difference distribution.
@@ -506,21 +502,15 @@ def compute_standard_ranks_from_bootstrap_scores(
         scored.sort(key=lambda x: x[0])
 
         n_models = len(scored)
-        is_worse: list[list[bool]] = [[False] * n_models for _ in range(n_models)]
-
-        for i in range(n_models):
-            for j in range(i + 1, n_models):
-                diff = scored[j][2] - scored[i][2]
-                lower_bound = np.percentile(diff, 100 * alpha / 2)
-                is_worse[j][i] = lower_bound > 0
-
         rank_groups: list[list[int]] = [[0]]
 
         for i in range(1, n_models):
             current_group = rank_groups[-1]
             group_anchor = current_group[0]
 
-            if is_worse[i][group_anchor]:
+            diff = scored[i][2] - scored[group_anchor][2]
+            lower_bound = np.percentile(diff, 100 * alpha / 2)
+            if lower_bound > 0:
                 rank_groups.append([i])
             else:
                 rank_groups[-1].append(i)

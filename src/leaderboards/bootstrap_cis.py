@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections import defaultdict
 
 import numpy as np
+from tqdm.auto import tqdm
 
 from euroeval.constants import ORTHOGONAL_TASKS
 
@@ -119,12 +120,38 @@ def bootstrap_rank_scores(
         lambda: defaultdict(lambda: defaultdict(list))
     )
 
-    for _ in range(n_bootstraps):
+    # These per-dataset statistics and raw arrays do not depend on a replicate.
+    # Compute once, while keeping resampling itself in the original deterministic
+    # task/dataset/model order below.
+    all_datasets = set(dataset_models)
+    dataset_stats = _compute_dataset_stats(
+        sampled_set=all_datasets,
+        dataset_models=dataset_models,
+        model_datasets=model_datasets,
+        model_results=model_results,
+    )
+    dataset_samples = {
+        dataset: {
+            model_id: (
+                np.asarray(model_results[model_id][dataset][0][0]),
+                model_results[model_id][dataset][0][1],
+            )
+            for model_id in sorted(dataset_models[dataset])
+            if model_id in model_results
+            and dataset in model_datasets[model_id]
+            and np.isfinite(model_results[model_id][dataset][0][1])
+        }
+        for dataset in sorted(all_datasets)
+    }
+
+    for _ in tqdm(range(n_bootstraps), desc="Bootstrapping ranks"):
         iteration_scores = _bootstrap_single_iteration(
             task_datasets=task_datasets,
             dataset_models=dataset_models,
             model_datasets=model_datasets,
             model_results=model_results,
+            dataset_stats=dataset_stats,
+            dataset_samples=dataset_samples,
             dataset_to_category=dataset_to_category,
             configs=configs,
             categories=categories,
@@ -146,6 +173,8 @@ def _bootstrap_single_iteration(
     dataset_models: dict[str, set[str]],
     model_datasets: dict[str, set[str]],
     model_results: dict[str, dict[str, list[tuple[list[float], float, float]]]],
+    dataset_stats: dict[str, tuple[float, float]],
+    dataset_samples: dict[str, dict[str, tuple[np.ndarray, float]]],
     dataset_to_category: dict[str, set[LeaderboardCategory]],
     configs: dict[str, dict[str, list[str]]],
     categories: tuple[LeaderboardCategory, ...],
@@ -162,6 +191,10 @@ def _bootstrap_single_iteration(
             Mapping of model to set of datasets.
         model_results:
             The model results.
+        dataset_stats:
+            Precomputed best means and pooled standard deviations by dataset.
+        dataset_samples:
+            Precomputed raw score arrays and means for finite model results.
         dataset_to_category:
             Mapping of dataset to categories.
         configs:
@@ -183,23 +216,13 @@ def _bootstrap_single_iteration(
         indices = rng.integers(0, n, size=n)
         sampled_datasets[task] = [ds_list[i] for i in indices]
 
-    sampled_set = {
-        dataset for ds_list in sampled_datasets.values() for dataset in ds_list
-    }
-
-    dataset_stats = _compute_dataset_stats(
-        sampled_set=sampled_set,
-        dataset_models=dataset_models,
-        model_datasets=model_datasets,
-        model_results=model_results,
-    )
-
     all_rank_scores = _compute_rank_scores(
         sampled_datasets=sampled_datasets,
         dataset_stats=dataset_stats,
         dataset_models=dataset_models,
         model_datasets=model_datasets,
         model_results=model_results,
+        dataset_samples=dataset_samples,
         dataset_to_category=dataset_to_category,
         rng=rng,
     )
@@ -306,55 +329,13 @@ def _aggregate_scores_to_categories(
     return language_scores, overall
 
 
-def _compute_dataset_stats(
-    sampled_set: set[str],
-    dataset_models: dict[str, set[str]],
-    model_datasets: dict[str, set[str]],
-    model_results: dict[str, dict[str, list[tuple[list[float], float, float]]]],
-) -> dict[str, tuple[float, float]]:
-    """Compute pooled SD and best model for each sampled dataset.
-
-    Args:
-        sampled_set:
-            Set of sampled datasets.
-        dataset_models:
-            Mapping of dataset to set of models.
-        model_datasets:
-            Mapping of model to set of datasets.
-        model_results:
-            The model results.
-
-    Returns:
-        Dict of dataset -> (best_mean, pooled_sd).
-    """
-    dataset_stats: dict[str, tuple[float, float]] = {}
-    # Sort for deterministic RNG consumption.
-    for ds in sorted(sampled_set):
-        models_on_ds = dataset_models.get(ds, set())
-        if not models_on_ds:
-            continue
-        scores: list[tuple[str, float, list[float]]] = []
-        for mid in sorted(models_on_ds):
-            if mid in model_results and ds in model_datasets[mid]:
-                raw, mean_sc, _ = model_results[mid][ds][0]
-                if np.isfinite(mean_sc):
-                    scores.append((mid, mean_sc, raw))
-        if not scores:
-            continue
-        scores.sort(key=lambda x: x[1], reverse=True)
-        best_mean = scores[0][1]
-        all_raw = [score for _, _, r in scores for score in r]
-        pooled_sd = np.std(all_raw) if len(all_raw) > 1 else 1.0
-        dataset_stats[ds] = (best_mean, float(pooled_sd))
-    return dataset_stats
-
-
 def _compute_rank_scores(
     sampled_datasets: dict[str, list[str]],
     dataset_stats: dict[str, tuple[float, float]],
     dataset_models: dict[str, set[str]],
     model_datasets: dict[str, set[str]],
     model_results: dict[str, dict[str, list[tuple[list[float], float, float]]]],
+    dataset_samples: dict[str, dict[str, tuple[np.ndarray, float]]],
     dataset_to_category: dict[str, set[LeaderboardCategory]],
     rng: np.random.Generator,
 ) -> dict[str, dict[str, dict[str, list[float]]]]:
@@ -371,6 +352,8 @@ def _compute_rank_scores(
             Mapping of model to set of datasets.
         model_results:
             The model results.
+        dataset_samples:
+            Precomputed raw score arrays and means for finite model results.
         dataset_to_category:
             Mapping of dataset to categories.
         rng:
@@ -391,9 +374,9 @@ def _compute_rank_scores(
             for mid in sorted(models_on_ds):
                 if mid not in model_results or ds not in model_datasets[mid]:
                     continue
-                raw, mean_sc, _ = model_results[mid][ds][0]
-                if not np.isfinite(mean_sc):
+                if mid not in dataset_samples[ds]:
                     continue
+                raw, _ = dataset_samples[ds][mid]
                 resampled_raw = rng.choice(raw, size=len(raw), replace=True)
                 resampled_mean = float(np.mean(resampled_raw))
                 diff = (best_mean - resampled_mean) / pooled_sd
@@ -447,6 +430,49 @@ def _build_dataset_mappings(
             dataset_to_category[ds] = cats
 
     return task_datasets, dataset_to_category
+
+
+def _compute_dataset_stats(
+    sampled_set: set[str],
+    dataset_models: dict[str, set[str]],
+    model_datasets: dict[str, set[str]],
+    model_results: dict[str, dict[str, list[tuple[list[float], float, float]]]],
+) -> dict[str, tuple[float, float]]:
+    """Compute pooled SD and best model for each sampled dataset.
+
+    Args:
+        sampled_set:
+            Set of sampled datasets.
+        dataset_models:
+            Mapping of dataset to set of models.
+        model_datasets:
+            Mapping of model to set of datasets.
+        model_results:
+            The model results.
+
+    Returns:
+        Dict of dataset -> (best_mean, pooled_sd).
+    """
+    dataset_stats: dict[str, tuple[float, float]] = {}
+    # Sort for deterministic RNG consumption.
+    for ds in sorted(sampled_set):
+        models_on_ds = dataset_models.get(ds, set())
+        if not models_on_ds:
+            continue
+        scores: list[tuple[str, float, list[float]]] = []
+        for mid in sorted(models_on_ds):
+            if mid in model_results and ds in model_datasets[mid]:
+                raw, mean_sc, _ = model_results[mid][ds][0]
+                if np.isfinite(mean_sc):
+                    scores.append((mid, mean_sc, raw))
+        if not scores:
+            continue
+        scores.sort(key=lambda x: x[1], reverse=True)
+        best_mean = scores[0][1]
+        all_raw = [score for _, _, r in scores for score in r]
+        pooled_sd = np.std(all_raw) if len(all_raw) > 1 else 1.0
+        dataset_stats[ds] = (best_mean, float(pooled_sd))
+    return dataset_stats
 
 
 def _convert_bootstrap_scores_to_arrays(
