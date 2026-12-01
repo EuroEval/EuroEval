@@ -13,6 +13,7 @@ import torch
 import torch.version
 from transformers.models.auto.image_processing_auto import AutoImageProcessor
 
+from euroeval.benchmark_modules import vllm as vllm_module
 from euroeval.benchmark_modules.vllm import (
     VLLMModel,
     _is_mistral_tokeniser_model,
@@ -808,6 +809,147 @@ class TestLoadModelMultimodalBudgetRetry:
         assert result is mock_llm_instance
 
 
+class TestMacCpuFallbackCheck:
+    """Tests for refusing vLLM's CPU platform on macOS."""
+
+    def test_linux_does_not_consult_the_platform(
+        self,
+        model_config: ModelConfig,
+        dataset_config: DatasetConfig,
+        benchmark_config: BenchmarkConfig,
+    ) -> None:
+        """Leave non-macOS hosts unchanged, even on vLLM's CPU platform.
+
+        Args:
+            model_config:
+                Model configuration exercised by the test.
+            dataset_config:
+                Dataset configuration exercised by the test.
+            benchmark_config:
+                Benchmark configuration exercised by the test.
+        """
+        platform = MagicMock()
+        platform.is_cpu.return_value = True
+        with pytest.raises(_ReachedNextStep):
+            self._construct(
+                model_config=model_config,
+                dataset_config=dataset_config,
+                benchmark_config=benchmark_config,
+                platform_name="linux",
+                platform=platform,
+            )
+        platform.is_cpu.assert_not_called()
+
+    @staticmethod
+    def _construct(
+        model_config: ModelConfig,
+        dataset_config: DatasetConfig,
+        benchmark_config: BenchmarkConfig,
+        platform_name: str,
+        platform: MagicMock,
+    ) -> None:
+        """Construct a vLLM model up to the step after the macOS check.
+
+        Args:
+            model_config:
+                Model configuration exercised by the test.
+            dataset_config:
+                Dataset configuration exercised by the test.
+            benchmark_config:
+                Benchmark configuration exercised by the test.
+            platform_name:
+                Value for ``sys.platform``.
+            platform:
+                Stand-in for vLLM's resolved platform.
+        """
+        original_find_spec = importlib.util.find_spec
+
+        def mock_find_spec(name: str) -> object:
+            """Report vLLM as installed.
+
+            Args:
+                name:
+                    Name supplied to the test.
+
+            Returns:
+                The value returned by the test helper.
+            """
+            if name == "vllm":
+                return MagicMock()
+            return original_find_spec(name)
+
+        with (
+            patch("importlib.util.find_spec", side_effect=mock_find_spec),
+            patch.object(torch.cuda, "is_available", return_value=False),
+            patch.object(vllm_module, "sys", SimpleNamespace(platform=platform_name)),
+            patch.object(vllm_module, "current_platform", platform),
+            patch.object(
+                vllm_module, "raise_if_wrong_params", side_effect=_ReachedNextStep
+            ),
+        ):
+            VLLMModel(
+                model_config=model_config,
+                dataset_config=dataset_config,
+                benchmark_config=benchmark_config,
+                log_metadata=False,
+            )
+
+    def test_macos_cpu_platform_raises(
+        self,
+        model_config: ModelConfig,
+        dataset_config: DatasetConfig,
+        benchmark_config: BenchmarkConfig,
+    ) -> None:
+        """Refuse to evaluate when vLLM selected its CPU platform on macOS.
+
+        Args:
+            model_config:
+                Model configuration exercised by the test.
+            dataset_config:
+                Dataset configuration exercised by the test.
+            benchmark_config:
+                Benchmark configuration exercised by the test.
+        """
+        platform = MagicMock()
+        platform.is_cpu.return_value = True
+        with pytest.raises(NeedsSystemDependency, match="vllm-metal"):
+            self._construct(
+                model_config=model_config,
+                dataset_config=dataset_config,
+                benchmark_config=benchmark_config,
+                platform_name="darwin",
+                platform=platform,
+            )
+
+    def test_macos_metal_platform_continues(
+        self,
+        model_config: ModelConfig,
+        dataset_config: DatasetConfig,
+        benchmark_config: BenchmarkConfig,
+    ) -> None:
+        """Continue initialising when vLLM selected a GPU platform on macOS.
+
+        Args:
+            model_config:
+                Model configuration exercised by the test.
+            dataset_config:
+                Dataset configuration exercised by the test.
+            benchmark_config:
+                Benchmark configuration exercised by the test.
+        """
+        platform = MagicMock()
+        platform.is_cpu.return_value = False
+        with pytest.raises(_ReachedNextStep):
+            self._construct(
+                model_config=model_config,
+                dataset_config=dataset_config,
+                benchmark_config=benchmark_config,
+                platform_name="darwin",
+                platform=platform,
+            )
+        platform.is_cpu.assert_called_once_with()
+
+
 class TestMoeAlignedTensorParallelSize:
     """Tests for `_moe_aligned_tensor_parallel_size`.
 
@@ -998,6 +1140,9 @@ class TestNvccCheck:
             patch.object(torch.cuda, "is_available", return_value=True),
             patch.object(torch.version, "hip", new="5.7.0"),
             patch.object(shutil, "which", return_value=None),
+            # ROCm runs on Linux; keep the macOS CPU-fallback check out of this test
+            # when the suite itself runs on a Mac.
+            patch.object(vllm_module, "sys", SimpleNamespace(platform="linux")),
         ):
             try:
                 VLLMModel(
@@ -1985,3 +2130,7 @@ class TestVLLMPromptTruncation:
 
         assert len(result.sequences) == 1
         assert result.sequences[0] == "generated text"
+
+
+class _ReachedNextStep(Exception):
+    """Raised by a patched initialisation step that follows the macOS check."""

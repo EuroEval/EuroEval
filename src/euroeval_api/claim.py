@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import collections.abc as c
 import math
-import os
 import re
 import secrets
 import time
@@ -63,6 +62,7 @@ from .state import (
     lease_ttl,
     put_lease,
     reclaim_expired_lease,
+    worker_declined,
 )
 
 router = APIRouter()
@@ -260,12 +260,7 @@ class _Claim:
                 release["euroeval_version"],
             )
         else:
-            arm = (
-                os.getenv("VOLUNTEER_WORKER_IMAGE_DIGEST_ARM64", "")
-                if architecture == "arm64"
-                else ""
-            )
-            self.image_digest = arm or require_env(name="VOLUNTEER_WORKER_IMAGE_DIGEST")
+            self.image_digest = "unattested"
             self.euroeval_version = re.sub(
                 r"\.dev$", ".dev0", require_env(name="EUROEVAL_VERSION")
             )
@@ -329,6 +324,20 @@ class _Claim:
                 if not model or not fits_gpu(
                     model=model, hardware=self.hardware, selected=self.gpu
                 ):
+                    continue
+                try:
+                    declined = await worker_declined(
+                        redis=self.redis,
+                        worker=self.identity["hash"][:24],
+                        model_id=model["id"],
+                        revision=model["revision"],
+                    )
+                except Exception as error:
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Worker decline state is unavailable; retry claim.",
+                    ) from error
+                if declined:
                     continue
                 lease = await self._try_global(issue=issue, model=model)
                 if lease is not None:
