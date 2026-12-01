@@ -27,12 +27,24 @@ def test_canonical_duplicates_conflicts_and_canaries_are_not_staged(
     assert not (tmp_path / "new_results.jsonl").exists()
 
     conflict = {**canonical, "results": {"accuracy": 0.7}}
-    github.comments = [{"id": 2, "body": json.dumps(conflict)}]
+    other_conflict = {**canonical, "results": {"accuracy": 0.6}}
+    github.comments = [
+        {"id": 2, "body": json.dumps(conflict)},
+        {"id": 3, "body": json.dumps(other_conflict)},
+        {"id": 4, "body": json.dumps(conflict)},
+    ]
     report = harvest.collect_results(write=True, repo_root=tmp_path)
     assert report["ok"] is True
     assert report["conflicts"]
-    assert report["written"] == 0
-    assert not (tmp_path / "new_results.jsonl").exists()
+    assert report["written"] == 2
+    staged = tmp_path / "new_results.jsonl"
+    staged_records = [json.loads(line) for line in staged.read_text().splitlines()]
+    assert staged_records == [conflict, other_conflict]
+    repeated = harvest.collect_results(write=True, repo_root=tmp_path)
+    assert repeated["written"] == 0
+    assert [json.loads(line) for line in staged.read_text().splitlines()] == (
+        staged_records
+    )
 
     canary = _record()
     eval_library = canary["eval_library"]
@@ -44,7 +56,7 @@ def test_canonical_duplicates_conflicts_and_canaries_are_not_staged(
     omitted = harvest.collect_results(write=True, repo_root=tmp_path)
     assert omitted["records"] == 0
     assert omitted["written"] == 0
-    assert not (tmp_path / "new_results.jsonl").exists()
+    assert json.loads(staged.read_text().splitlines()[0]) == conflict
 
 
 class GitHub:
@@ -194,6 +206,37 @@ class AttachmentResponse(io.BytesIO):
 
     status = 200
     headers: dict[str, str] = {}
+
+
+def test_excluded_comment_models_are_skipped_and_existing_excluded_staging_blocks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Filter comment candidates but preserve unsafe pre-existing manual input."""
+    excluded = _record()
+    clean = _record()
+    clean["model_info"] = {"id": "org/clean@revision"}
+    github = GitHub(
+        issue=_issue(), comments=[{"id": 1, "body": json.dumps([excluded, clean])}]
+    )
+    _configure(monkeypatch, github)
+    report = harvest.collect_results(
+        write=True, repo_root=tmp_path, exclude_models=["org/model#other"]
+    )
+    staging = tmp_path / "new_results.jsonl"
+    assert report["ok"] is True
+    assert report["excluded_records"] == 1
+    assert report["excluded_models"] == ["org/model"]
+    assert report["written"] == 1
+    assert json.loads(staging.read_text()) == clean
+
+    staging.write_text(json.dumps(excluded) + "\n")
+    original = staging.read_bytes()
+    blocked = harvest.collect_results(
+        write=True, repo_root=tmp_path, exclude_models=["org/model@revision"]
+    )
+    assert blocked["ok"] is False
+    assert "org/model" in blocked["errors"][0]
+    assert staging.read_bytes() == original
 
 
 def test_invalid_attachment_and_unsafe_result_url_block_all_writes(

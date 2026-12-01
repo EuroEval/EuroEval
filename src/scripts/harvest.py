@@ -24,6 +24,7 @@ from leaderboards.constants import (
 )
 from leaderboards.contamination_canary import is_canary_record
 from leaderboards.eee_validation import is_eee_record
+from leaderboards.records import plain_model_id
 from leaderboards.result_identity import identity_from_eee_record
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -40,17 +41,25 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--issue-numbers", nargs="*", type=int)
+    parser.add_argument("--exclude-models", nargs="*", default=[])
     args = parser.parse_args()
     print(
-        json.dumps(collect_results(write=args.write, issue_numbers=args.issue_numbers))
+        json.dumps(
+            collect_results(
+                write=args.write,
+                issue_numbers=args.issue_numbers,
+                exclude_models=args.exclude_models,
+            )
+        )
     )
 
 
-def collect_results(  # noqa: PLR0912
+def collect_results(  # noqa: C901, PLR0912
     *,
     write: bool = False,
     issue_numbers: list[int] | None = None,
     repo_root: Path | None = None,
+    exclude_models: list[str] | None = None,
 ) -> dict[str, object]:
     """Discover validated records and optionally atomically append new records.
 
@@ -59,10 +68,18 @@ def collect_results(  # noqa: PLR0912
         issue_numbers: Optional explicit issue selection; every issue is fetched and
             validated independently rather than trusting discovery output.
         repo_root: Optional checkout root for staging and canonical results.
+        exclude_models: Model IDs whose comment records must not be staged. Existing
+            matching staged records fail closed and remain untouched.
 
     Returns:
         Bounded counts, source hashes, conflicts, and errors without bulk record data.
+
+    Raises:
+        ValueError: If an excluded model ID is empty.
     """
+    excluded = {_model_base(model) for model in exclude_models or []}
+    if any(not model for model in excluded):
+        raise ValueError("excluded model IDs must be non-empty")
     root = repo_root or ROOT
     staging = root / "new_results.jsonl" if repo_root is not None else NEW_RESULTS_PATH
     results_dir = root / "results" if repo_root is not None else RESULTS_DIR
@@ -74,6 +91,8 @@ def collect_results(  # noqa: PLR0912
         "records": 0,
         "errors": [],
         "conflicts": [],
+        "excluded_models": sorted(excluded),
+        "excluded_records": 0,
     }
     try:
         _check_rate_limit()
@@ -112,14 +131,17 @@ def collect_results(  # noqa: PLR0912
                             continue
                         intended_model = _issue_model(issue)
                         identity = _strict_identity(record)
-                        if (
+                        if intended_model and _model_base(identity[0]) != _model_base(
                             intended_model
-                            and identity[0].partition("@")[0].casefold()
-                            != intended_model.partition("@")[0].casefold()
                         ):
                             errors.append(
                                 f"issue {number}: record model does not "
                                 "match issue model"
+                            )
+                            continue
+                        if _model_base(identity[0]) in excluded:
+                            report["excluded_records"] = (
+                                int(report["excluded_records"]) + 1
                             )
                             continue
                         candidates.append(record)
@@ -137,40 +159,57 @@ def collect_results(  # noqa: PLR0912
             report["ok"] = False
             return report
         existing = _parse_staging(baseline)
+        existing_excluded = sorted(
+            {
+                _model_base(_strict_identity(record)[0])
+                for record in existing
+                if _model_base(_strict_identity(record)[0]) in excluded
+            }
+        )
+        if existing_excluded:
+            report.update(
+                ok=False,
+                errors=[
+                    "Existing staging contains excluded model(s): "
+                    + ", ".join(existing_excluded)
+                    + ". Resolve these records manually before continuing; "
+                    "staging was left untouched."
+                ],
+                existing_excluded_models=existing_excluded,
+            )
+            return report
         canonical = _canonical_identities(results_dir)
-        by_key: dict[tuple[object, ...], dict[str, object]] = {}
         conflict_keys: set[tuple[object, ...]] = set()
+        fingerprints_by_key: dict[tuple[object, ...], set[str]] = {}
         for record in [*existing, *candidates]:
             key = tuple(_strict_identity(record))
-            previous = by_key.get(key) or canonical.get(key)
-            if previous is not None and _fingerprint(previous) != _fingerprint(record):
+            fingerprint = _fingerprint(record)
+            fingerprints = fingerprints_by_key.setdefault(key, set())
+            canonical_record = canonical.get(key)
+            if canonical_record is not None:
+                fingerprints.add(_fingerprint(canonical_record))
+            if fingerprints and fingerprint not in fingerprints:
                 conflict_keys.add(key)
-            by_key[key] = record
+            fingerprints.add(fingerprint)
         report["conflicts"] = [list(key) for key in sorted(conflict_keys, key=str)][
             :100
         ]
-        # Same identity with differing payload is a conflict, not an auto-approval;
-        # stage only identity-novel results or exact canonical matches' absence.
+        # Conflicts remain visible to the existing resolver; never choose a winner.
         additions: list[dict[str, object]] = []
-        seen: set[tuple[object, ...]] = set()
+        seen_fingerprints: dict[tuple[object, ...], set[str]] = {}
+        for record in existing:
+            seen_fingerprints.setdefault(tuple(_strict_identity(record)), set()).add(
+                _fingerprint(record)
+            )
+        for key, record in canonical.items():
+            seen_fingerprints.setdefault(key, set()).add(_fingerprint(record))
         for record in candidates:
             key = tuple(_strict_identity(record))
-            if key in seen:
-                continue
-            seen.add(key)
-            prior = next(
-                (item for item in existing if tuple(_strict_identity(item)) == key),
-                None,
-            )
-            canonical_record = canonical.get(key)
-            if prior is not None:
-                if _fingerprint(prior) != _fingerprint(record):
-                    continue
-            elif canonical_record is not None:
-                if _fingerprint(canonical_record) != _fingerprint(record):
-                    continue
-            else:
+            fingerprint = _fingerprint(record)
+            known = seen_fingerprints.setdefault(key, set())
+            if fingerprint not in known:
                 additions.append(record)
+                known.add(fingerprint)
         report["staged"] = len(additions)
         report["ok"] = True
         if write and additions:
@@ -461,6 +500,12 @@ def _issue_model(issue: dict[str, object]) -> str | None:
             r"^#{1,4}\s*model(?:\s+id)?\s*\n+\s*([^\s]+)", text, re.I | re.M
         )
     return match.group(1).rstrip(".,)") if match else None
+
+
+def _model_base(model_id: str) -> str:
+    """Return the revision-free model name used for exclusion comparisons."""
+    plain_id = plain_model_id(model_id).strip()
+    return re.split(r"[@#]", plain_id, maxsplit=1)[0].casefold()
 
 
 def _parse_staging(data: bytes) -> list[dict[str, object]]:
