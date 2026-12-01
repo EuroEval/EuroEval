@@ -262,6 +262,7 @@ async function run(model) {
       : failure(runId, spawnError?.message ?? (interrupted ? "Worker interrupted." : "Worker exited without a matching completed report."), {
           worker_exit: code,
           signal,
+          ...(current?.run_id === runId ? { findings: current.findings ?? [], errors: current.errors ?? [], ...(current.status === "blocked" ? { status: "blocked" } : {}) } : {}),
           ...(interrupted ? { status: "blocked" } : {}),
         });
     cleanup();

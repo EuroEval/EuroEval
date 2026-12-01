@@ -56,7 +56,7 @@ export default function register(pi: ExtensionAPI) {
     async execute(_id, _params, signal, _onUpdate, ctx) {
       try {
         const args = [fileURLToPath(new URL("./run.mjs", import.meta.url))];
-        const selectedModel = typeof ctx?.model === "string" ? ctx.model : ctx?.model?.id;
+        const selectedModel = typeof ctx?.model === "string" ? ctx.model : ctx?.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
         if (typeof selectedModel === "string" && selectedModel.trim()) {
           args.push("--model", selectedModel.trim());
         }
