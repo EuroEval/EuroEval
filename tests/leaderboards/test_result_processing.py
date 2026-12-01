@@ -741,7 +741,7 @@ def test_cache_freshness_load_before_cache_construction(
     """
     call_sequence: list[CallOrder] = []
 
-    def fake_load_raw_results() -> list[dict[str, t.Any]]:
+    def fake_load_raw_results(*, backup_offsite: bool = True) -> list[dict[str, t.Any]]:
         """Record the raw-results load in the call sequence.
 
         Returns:
@@ -798,30 +798,48 @@ def test_cache_freshness_load_before_cache_construction(
     )
 
 
-def test_configure_canary_filter_when_processing_is_skipped() -> None:
-    """Repeated generation still applies private canary exclusions."""
-    records = [{"record": 1}]
+def test_configure_canary_filter_returns_filtered_records_without_resync() -> None:
+    """Skipped processing reuses discovered records and applies canary exclusions."""
+    excluded_record: dict[str, t.Any] = {
+        "model_info": {"id": "org/hidden", "name": "org/hidden"},
+        "dataset": {"name": "mmlu"},
+        "eval_library": {
+            "name": "euroeval",
+            "version": "1.0.0",
+            "additional_details": {
+                "dataset": "mmlu",
+                "few_shot": False,
+                "validation_split": False,
+            },
+        },
+        "results": {},
+    }
+    visible_record = {
+        **excluded_record,
+        "model_info": {"id": "org/visible", "name": "org/visible"},
+    }
+    records = [excluded_record, visible_record]
+    discoveries = 0
+
+    def discover_records(*, backup_offsite: bool = True) -> list[dict[str, t.Any]]:
+        nonlocal discoveries
+        discoveries += 1
+        return records
+
     with (
-        patch.object(result_processing, "reset_leaderboard_result_filter") as reset,
         patch.object(
-            result_processing, "load_raw_results", return_value=records
-        ) as load,
+            result_processing, "load_raw_results", side_effect=discover_records
+        ),
         patch.object(
             result_processing,
             "process_contamination_canaries",
-            return_value=(records, [], {"org/model"}, {"status": "ok"}),
-        ) as process,
-        patch.object(
-            result_processing, "configure_leaderboard_result_filter"
-        ) as configure,
+            return_value=(records, [], {"org/hidden"}, {"status": "ok"}),
+        ),
     ):
-        result_processing.configure_canary_result_filter()
+        filtered_records = result_processing.configure_canary_result_filter()
 
-    reset.assert_called_once_with()
-    load.assert_called_once_with()
-    process.assert_called_once_with(records=records)
-    configure.assert_called_once_with(excluded_models={"org/model"})
-    load.cache_clear.assert_called_once_with()
+    assert filtered_records == [visible_record]
+    assert discoveries == 1
 
 
 def test_process_results_clears_cache_after_upload(
@@ -843,7 +861,7 @@ def test_process_results_clears_cache_after_upload(
         nonlocal cache_clear_called
         cache_clear_called = True
 
-    def fake_load_raw_results() -> list[dict[str, t.Any]]:
+    def fake_load_raw_results(*, backup_offsite: bool = True) -> list[dict[str, t.Any]]:
         """Return no raw results for this test.
 
         Returns:

@@ -183,6 +183,36 @@ class TestLoadRawResults:
         load_raw_results.cache_clear()
         reset_leaderboard_result_filter()
 
+    def test_backup_mode_preserves_standalone_offsite_default(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Standalone reads archive offsite; generator-owned reads only recover locally.
+
+        Args:
+            tmp_path: Temporary result tree used by the public loader.
+            monkeypatch: Fixture for the local transport and backup adapter.
+        """
+        monkeypatch.setattr(
+            "leaderboards.result_loading.download_missing_bucket_files", lambda: None
+        )
+        monkeypatch.setattr("leaderboards.result_loading.RESULTS_DIR", tmp_path)
+        model_dir = tmp_path / "models"
+        model_dir.mkdir()
+        record = _make_eee_record(model_id="org/model", dataset="task")
+        (model_dir / "task__test__zeroshot.json").write_text(json.dumps(record))
+        offsite_modes: list[bool] = []
+
+        def record_backup_mode(*, offsite: bool = True) -> None:
+            offsite_modes.append(offsite)
+
+        monkeypatch.setattr(
+            "leaderboards.result_loading.backup_results", record_backup_mode
+        )
+
+        assert load_raw_results() == [record]
+        assert load_raw_results(backup_offsite=False) == [record]
+        assert offsite_modes == [True, False]
+
     def test_canary_conflicts_are_not_hidden_by_storage_deduplication(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -197,7 +227,9 @@ class TestLoadRawResults:
         monkeypatch.setattr(
             "leaderboards.result_loading.download_missing_bucket_files", lambda: 0
         )
-        monkeypatch.setattr("leaderboards.result_loading.backup_results", lambda: None)
+        monkeypatch.setattr(
+            "leaderboards.result_loading.backup_results", lambda *, offsite=True: None
+        )
         monkeypatch.setattr("leaderboards.result_loading.RESULTS_DIR", tmp_path)
         model_dir = tmp_path / "models"
         model_dir.mkdir()
@@ -230,7 +262,9 @@ class TestLoadRawResults:
         monkeypatch.setattr(
             "leaderboards.result_loading.download_missing_bucket_files", lambda: 0
         )
-        monkeypatch.setattr("leaderboards.result_loading.backup_results", lambda: None)
+        monkeypatch.setattr(
+            "leaderboards.result_loading.backup_results", lambda *, offsite=True: None
+        )
         monkeypatch.setattr("leaderboards.result_loading.RESULTS_DIR", tmp_path)
         staging = result_loading.NEW_RESULTS_PATH
 
@@ -273,7 +307,9 @@ class TestLoadRawResults:
         monkeypatch.setattr(
             "leaderboards.result_loading.download_missing_bucket_files", lambda: 0
         )
-        monkeypatch.setattr("leaderboards.result_loading.backup_results", lambda: None)
+        monkeypatch.setattr(
+            "leaderboards.result_loading.backup_results", lambda *, offsite=True: None
+        )
         monkeypatch.setattr("leaderboards.result_loading.RESULTS_DIR", tmp_path)
         model_dir = tmp_path / "models"
         model_dir.mkdir()
@@ -310,7 +346,9 @@ class TestLoadRawResults:
         monkeypatch.setattr(
             "leaderboards.result_loading.download_missing_bucket_files", lambda: 0
         )
-        monkeypatch.setattr("leaderboards.result_loading.backup_results", lambda: None)
+        monkeypatch.setattr(
+            "leaderboards.result_loading.backup_results", lambda *, offsite=True: None
+        )
         monkeypatch.setattr("leaderboards.result_loading.RESULTS_DIR", tmp_path)
 
         # Create tree structure
@@ -341,7 +379,9 @@ class TestLoadRawResults:
         monkeypatch.setattr(
             "leaderboards.result_loading.download_missing_bucket_files", lambda: 0
         )
-        monkeypatch.setattr("leaderboards.result_loading.backup_results", lambda: None)
+        monkeypatch.setattr(
+            "leaderboards.result_loading.backup_results", lambda *, offsite=True: None
+        )
         monkeypatch.setattr("leaderboards.result_loading.RESULTS_DIR", tmp_path)
         staging = result_loading.NEW_RESULTS_PATH
 
@@ -386,7 +426,9 @@ class TestLoadRawResults:
         monkeypatch.setattr(
             "leaderboards.result_loading.download_missing_bucket_files", lambda: 0
         )
-        monkeypatch.setattr("leaderboards.result_loading.backup_results", lambda: None)
+        monkeypatch.setattr(
+            "leaderboards.result_loading.backup_results", lambda *, offsite=True: None
+        )
         monkeypatch.setattr("leaderboards.result_loading.RESULTS_DIR", tmp_path)
 
         with pytest.raises(FileNotFoundError, match="No results available"):
@@ -399,7 +441,9 @@ class TestLoadRawResults:
         monkeypatch.setattr(
             "leaderboards.result_loading.download_missing_bucket_files", lambda: 0
         )
-        monkeypatch.setattr("leaderboards.result_loading.backup_results", lambda: None)
+        monkeypatch.setattr(
+            "leaderboards.result_loading.backup_results", lambda *, offsite=True: None
+        )
         monkeypatch.setattr(
             "leaderboards.result_loading.RESULTS_DIR", tmp_path / "tree"
         )
