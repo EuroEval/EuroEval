@@ -1062,6 +1062,43 @@ def test_public_upload_accepts_multiple_new_identity_candidates_without_proof(
     assert len([name for name in FakeHfApi.objects if name.endswith(".json")]) == 2
 
 
+@pytest.mark.parametrize("field", ["validation_split", "few_shot"])
+def test_public_upload_preserves_nullable_identity_flags(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, field: str
+) -> None:
+    """Staging and publication retain distinct unknown, false, and true flags."""
+    results_dir = tmp_path / "results"
+    records = []
+    for flag in (None, False, True):
+        record = _ranked_collector_record()
+        library = t.cast(dict[str, object], record["eval_library"])
+        details = t.cast(dict[str, object], library["additional_details"])
+        details[field] = flag
+        records.append(record)
+    lines = [json.dumps(record) for record in records]
+    staging = tmp_path / "incoming.jsonl"
+    staging.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results_dir)
+    _enable_real_collector_publisher(monkeypatch=monkeypatch, tmp_path=tmp_path)
+
+    assert collect_evaluation_results.upload_results_to_hf(
+        new_results_path=staging, pending_lines=lines
+    )
+
+    expected = sorted(json.dumps(record, sort_keys=True) for record in records)
+    staged = [json.loads(line) for line in staging.read_text().splitlines()]
+    local = [json.loads(path.read_bytes()) for path in results_dir.glob("*/*.json")]
+    published = [
+        json.loads(body)
+        for name, body in FakeHfApi.objects.items()
+        if name.endswith(".json")
+    ]
+    for actual in (staged, local, published):
+        assert (
+            sorted(json.dumps(record, sort_keys=True) for record in actual) == expected
+        )
+
+
 def test_public_upload_reapproves_final_winner_after_multiple_contenders(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
