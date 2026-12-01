@@ -53,6 +53,47 @@ _JOTTAD_STARTUP_RETRIES = 3
 _JOTTAD_STARTUP_RETRY_DELAY = 5
 
 
+def backup_results(source: Path = RESULTS_DIR, *, offsite: bool = True) -> Path | None:
+    """Snapshot `source` into BACKUPS_DIR, then prune oldest if over cap.
+
+    Validates that results exist and have valid JSON structure before creating
+    the backup. Note: raw results may be missing the "precious" metadata fields
+    (commercially_licensed, open, trained_from_scratch); those are filled in
+    later by ``add_missing_entries`` and enforced for processed output only.
+
+    Skips if `source`'s contents are unchanged since the newest existing backup,
+    so repeated runs without changes don't fill the backup directory.
+
+    Once a snapshot is confirmed to be stored in the Jottacloud Archive, older
+    local snapshots with the same guarantee are deleted, keeping `BACKUPS_DIR`
+    bounded at roughly one snapshot instead of growing with every run. The
+    Archive keeps the full history. When ``offsite`` is False, the snapshot is
+    retained locally and no upload is attempted.
+
+    Args:
+        source:
+            The results directory to back up. Defaults to RESULTS_DIR.
+        offsite:
+            Whether to upload the snapshot to Jottacloud after writing it locally.
+
+    Returns:
+        The Path of the new backup, or None if nothing was written. When
+        archived successfully, the file itself may later be removed; its name
+        identifies the object under ``Archive/<BACKUPS_ARCHIVE_DIR>/``.
+    """
+    # Validate results before backing up
+    _validate_results()
+
+    backup_path = _write_snapshot(source=source)
+    if offsite:
+        snapshot_to_archive = backup_path or _matching_snapshot(source=source)
+        if snapshot_to_archive is not None and archive_results_snapshot(
+            backup_path=snapshot_to_archive
+        ):
+            _remove_archived_local(keep=snapshot_to_archive)
+    return backup_path
+
+
 def archive_results_snapshot(*, backup_path: Path) -> bool:
     """Upload a previously-created local snapshot to the offsite archive.
 
@@ -69,6 +110,8 @@ def archive_results_snapshot(*, backup_path: Path) -> bool:
     """
     if not backup_path.is_file():
         raise FileNotFoundError(backup_path)
+    if _is_archived(backup_path):
+        return True
     return _archive_offsite(backup_path=backup_path)
 
 
@@ -160,43 +203,6 @@ def _run_archive(backup_path: Path, cli: Path) -> subprocess.CompletedProcess[st
             stdin=subprocess.DEVNULL,
             timeout=BACKUPS_ARCHIVE_TIMEOUT,
         )
-
-
-def backup_results(source: Path = RESULTS_DIR, *, offsite: bool = True) -> Path | None:
-    """Snapshot `source` into BACKUPS_DIR, then prune oldest if over cap.
-
-    Validates that results exist and have valid JSON structure before creating
-    the backup. Note: raw results may be missing the "precious" metadata fields
-    (commercially_licensed, open, trained_from_scratch); those are filled in
-    later by ``add_missing_entries`` and enforced for processed output only.
-
-    Skips if `source`'s contents are unchanged since the newest existing backup,
-    so repeated runs without changes don't fill the backup directory.
-
-    Once a snapshot is confirmed to be stored in the Jottacloud Archive, older
-    local snapshots with the same guarantee are deleted, keeping `BACKUPS_DIR`
-    bounded at roughly one snapshot instead of growing with every run. The
-    Archive keeps the full history. When ``offsite`` is False, the snapshot is
-    retained locally and no upload is attempted.
-
-    Args:
-        source:
-            The results directory to back up. Defaults to RESULTS_DIR.
-        offsite:
-            Whether to upload the snapshot to Jottacloud after writing it locally.
-
-    Returns:
-        The Path of the new backup, or None if nothing was written. When
-        archived successfully, the file itself may later be removed; its name
-        identifies the object under ``Archive/<BACKUPS_ARCHIVE_DIR>/``.
-    """
-    # Validate results before backing up
-    _validate_results()
-
-    backup_path = _write_snapshot(source=source)
-    if offsite and backup_path is not None and _archive_offsite(backup_path):
-        _remove_archived_local(keep=backup_path)
-    return backup_path
 
 
 _JOTTAD_CONNECTION_FAILURE_RE = re.compile(
@@ -337,6 +343,98 @@ def _launch_jottacloud() -> bool:
     return True
 
 
+def _matching_snapshot(source: Path) -> Path | None:
+    """Find an existing snapshot that captures the current source contents.
+
+    Args:
+        source: Results directory whose content should match the snapshot.
+
+    Returns:
+        The newest matching local snapshot, if one exists.
+    """
+    content_hash = _content_hash(paths=sorted(source.rglob("*.json")))
+    return next(
+        (path for path in _list_backups() if _backup_hash(path) == content_hash), None
+    )
+
+
+def _backup_hash(backup: Path) -> str | None:
+    """Extract the content-hash slug from a backup filename.
+
+    Args:
+        backup:
+            A backup path named ``results_<timestamp>_<hash>.tar.gz``.
+
+    Returns:
+        The embedded hash, or None if the name doesn't carry one (e.g. a
+        legacy backup written before content hashing).
+    """
+    stem = backup.name[len(BACKUP_PREFIX) : -len(BACKUP_SUFFIX)]
+    candidate = stem.rpartition("_")[2]
+    return candidate if len(candidate) == BACKUP_HASH_LEN else None
+
+
+def _content_hash(paths: list[Path]) -> str:
+    """Return a short stable hash of the given files' names and contents.
+
+    Args:
+        paths:
+            The files to hash. Will be sorted by relative path for stable
+            ordering regardless of input order.
+
+    Returns:
+        The first `BACKUP_HASH_LEN` hex characters of a SHA-256 over each
+        file's relative path and bytes.
+    """
+    hasher = hashlib.sha256()
+    # Compute relative paths and sort by them for stable ordering
+
+    def _rel_path(p: Path) -> str:
+        """Return a path relative to its results directory.
+
+        Args:
+            p:
+                Result file path.
+
+        Returns:
+            Path relative to the results directory.
+        """
+        return str(p.relative_to(p.parent.parent))
+
+    sorted_paths = sorted(paths, key=_rel_path)
+    for path in tqdm(sorted_paths, desc="Hashing results", unit="file"):
+        # Use the relative path from results root for stable identity
+        # (e.g., "model_name/dataset__split__shot.json")
+        rel_path = _rel_path(path)
+        hasher.update(rel_path.encode("utf-8"))
+        hasher.update(b"\0")
+        hasher.update(path.read_bytes())
+        hasher.update(b"\0")
+    return hasher.hexdigest()[:BACKUP_HASH_LEN]
+
+
+def _list_backups() -> list[Path]:
+    """List the backup archives in BACKUPS_DIR, newest first.
+
+    Returns:
+        The backup paths matching the ``results_*.tar.gz`` naming, sorted by
+        modification time with the newest first. Empty if BACKUPS_DIR is
+        missing.
+    """
+    if not BACKUPS_DIR.exists():
+        return []
+    backups = [
+        p
+        for p in BACKUPS_DIR.iterdir()
+        if p.is_file()
+        and p.name.startswith(BACKUP_PREFIX)
+        and p.name.endswith(BACKUP_SUFFIX)
+    ]
+    # Newest first.
+    backups.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return backups
+
+
 def _remove_archived_local(keep: Path) -> int:
     """Delete local snapshots that are verifiably stored in the Archive.
 
@@ -369,28 +467,6 @@ def _remove_archived_local(keep: Path) -> int:
             f"({keep.stat().st_size:,} bytes)"
         )
     return removed
-
-
-def _list_backups() -> list[Path]:
-    """List the backup archives in BACKUPS_DIR, newest first.
-
-    Returns:
-        The backup paths matching the ``results_*.tar.gz`` naming, sorted by
-        modification time with the newest first. Empty if BACKUPS_DIR is
-        missing.
-    """
-    if not BACKUPS_DIR.exists():
-        return []
-    backups = [
-        p
-        for p in BACKUPS_DIR.iterdir()
-        if p.is_file()
-        and p.name.startswith(BACKUP_PREFIX)
-        and p.name.endswith(BACKUP_SUFFIX)
-    ]
-    # Newest first.
-    backups.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    return backups
 
 
 def _validate_results() -> None:
@@ -517,61 +593,6 @@ def _write_snapshot(source: Path) -> Path | None:
 
     _prune_backups()
     return backup_path
-
-
-def _backup_hash(backup: Path) -> str | None:
-    """Extract the content-hash slug from a backup filename.
-
-    Args:
-        backup:
-            A backup path named ``results_<timestamp>_<hash>.tar.gz``.
-
-    Returns:
-        The embedded hash, or None if the name doesn't carry one (e.g. a
-        legacy backup written before content hashing).
-    """
-    stem = backup.name[len(BACKUP_PREFIX) : -len(BACKUP_SUFFIX)]
-    candidate = stem.rpartition("_")[2]
-    return candidate if len(candidate) == BACKUP_HASH_LEN else None
-
-
-def _content_hash(paths: list[Path]) -> str:
-    """Return a short stable hash of the given files' names and contents.
-
-    Args:
-        paths:
-            The files to hash. Will be sorted by relative path for stable
-            ordering regardless of input order.
-
-    Returns:
-        The first `BACKUP_HASH_LEN` hex characters of a SHA-256 over each
-        file's relative path and bytes.
-    """
-    hasher = hashlib.sha256()
-    # Compute relative paths and sort by them for stable ordering
-
-    def _rel_path(p: Path) -> str:
-        """Return a path relative to its results directory.
-
-        Args:
-            p:
-                Result file path.
-
-        Returns:
-            Path relative to the results directory.
-        """
-        return str(p.relative_to(p.parent.parent))
-
-    sorted_paths = sorted(paths, key=_rel_path)
-    for path in tqdm(sorted_paths, desc="Hashing results", unit="file"):
-        # Use the relative path from results root for stable identity
-        # (e.g., "model_name/dataset__split__shot.json")
-        rel_path = _rel_path(path)
-        hasher.update(rel_path.encode("utf-8"))
-        hasher.update(b"\0")
-        hasher.update(path.read_bytes())
-        hasher.update(b"\0")
-    return hasher.hexdigest()[:BACKUP_HASH_LEN]
 
 
 def _prune_backups() -> None:
