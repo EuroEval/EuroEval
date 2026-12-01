@@ -245,7 +245,7 @@ export function createResultsWorkflow({
     ]);
     if (
       sessions.code !== 0 &&
-      !/no server running|no sessions/i.test(sessions.stderr)
+      !/no server running|no sessions|error connecting to .+No such file or directory/i.test(sessions.stderr)
     )
       throw new Error("Cannot verify existing tmux sessions.");
     const name = `${session}-${label}`;
@@ -273,7 +273,7 @@ export function createResultsWorkflow({
       "-o",
       "comm=",
     ]);
-    if (!SHELLS.has(shell.stdout.trim().split("/").at(-1))) {
+    if (!SHELLS.has(shell.stdout.trim().split("/").at(-1).replace(/^-/, ""))) {
       await tmux(["kill-session", "-t", name]);
       throw new Error("Owned tmux pane did not start in an ordinary shell.");
     }
@@ -328,7 +328,7 @@ export function createResultsWorkflow({
       !/^\d+$/.test(pgid) ||
       !/^\d+$/.test(tpgid) ||
       Number(tpgid) < 1 ||
-      !SHELLS.has(comm.join(" ").split("/").at(-1))
+      !SHELLS.has(comm.join(" ").split("/").at(-1).replace(/^-/, ""))
     )
       throw new Error(
         "Cannot verify the owned shell foreground process group.",
@@ -385,7 +385,7 @@ export function createResultsWorkflow({
         );
     } else {
       if (
-        !/no server running|no sessions|can't find|cannot find/i.test(
+        !/no server running|no sessions|can't find|cannot find|error connecting to .+No such file or directory/i.test(
           existing.stderr,
         )
       )
@@ -569,7 +569,7 @@ export function createResultsWorkflow({
       !output.split("\n").includes(`Submission: ${sid}`)
     )
       throw new Error(
-        "Review show lacked the documented submission and approval-plan markers; no decision is permitted.",
+        "Review show lacked the documented submission, trusted model ID, or approval-plan markers; no decision is permitted.",
       );
     reviewedSubmissions.add(sid);
     submissionModels.set(sid, exclusionModelId(modelId));
@@ -933,6 +933,11 @@ export function createResultsWorkflow({
   }
 
   async function launchPreview() {
+    const diagnosis = await checked("terminal-notifier", ["-diagnose"]);
+    const settings = diagnosis.stdout + diagnosis.stderr;
+    if (!/authorization\s+authorized/.test(settings) || !/alerts\s+enabled/.test(settings) || !/alert style\s+alerts \(stay until dismissed\)/.test(settings)) {
+      throw new Error("Sticky notifications are required. Enable terminal-notifier notifications with Alerts (stay until dismissed) in macOS System Settings, then retry; no temporary banner was sent.");
+    }
     const sessions = await command("tmux", [
       "list-sessions",
       "-F",
@@ -940,14 +945,14 @@ export function createResultsWorkflow({
     ]);
     if (
       sessions.code !== 0 &&
-      !/no server running|no sessions/i.test(sessions.stderr)
+      !/no server running|no sessions|error connecting to .+No such file or directory/i.test(sessions.stderr)
     )
       throw new Error("Cannot verify existing tmux sessions.");
     const port = await freePort();
     const name = await createOwnedShell("preview");
     await sendOwned(
       name,
-      `pnpm run dev -- --host 127.0.0.1 --port ${port} --strictPort`,
+      `pnpm run dev --host 127.0.0.1 --port ${port} --strictPort`,
     );
     await startWatcher(name);
     const readyBy = Date.now() + 30000;
@@ -1053,7 +1058,7 @@ export function createResultsWorkflow({
           : []),
       ],
       ...(preview ? { dev_server_url: preview.dev_server_url } : {}),
-      sticky_alert_requires_alerts_setting: true,
+      sticky_alert_verified: Boolean(preview),
       errors,
       run_id: id,
     };

@@ -29,9 +29,7 @@ function formatOutput(stdout: string, stderr: string): string {
       ...(typeof report.dev_server_url === "string"
         ? { dev_server_url: report.dev_server_url }
         : {}),
-      ...(report.sticky_alert_requires_alerts_setting
-        ? { sticky_alert_requires_alerts_setting: true }
-        : {}),
+      ...(report.sticky_alert_verified ? { sticky_alert_verified: true } : {}),
       ...(typeof report.run_id === "string" ? { run_id: report.run_id } : {}),
       ...(typeof report.error === "string" ? { error: report.error.slice(0, 500) } : {}),
     };

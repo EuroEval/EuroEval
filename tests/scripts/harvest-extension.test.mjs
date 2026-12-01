@@ -36,14 +36,14 @@ function createPi(execResult) {
 }
 
 test("runs the isolated workflow once and returns its completion summary", async () => {
-  const pi = createPi({ code: 0, stdout: "{\\\"status\\\":\\\"completed\\\"}", stderr: "" });
+  const pi = createPi({ code: 0, stdout: JSON.stringify({ status: "completed" }), stderr: "" });
   register(pi);
   assert.equal(pi.tools.length, 1);
   const tool = pi.tools[0];
   assert.equal(tool.label, "Collect EuroEval results");
   assert.equal(tool.executionMode, "sequential");
 
-  const result = await tool.execute("call", {}, undefined, undefined, { model: { id: "local/model" } });
+  const result = await tool.execute("call", {}, undefined, undefined, { model: { provider: "local", id: "model" } });
   assert.equal(result.isError, false);
   assert.equal(pi.calls.length, 1);
   assert.equal(pi.calls[0].args[0], fileURLToPath(new URL("./run.mjs", extensionUrl)));

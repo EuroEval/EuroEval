@@ -270,7 +270,11 @@ def test_final_io_window_preserves_concurrent_append_and_replacement(
         actual_fsync(fd)
         if concurrent["mode"] == "append":
             with staging.open("ab") as stream:
-                stream.write(b"manual concurrent bytes\n")
+                stream.write(
+                    (
+                        json.dumps(_record(validation=True, few_shot=True)) + "\n"
+                    ).encode()
+                )
         else:
             replacement = tmp_path / "replacement.jsonl"
             replacement.write_bytes(b"replacement preserved\n")
@@ -279,7 +283,9 @@ def test_final_io_window_preserves_concurrent_append_and_replacement(
     monkeypatch.setattr(harvest.os, "fsync", final_io)
     appended = harvest.collect_results(write=True, repo_root=tmp_path)
     assert appended["ok"] is True
-    assert staging.read_bytes().endswith(b"manual concurrent bytes\n")
+    assert json.loads(staging.read_text().splitlines()[-1]) == _record(
+        validation=True, few_shot=True
+    )
 
     concurrent["mode"] = "replace"
     github.comments = [{"id": 3, "body": json.dumps(_record(validation=True))}]

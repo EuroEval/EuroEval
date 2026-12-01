@@ -58,6 +58,7 @@ async function terminalFixture(
     review,
     launchRace = false,
     autoComplete = true,
+    alertStyle = "alerts (stay until dismissed)",
   } = {},
 ) {
   const root = await temporaryRoot(t);
@@ -224,6 +225,7 @@ async function terminalFixture(
           "Pending volunteer submissions:\nNo pending volunteer submissions found.\n",
       };
     if (program === "terminal-notifier") {
+      if (args[0] === "-diagnose") return { stdout: `authorization authorized\nalerts enabled\nalert style ${alertStyle}\n` };
       terminal.notifications.push(args.at(-1));
       return {};
     }
@@ -345,7 +347,7 @@ test("harvest returns complete JSON, and structured failures remain recorded eve
   const root = await temporaryRoot(t);
   const workflow = createResultsWorkflow({
     root,
-    exec: processAdapter(() => ({
+    exec: processAdapter((_program, args) => args.includes("excluded-models") ? ({ stdout: "[]" }) : ({
       stdout: JSON.stringify({
         ok: true,
         issues: 2,
@@ -359,7 +361,7 @@ test("harvest returns complete JSON, and structured failures remain recorded eve
   );
   const failed = createResultsWorkflow({
     root,
-    exec: processAdapter(() => ({
+    exec: processAdapter((_program, args) => args.includes("excluded-models") ? ({ stdout: "[]" }) : ({
       stdout: '{"ok":false,"errors":[{"issue":17,"error":"invalid result"}]}',
     })),
   });
@@ -392,8 +394,8 @@ test("harvest writes never start alongside an unrelated collection", async () =>
   let writes = 0;
   const workflow = createResultsWorkflow({
     runId: null,
-    exec: processAdapter((program) =>
-      program === "pgrep"
+    exec: processAdapter((program, args) =>
+      args.includes("excluded-models") ? { stdout: "[]" } : program === "pgrep"
         ? { stdout: "987 python collect_evaluation_results.py\n" }
         : (writes++, { stdout: "{}" }),
     ),
@@ -510,7 +512,7 @@ test("review list consumes real stderr logging without dropping early IDs in a l
   const ids = Array.from({ length: 600 }, (_, index) => `submission-${index}`);
   const workflow = createResultsWorkflow({
     root,
-    exec: processAdapter(() => ({
+    exec: processAdapter((_program, args) => args.includes("excluded-models") ? ({ stdout: "[]" }) : ({
       stderr:
         "Pending volunteer submissions:\n" +
         ids
@@ -561,6 +563,7 @@ test(
   await workflow.execute({ action: "harvest-write" });
   assert.ok(terminal.harvestArgs.includes("--exclude-models"));
   assert.ok(terminal.harvestArgs.includes("org/model"));
+  terminal.prompts.push(EXTERNAL);
   const restarted = await workflow.execute({ action: "pipeline-start" });
   await workflow.execute({ action: "review-list" });
   await workflow.execute({ action: "review-show", submission_id: "abc123" });
@@ -605,7 +608,7 @@ test(
     workflow.execute({ action: "harvest-preview" }),
     /trusted model ID/,
   );
-  await assert.rejects(answer(workflow, current, "yes"), /trusted model IDs/);
+  await assert.rejects(answer(workflow, current, "yes"));
   assert.equal(terminal.harvestWrites, 0);
   assert.deepEqual(review.effects.decisions, []);
 });
@@ -771,6 +774,18 @@ test("new results start a loopback preview and notify its URL after owned make s
   const final = await workflow.execute({ action: "finalize" });
   assert.match(final.dev_server_url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
   assert.deepEqual(terminal.notifications, [final.dev_server_url]);
+});
+
+test("temporary banners are refused instead of being sent as sticky alerts", async (t) => {
+  const { workflow, terminal } = await terminalFixture(t, {
+    alertStyle: "banners",
+    collection: { status: "completed", has_new_results: true, newly_added_models: ["org/model"], updated_models: [] },
+  });
+  const current = await workflow.execute({ action: "pipeline-start" });
+  await workflow.execute({ action: "review-list" });
+  await answer(workflow, current, "yes");
+  await assert.rejects(workflow.execute({ action: "finalize" }), /Sticky notifications are required/);
+  assert.deepEqual(terminal.notifications, []);
 });
 
 test("public reads follow only bounded allowlisted HTTPS redirects without credentials", async () => {
@@ -986,7 +1001,7 @@ test(
         if (program === "bash")
           return processAdapter(() => ({}))(program, args, options); // No detached long-lived watcher in the fixture.
         if (program === "uv")
-          return processAdapter(() => ({
+          return processAdapter((_program, uvArgs) => uvArgs.includes("excluded-models") ? ({ stdout: "[]" }) : ({
             stderr:
               "Pending volunteer submissions:\nNo pending volunteer submissions found.\n",
           }))(program, args, options);

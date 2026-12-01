@@ -35,7 +35,12 @@ function invoke(root, args = [], env = {}) {
   });
 }
 
+function stickyNotifier(bin) {
+  executable(bin, "terminal-notifier", "#!/bin/sh\nprintf 'authorization authorized\\nalerts enabled\\nalert style alerts (stay until dismissed)\\n'\n");
+}
+
 function fakePi(bin, script) {
+  stickyNotifier(bin);
   executable(bin, "pi", `#!/bin/sh\n${script}\n`);
   executable(bin, "pgrep", "#!/bin/sh\nexit 1\n");
 }
@@ -77,6 +82,7 @@ test("cleans its lock and writes a failed report when the worker cannot spawn", 
   const root = fixture();
   const bin = join(root, "bin");
   executable(bin, "pgrep", "#!/bin/sh\nexit 1\n");
+  stickyNotifier(bin);
   const result = invoke(root, [], { path: bin, values: { PATH: bin } });
   assert.equal(result.status, 1);
   assert.match(result.stdout, /failed/);
@@ -138,6 +144,7 @@ test("install is idempotent, preserves existing entries, and refuses worktrees",
   executable(bin, "crontab", `#!/bin/sh\nif [ "$1" = -l ]; then [ -f "$CRON_STATE" ] && cat "$CRON_STATE" || { echo 'no crontab for user' >&2; exit 1; }; else cat > "$CRON_STATE"; fi\n`);
   executable(bin, "pi", "#!/bin/sh\nexit 0\n");
   writeFileSync(cronState, "15 8 * * * daily-digest\n");
+  stickyNotifier(bin);
   const values = { CRON_STATE: cronState };
   const first = invoke(root, ["--install-cron"], { path: bin, values });
   assert.equal(first.status, 0, first.stderr);

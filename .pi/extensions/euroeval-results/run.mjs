@@ -166,6 +166,14 @@ function readCrontab(command) {
   throw new Error(`Could not read existing crontab: ${(result.stderr || result.stdout).trim()}`);
 }
 
+function requireStickyNotifications() {
+  const result = spawnSync("terminal-notifier", ["-diagnose"], { encoding: "utf8", timeout: 10_000 });
+  const settings = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
+  if (result.status !== 0 || !/authorization\s+authorized/.test(settings) || !/alerts\s+enabled/.test(settings) || !/alert style\s+alerts \(stay until dismissed\)/.test(settings)) {
+    throw new Error("Sticky notifications are required. Set terminal-notifier to Alerts (stay until dismissed) in macOS System Settings; no temporary banner will be sent.");
+  }
+}
+
 function installCron() {
   const gitDirResult = spawnSync("git", ["rev-parse", "--git-dir"], {
     cwd: ROOT,
@@ -186,6 +194,7 @@ function installCron() {
 
   mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
   chmodSync(STATE_DIR, 0o700);
+  requireStickyNotifications();
   const cron = executable("crontab");
   const node = process.execPath;
   const pi = executable("pi");
@@ -216,7 +225,7 @@ function installCron() {
   }
   process.stdout.write(
     "Installed the idempotent daily 03:00 local-time EuroEval job; existing crontab entries were preserved.\n" +
-      "The Mac must be awake with a logged-in GUI session. Enable terminal-notifier Alerts manually in System Settings for sticky notifications.\n",
+      "The Mac must be awake with a logged-in GUI session. Sticky Alerts for terminal-notifier have been verified; the job rechecks them before running.\n",
   );
 }
 
@@ -238,8 +247,9 @@ async function run(model) {
   let timeout;
   let killTimer;
   const onSignal = (signal) => {
-    if (!child || settled) return;
+    if (settled) return;
     interrupted = true;
+    if (!child) return;
     child.kill(signal);
     killTimer = setTimeout(() => child?.kill("SIGKILL"), STOP_GRACE_MS);
     killTimer.unref();
@@ -271,6 +281,8 @@ async function run(model) {
   };
   const onInt = () => onSignal("SIGINT");
   const onTerm = () => onSignal("SIGTERM");
+  process.once("SIGINT", onInt);
+  process.once("SIGTERM", onTerm);
 
   try {
     atomicJson(REPORT, {
@@ -286,6 +298,7 @@ async function run(model) {
       finish(2, null, new Error("An evaluation-results pipeline is already active; refusing to run."));
       return;
     }
+    requireStickyNotifications();
     const timestamp = new Date().toISOString().replaceAll(":", "-");
     const logPath = resolve(STATE_DIR, `worker-${timestamp}-${runId.slice(0, 8)}.log`);
     logFd = openSync(logPath, "a", 0o600);
@@ -300,8 +313,6 @@ async function run(model) {
       stdio: ["ignore", logFd, logFd],
       env: { ...process.env, EUROEVAL_RESULTS_RUN_ID: runId },
     });
-    process.once("SIGINT", onInt);
-    process.once("SIGTERM", onTerm);
     timeout = setTimeout(() => {
       interrupted = true;
       child.kill("SIGTERM");
