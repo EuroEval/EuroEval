@@ -24,7 +24,9 @@ from euroeval_api.state import get_lease_by_id, put_lease, worker_declined
 
 @pytest.mark.anyio
 async def test_release_removes_only_owned_assignment(
-    native_redis_client: Redis, monkeypatch: pytest.MonkeyPatch
+    native_redis_client: Redis,
+    valid_app_configuration: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Release worker-owned assignment while retaining manual assignment and fence."""
     monkeypatch.setenv("GITHUB_TOKEN", "test-github")
@@ -35,7 +37,7 @@ async def test_release_removes_only_owned_assignment(
         await native_redis_client.set(
             name="euroeval:worker:credential:"
             + hashlib.sha256(worker_credential.encode()).hexdigest(),
-            value=json.dumps({"contributor": "worker-login"}),
+            value=json.dumps({"contributor": "worker-login", "grant_mode": "app"}),
         )
     lease = Lease(
         lease_id="release-lease",

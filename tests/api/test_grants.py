@@ -400,3 +400,37 @@ async def test_invalid_repository_still_revokes_temporary_token(
     assert failure.value.status_code == 503
     assert await native_redis_client.get(_GRANT_KEY) is None
     assert not github.installation_tokens
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mismatch", ["encryption_key", "client_id"])
+async def test_mismatched_configuration_preserves_retryable_revocation(
+    grants: UserGrants,
+    github: GitHub,
+    native_redis_client: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+    mismatch: str,
+) -> None:
+    """Keep encrypted cleanup when complete config cannot open the grant envelope."""
+    identity = await retain(grants=grants, redis=native_redis_client)
+    if mismatch == "encryption_key":
+        monkeypatch.setenv(
+            "VOLUNTEER_GITHUB_APP_TOKEN_ENCRYPTION_KEY",
+            base64.b64encode(bytes(reversed(range(32)))).decode(),
+        )
+    else:
+        monkeypatch.setenv("VOLUNTEER_GITHUB_APP_CLIENT_ID", "replacement-client")
+    await grants.revoke_user_grant(identity=identity)
+    assert await native_redis_client.get(_CREDENTIAL_KEY) is None
+    assert await native_redis_client.get(_GRANT_KEY) is None
+    assert isinstance(await native_redis_client.get(f"{_GRANT_KEY}:revocation"), str)
+    assert not github.revoked
+
+    monkeypatch.setenv("VOLUNTEER_GITHUB_APP_CLIENT_ID", "client")
+    monkeypatch.setenv(
+        "VOLUNTEER_GITHUB_APP_TOKEN_ENCRYPTION_KEY",
+        base64.b64encode(bytes(range(32))).decode(),
+    )
+    await grants.revoke_user_grant(identity=identity)
+    assert github.revoked
+    assert await native_redis_client.get(f"{_GRANT_KEY}:revocation") is None

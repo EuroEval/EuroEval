@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import typing as t
 
 import httpx
@@ -41,6 +40,7 @@ from euroeval_api.state import record_worker_decline
 async def test_upload_finalise_and_review(
     monkeypatch: pytest.MonkeyPatch,
     native_redis_client: Redis,
+    valid_app_configuration: None,
     outcome: str,
     managed: bool,
 ) -> None:
@@ -51,14 +51,13 @@ async def test_upload_finalise_and_review(
             Isolated provider credentials and official upload adapter.
         native_redis_client:
             Native client connected to disposable Redis.
+        valid_app_configuration:
+            Complete synthetic GitHub App settings for issued credentials.
         outcome:
             Reviewer terminal decision.
         managed:
             Whether the worker uses launcher-managed image validation.
     """
-    for name in list(os.environ):
-        if name.startswith("VOLUNTEER_GITHUB_APP_"):
-            monkeypatch.delenv(name, raising=False)
     for name, value in {
         "GITHUB_TOKEN": "test-github",
         "VOLUNTEER_MARKER_SECRET": "test-marker",
@@ -120,7 +119,7 @@ async def test_upload_finalise_and_review(
     await native_redis_client.set(
         name="euroeval:worker:credential:"
         + hashlib.sha256(credential.encode()).hexdigest(),
-        value=json.dumps({"contributor": "Alice"}),
+        value=json.dumps({"contributor": "Alice", "grant_mode": "app"}),
     )
     marker = sign_volunteer_marker(
         issue_number=42,
@@ -357,7 +356,7 @@ async def test_upload_finalise_and_review(
                 await native_redis_client.set(
                     name="euroeval:worker:credential:"
                     + hashlib.sha256(alternate.encode()).hexdigest(),
-                    value=json.dumps({"contributor": "Alice"}),
+                    value=json.dumps({"contributor": "Alice", "grant_mode": "app"}),
                 )
                 worker = {"Authorization": f"Bearer {alternate}"}
             expected_image = claim_request["image_digest"] if managed else "unattested"
