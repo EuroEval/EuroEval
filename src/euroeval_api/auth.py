@@ -5,14 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 import re
 import secrets
 import time
 from contextlib import suppress
 from datetime import UTC, datetime
 
-import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
@@ -122,8 +120,21 @@ async def _complete_poll(
             If provider authority or one-use consumption cannot be established.
     """
     http = get_http(request=request)
-    app_mode = bool(device.get("app_mode"))
-    client_id = device.get("client_id") or require_env(name="GITHUB_OAUTH_CLIENT_ID")
+    if (
+        type(device.get("app_mode")) is not bool
+        or device.get("app_mode") is not True
+        or device.get("repository_id") != 386992479
+        or not isinstance(device.get("client_id"), str)
+    ):
+        await redis.delete(key)
+        raise HTTPException(400, "Device authorisation session is invalid.")
+    app_grant_enabled()
+    client_id = require_env(name="VOLUNTEER_GITHUB_APP_CLIENT_ID")
+    if device.get("client_id") != client_id:
+        raise HTTPException(
+            status_code=503,
+            detail="GitHub App grant configuration changed during authorization.",
+        )
     response = await fetch_with_retry(
         http=http,
         url="https://github.com/login/oauth/access_token",
@@ -133,7 +144,7 @@ async def _complete_poll(
             "client_id": client_id,
             "device_code": device.get("device_code"),
             "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
-            **({"repository_id": 386992479} if app_mode else {}),
+            "repository_id": 386992479,
         },
     )
     data = response.json()
@@ -168,15 +179,6 @@ async def _complete_poll(
         raise HTTPException(
             status_code=401, detail="GitHub device authorisation was denied or expired."
         )
-    if app_mode and (
-        not app_grant_enabled()
-        or device.get("client_id") != os.getenv("VOLUNTEER_GITHUB_APP_CLIENT_ID")
-        or device.get("repository_id") != 386992479
-    ):
-        raise HTTPException(
-            status_code=503,
-            detail="GitHub App grant configuration changed during authorization.",
-        )
     user_response = await fetch_with_retry(
         http=http,
         url="https://api.github.com/user",
@@ -199,57 +201,35 @@ async def _complete_poll(
             status_code=401, detail="GitHub could not identify this worker."
         )
     grants = UserGrants(http=http, redis=redis)
-    if app_mode:
-        repository_response = await fetch_with_retry(
-            http=http,
-            url="https://api.github.com/repos/EuroEval/EuroEval",
-            headers={
-                "accept": "application/vnd.github+json",
-                "authorization": f"Bearer {access}",
-                "x-github-api-version": "2022-11-28",
-            },
+    repository_response = await fetch_with_retry(
+        http=http,
+        url="https://api.github.com/repos/EuroEval/EuroEval",
+        headers={
+            "accept": "application/vnd.github+json",
+            "authorization": f"Bearer {access}",
+            "x-github-api-version": "2022-11-28",
+        },
+    )
+    repository = repository_response.json() if repository_response.is_success else {}
+    if (
+        repository.get("id") != 386992479
+        or repository.get("full_name", "").lower() != "euroeval/euroeval"
+    ):
+        await redis.delete(key)
+        with suppress(Exception):
+            await grants.discard_user_access_token(access_token=access)
+        raise HTTPException(
+            status_code=403,
+            detail="GitHub could not verify access to the configured repository.",
         )
-        repository = (
-            repository_response.json() if repository_response.is_success else {}
+    if not all(
+        data.get(field)
+        for field in ("refresh_token", "expires_in", "refresh_token_expires_in")
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="GitHub App authorization did not provide renewable tokens.",
         )
-        if (
-            repository.get("id") != 386992479
-            or repository.get("full_name", "").lower() != "euroeval/euroeval"
-        ):
-            await redis.delete(key)
-            with suppress(Exception):
-                await grants.discard_user_access_token(access_token=access)
-            raise HTTPException(
-                status_code=403,
-                detail="GitHub could not verify access to the configured repository.",
-            )
-        if not all(
-            data.get(field)
-            for field in ("refresh_token", "expires_in", "refresh_token_expires_in")
-        ):
-            raise HTTPException(
-                status_code=401,
-                detail="GitHub App authorization did not provide renewable tokens.",
-            )
-    else:
-        secret = require_env(name="GITHUB_OAUTH_CLIENT_SECRET")
-        basic = httpx.BasicAuth(username=str(client_id), password=secret)
-        revoke_request = http.build_request(
-            method="DELETE",
-            url=f"https://api.github.com/applications/{client_id}/grant",
-            json={"access_token": access},
-            headers={"accept": "application/vnd.github+json"},
-        )
-        revoked = await http.send(
-            request=revoke_request, auth=basic, follow_redirects=True
-        )
-        if not revoked.is_success:
-            raise HTTPException(
-                status_code=503,
-                detail=(
-                    "GitHub grant revocation failed; no broker credential was issued."
-                ),
-            )
     credential = secrets.token_urlsafe(nbytes=32)
     digest = hashlib.sha256(credential.encode()).hexdigest()
     credential_key = f"{_PREFIX}credential:{digest}"
@@ -259,8 +239,7 @@ async def _complete_poll(
         .isoformat(timespec="milliseconds")
         .replace("+00:00", "Z"),
     }
-    if app_mode:
-        record["grant_mode"] = "app"
+    record["grant_mode"] = "app"
     if not await redis.set(
         name=credential_key, value=json.dumps(record), ex=_CREDENTIAL_TTL, nx=True
     ):
@@ -268,16 +247,15 @@ async def _complete_poll(
             status_code=503, detail="Unable to issue worker credential safely."
         )
     try:
-        if app_mode:
-            now = int(time.time() * 1000)
-            await grants.retain_user_grant(
-                access_token=access,
-                refresh_token=data["refresh_token"],
-                access_expires=now + data["expires_in"] * 1000,
-                refresh_expires=now + data["refresh_token_expires_in"] * 1000,
-                credential=credential,
-                expected_login=login,
-            )
+        now = int(time.time() * 1000)
+        await grants.retain_user_grant(
+            access_token=access,
+            refresh_token=data["refresh_token"],
+            access_expires=now + data["expires_in"] * 1000,
+            refresh_expires=now + data["refresh_token_expires_in"] * 1000,
+            credential=credential,
+            expected_login=login,
+        )
         consumed = await redis.execute_command(
             *["EVAL", _COMPLETE, "2", key, credential_key]
         )
@@ -287,15 +265,12 @@ async def _complete_poll(
                 detail="Device authorisation has expired or was already used.",
             )
     except BaseException:
-        if app_mode:
-            with suppress(Exception):
-                await grants.revoke_user_grant(
-                    identity={"hash": digest, "contributor": login}
-                )
-            with suppress(Exception):
-                await grants.discard_user_access_token(access_token=access)
-        else:
-            await redis.delete(credential_key)
+        with suppress(Exception):
+            await grants.revoke_user_grant(
+                identity={"hash": digest, "contributor": login}
+            )
+        with suppress(Exception):
+            await grants.discard_user_access_token(access_token=access)
         raise
     return JSONResponse(
         {
@@ -422,18 +397,18 @@ async def authenticate(
         raise HTTPException(
             status_code=401, detail="Worker credential is invalid or revoked."
         )
-    if (
-        not allow_legacy_grant
-        and app_grant_enabled()
-        and worker.get("grant_mode") != "app"
-    ):
-        raise HTTPException(
-            status_code=401,
-            detail={
-                "error": "Worker authorization must be renewed for GitHub App access.",
-                "code": "github_grant_invalid",
-            },
-        )
+    if not allow_legacy_grant:
+        app_grant_enabled()
+        if worker.get("grant_mode") != "app":
+            raise HTTPException(
+                status_code=401,
+                detail={
+                    "error": (
+                        "Worker authorization must be renewed for GitHub App access."
+                    ),
+                    "code": "github_grant_invalid",
+                },
+            )
     return {"hash": digest, "contributor": worker["contributor"]}
 
 
@@ -463,23 +438,17 @@ async def auth_start(request: Request) -> JSONResponse:
     )
     body = await read_json(request=request, limit=4096)
     require_protocol(body=body)
-    app_mode = app_grant_enabled()
+    app_grant_enabled()
     http = get_http(request=request)
     grants = UserGrants(http=http, redis=redis)
-    if app_mode:
-        await grants.verify_app_installation()
-    client_id = require_env(
-        name="VOLUNTEER_GITHUB_APP_CLIENT_ID" if app_mode else "GITHUB_OAUTH_CLIENT_ID"
-    )
+    await grants.verify_app_installation()
+    client_id = require_env(name="VOLUNTEER_GITHUB_APP_CLIENT_ID")
     response = await fetch_with_retry(
         http=http,
         url="https://github.com/login/device/code",
         method="POST",
         headers={"accept": "application/json", "content-type": "application/json"},
-        body={
-            "client_id": client_id,
-            "scope": "offline_access" if app_mode else "read:user",
-        },
+        body={"client_id": client_id, "scope": "offline_access"},
     )
     if not response.is_success:
         raise HTTPException(
@@ -502,10 +471,9 @@ async def auth_start(request: Request) -> JSONResponse:
         "device_code": data["device_code"],
         "client_id": client_id,
         "interval": data.get("interval") or 5,
-        "app_mode": app_mode,
+        "app_mode": True,
     }
-    if app_mode:
-        device["repository_id"] = 386992479
+    device["repository_id"] = 386992479
     await redis.set(name=f"{_PREFIX}device:{session}", value=json.dumps(device), ex=ttl)
     result = {
         "protocol_version": PROTOCOL_VERSION,

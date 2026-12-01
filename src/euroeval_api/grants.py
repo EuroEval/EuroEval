@@ -23,17 +23,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import HTTPException
 from redis.asyncio import Redis
 
+from . import VOLUNTEER_GITHUB_APP_SETTINGS
 from .dependencies import fetch_with_retry, require_env
 
-_NAMES = (
-    "VOLUNTEER_GITHUB_APP_CLIENT_ID",
-    "VOLUNTEER_GITHUB_APP_CLIENT_SECRET",
-    "VOLUNTEER_GITHUB_APP_ID",
-    "VOLUNTEER_GITHUB_APP_PRIVATE_KEY",
-    "VOLUNTEER_GITHUB_APP_INSTALLATION_ID",
-    "VOLUNTEER_GITHUB_APP_REPOSITORY_ID",
-    "VOLUNTEER_GITHUB_APP_TOKEN_ENCRYPTION_KEY",
-)
+_NAMES = VOLUNTEER_GITHUB_APP_SETTINGS
 _PREFIX = "euroeval:worker:user-grant:"
 _CREDENTIAL = "euroeval:worker:credential:"
 _PERMISSIONS = {"issues": "write", "metadata": "read"}
@@ -134,8 +127,6 @@ def app_grant_enabled() -> bool:
             If partial or invalid configuration would weaken authority.
     """
     present = [name for name in _NAMES if os.getenv(name)]
-    if not present:
-        return False
     if len(present) != len(_NAMES):
         raise HTTPException(503, "GitHub App grant configuration is incomplete.")
     if os.getenv(_NAMES[5]) != "386992479":

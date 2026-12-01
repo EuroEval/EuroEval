@@ -24,6 +24,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from euroeval_api import VOLUNTEER_GITHUB_APP_SETTINGS
+
 REPOSITORY = "EuroEval/EuroEval"
 PRODUCTION_API_BASE_URL = "https://api.euroeval.com"
 RESULTS_BUCKET = "EuroEval/results"
@@ -31,8 +33,7 @@ IMAGE_REPOSITORY = "ghcr.io/euroeval/euroeval-worker"
 LABELS = ("model evaluation request", "community-review-ready", "results-ready")
 REQUIRED_ENVIRONMENT = (
     "GITHUB_TOKEN",
-    "GITHUB_OAUTH_CLIENT_ID",
-    "GITHUB_OAUTH_CLIENT_SECRET",
+    *VOLUNTEER_GITHUB_APP_SETTINGS,
     "EUROEVAL_VERSION",
     "VOLUNTEER_WORKER_VERSION",
     "VOLUNTEER_WORKER_IMAGE_DIGEST",

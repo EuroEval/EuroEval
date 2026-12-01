@@ -160,9 +160,7 @@ The volunteer path consists of these components:
   Worker App in a browser. The broker verifies the user and restricted installation,
   encrypts the renewable user grant in Redis, and issues an opaque broker credential. It
   uses the retained grant only for the verified volunteer's issue comment, not to grant
-  repository membership. GitHub tokens and project secrets never reach the worker. A
-  separately configured legacy OAuth fallback revokes its grant immediately; it is not
-  the active Production flow.
+  repository membership. GitHub tokens and project secrets never reach the worker.
 - **Upstash Redis:** The broker's short-lived state store for credentials, leases, rate
   limits, mutexes, encrypted renewable GitHub grants, result reservations, and promotion
   reservations. The canonical-publication mutex has no expiry. Redis is coordination
@@ -257,7 +255,7 @@ Store secrets in the selected secret store and Vercel, never in Git or worker
 containers. Partial configuration fails closed. The broker requests `offline_access`,
 binds the exchange to the selected repository, verifies the GitHub user, and retains
 encrypted access/refresh tokens tied to that broker credential. Refreshes revalidate
-identity. Enabling App mode requires older OAuth-only workers to authorise again.
+identity. Existing OAuth-only workers must authorise again using the App flow.
 
 `POST /auth/revoke` removes local broker authority first, then attempts GitHub token
 revocation. Preserve failed-revocation state for safe cleanup; do not restore an old
@@ -265,10 +263,10 @@ credential to retry it. An unavailable or corrupt grant must not keep a credenti
 Do not rotate the encryption key without a grant migration or coordinated revocation and
 reauthorisation.
 
-Keep `GITHUB_OAUTH_CLIENT_ID` and `GITHUB_OAUTH_CLIENT_SECRET` for the current
-operations check and deliberate legacy rollback. With none of the seven App variables
-set, the legacy OAuth device flow requests `read:user` and revokes the grant before
-issuing a credential. Removing only some App variables is not a rollback.
+All seven App settings are mandatory for onboarding and normal worker
+authentication. Missing or partial configuration fails closed; there is no legacy OAuth
+fallback. Revocation of existing credentials remains available for local cleanup even
+when App configuration is unavailable.
 
 ### 3. Prepare the maintainer GitHub access and queue labels
 
@@ -391,8 +389,6 @@ Production write credentials with an untrusted Preview deployment.
   assignment in `EuroEval/EuroEval`.
 - All seven `VOLUNTEER_GITHUB_APP_*` settings listed above — active App onboarding,
   renewable grants, and volunteer-authored comments.
-- `GITHUB_OAUTH_CLIENT_ID` and `GITHUB_OAUTH_CLIENT_SECRET` — retained legacy fallback
-  and current operations-check requirements, not the active App's credentials.
 - `EUROEVAL_VERSION` — exact release represented by the generated scope policy.
 - `VOLUNTEER_WORKER_VERSION` — exact supported worker protocol/package version.
 - `VOLUNTEER_WORKER_IMAGE_DIGEST` — promoted index digest in the form `sha256:...`,
