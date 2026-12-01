@@ -54,14 +54,14 @@ test("accepts only a completed report for the current run after a successful wor
   const bin = join(root, "bin");
   mkdirSync(bin);
   fakePi(bin, `echo "$@"; node -e 'const fs=require("fs"); fs.writeFileSync(".pi/euroeval-results/report.json", JSON.stringify({status:"completed",run_id:process.env.EUROEVAL_RESULTS_RUN_ID,has_new_results:true,newly_added_models:["org/new"],updated_models:[],findings:["reviewed"],dev_server_url:"http://127.0.0.1:4173/"}))'`);
-  const result = invoke(root, ["--model", "test/model"], { path: bin });
+  const result = invoke(root, [], { path: bin });
   assert.equal(result.status, 0, result.stderr);
   const report = JSON.parse(result.stdout);
   assert.equal(report.status, "completed");
   assert.ok(report.run_id);
   assert.deepEqual(report.newly_added_models, ["org/new"]);
   const log = readdirSync(join(root, ".pi/euroeval-results")).find((name) => name.endsWith(".log"));
-  assert.match(readFileSync(join(root, ".pi/euroeval-results", log), "utf8"), /--model test\/model/);
+  assert.match(readFileSync(join(root, ".pi/euroeval-results", log), "utf8"), /--model openai-codex\/gpt-6-luna/);
 });
 
 test("does not accept stale completion when worker exits without writing this run report", () => {

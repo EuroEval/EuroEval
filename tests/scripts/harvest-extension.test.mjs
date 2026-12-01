@@ -47,7 +47,7 @@ test("runs the isolated workflow once and returns its completion summary", async
   assert.equal(result.isError, false);
   assert.equal(pi.calls.length, 1);
   assert.equal(pi.calls[0].args[0], fileURLToPath(new URL("./run.mjs", extensionUrl)));
-  assert.deepEqual(pi.calls[0].args.slice(1), ["--model", "local/model"]);
+  assert.deepEqual(pi.calls[0].args.slice(1), ["--model", "openai-codex/gpt-6-luna"]);
   assert.equal(pi.calls[0].command, "node");
   assert.equal(pi.calls[0].options.cwd, fileURLToPath(new URL("../../..", extensionUrl)));
   assert.match(result.content[0].text, /completed/);

@@ -278,7 +278,19 @@ export function createResultsWorkflow({
       throw new Error("Owned tmux pane did not start in an ordinary shell.");
     }
     ownedSession = true;
-    return name;
+    // Login shells can still be running startup children after new-session returns.
+    const readyBy = Date.now() + 10000;
+    let idleSince;
+    do {
+      if ((await foreground(name)).idle) {
+        idleSince ??= Date.now();
+        if (Date.now() - idleSince >= 500) return name;
+      } else {
+        idleSince = undefined;
+      }
+      await delay(100);
+    } while (Date.now() < readyBy);
+    throw new Error("Owned shell startup did not become idle; no command was sent.");
   }
 
   async function startWatcher(name) {

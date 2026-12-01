@@ -21,6 +21,7 @@ const STATE_DIR = resolve(ROOT, ".pi/euroeval-results");
 const LOCK = resolve(STATE_DIR, "run.lock");
 const REPORT = resolve(STATE_DIR, "report.json");
 const WORKER = fileURLToPath(new URL("./worker.ts", import.meta.url));
+const DEFAULT_WORKER_MODEL = "openai-codex/gpt-6-luna";
 const MAX_RUNTIME_MS = 6 * 60 * 60 * 1000;
 const STOP_GRACE_MS = 10_000;
 const CRON_MARKER = "# euroeval-results-daily";
@@ -135,7 +136,7 @@ function failure(runId, error, extra = {}) {
 }
 
 function parseArgs(args) {
-  const options = { installCron: false, help: false, model: undefined };
+  const options = { installCron: false, help: false, model: DEFAULT_WORKER_MODEL };
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === "--help" || arg === "-h") options.help = true;

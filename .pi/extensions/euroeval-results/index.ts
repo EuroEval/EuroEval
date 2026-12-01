@@ -51,13 +51,10 @@ export default function register(pi: ExtensionAPI) {
     ],
     parameters: Parameters,
     executionMode: "sequential",
-    async execute(_id, _params, signal, _onUpdate, ctx) {
+    async execute(_id, _params, signal) {
       try {
         const args = [fileURLToPath(new URL("./run.mjs", import.meta.url))];
-        const selectedModel = typeof ctx?.model === "string" ? ctx.model : ctx?.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
-        if (typeof selectedModel === "string" && selectedModel.trim()) {
-          args.push("--model", selectedModel.trim());
-        }
+        args.push("--model", "openai-codex/gpt-6-luna");
         const result = await pi.exec("node", args, {
           cwd: repoRoot,
           signal,
