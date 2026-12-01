@@ -43,9 +43,11 @@ test("runs the isolated workflow once and returns its completion summary", async
   assert.equal(tool.label, "Collect EuroEval results");
   assert.equal(tool.executionMode, "sequential");
 
-  const result = await tool.execute("call", {}, undefined, undefined, {});
+  const result = await tool.execute("call", {}, undefined, undefined, { model: { id: "local/model" } });
   assert.equal(result.isError, false);
-  assert.deepEqual(pi.calls[0].args, [".pi/extensions/euroeval-results/run.mjs"]);
+  assert.equal(pi.calls.length, 1);
+  assert.equal(pi.calls[0].args[0], fileURLToPath(new URL("./run.mjs", extensionUrl)));
+  assert.deepEqual(pi.calls[0].args.slice(1), ["--model", "local/model"]);
   assert.equal(pi.calls[0].command, "node");
   assert.equal(pi.calls[0].options.cwd, fileURLToPath(new URL("../../..", extensionUrl)));
   assert.match(result.content[0].text, /completed/);
