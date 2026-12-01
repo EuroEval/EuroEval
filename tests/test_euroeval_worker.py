@@ -417,6 +417,8 @@ def test_broker_credentials_are_not_forwarded_across_redirects() -> None:
 
         def do_POST(self) -> None:
             """Record the broker credential and redirect the request."""
+            # Unread request bytes can reset the connection when macOS closes it.
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
             self.received_authorization.append(self.headers.get("Authorization"))
             self.send_response(302)
             self.send_header("Location", self.target_url)
