@@ -1,15 +1,39 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { stripVTControlCharacters } from "node:util";
+import {
+  mkdir,
+  readFile,
+  writeFile,
+  rename,
+  rm,
+  realpath,
+  readdir,
+  lstat,
+} from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
-const MAX_OUTPUT = 12000;
+const MAX_OUTPUT = 2_000_000;
 const MAX_WEB_BYTES = 50000;
-const PROMPT = "External volunteer review complete? [y/N]: ";
 const SAFE_HOSTS = new Set([
   "huggingface.co",
+  "hf.co",
+  "openai.com",
+  "www.openai.com",
+  "platform.openai.com",
+  "developers.openai.com",
+  "anthropic.com",
+  "www.anthropic.com",
+  "docs.anthropic.com",
+  "platform.claude.com",
+  "ai.google.dev",
+  "cloud.google.com",
+  "docs.cloud.google.com",
+  "deepmind.google",
+  "x.ai",
+  "docs.x.ai",
   "github.com",
   "raw.githubusercontent.com",
   "api.github.com",
@@ -47,9 +71,16 @@ export function createResultsWorkflow({
   let ownedPipeline = false;
   let ownedSession = false;
   let decisionUncertain = false;
+  let attempt = null;
+  let reviewListed = false;
+  const reviewedSubmissions = new Set();
+  const observedSubmissions = new Set();
+  const decisions = new Map();
   let lastShown = new Map();
   let listedSubmissions = new Set();
   let findings = [];
+  const errors = [];
+  let finalReport = null;
 
   async function command(program, args, options = {}) {
     if (closed && !options.allowClosed) throw new Error("Workflow is closed.");
@@ -64,14 +95,32 @@ export function createResultsWorkflow({
     return await new Promise((resolvePromise, reject) => {
       let stdout = "";
       let stderr = "";
-      child.stdout?.on("data", (part) => {
-        stdout = (stdout + part).slice(-MAX_OUTPUT);
-      });
-      child.stderr?.on("data", (part) => {
-        stderr = (stderr + part).slice(-MAX_OUTPUT);
-      });
+      let bytes = 0;
+      let overflow = false;
+      function collect(part, stream) {
+        bytes += Buffer.byteLength(part);
+        if (bytes > MAX_OUTPUT) {
+          overflow = true;
+          child.kill?.("SIGTERM");
+          return;
+        }
+        if (stream === "stdout") stdout += part;
+        else stderr += part;
+      }
+      child.stdout?.setEncoding("utf8");
+      child.stderr?.setEncoding("utf8");
+      child.stdout?.on("data", (part) => collect(part, "stdout"));
+      child.stderr?.on("data", (part) => collect(part, "stderr"));
       child.once("error", reject);
       child.once("close", (code, signal) => {
+        if (overflow) {
+          reject(
+            new Error(
+              `${program} output exceeded the ${MAX_OUTPUT}-byte transport limit; no partial output was used. Terminal decisions must not be retried if attempted.`,
+            ),
+          );
+          return;
+        }
         resolvePromise({ code, signal, stdout, stderr, child });
       });
     });
@@ -112,6 +161,18 @@ export function createResultsWorkflow({
   }
 
   async function harvest(write) {
+    if (write && (decisionUncertain || reviewFindings().length))
+      throw new Error(
+        "Comment harvest writes are blocked by rejected, pending, or uncertain volunteer reviews; the harvester cannot exclude their models safely.",
+      );
+    if (
+      write &&
+      ownedPipeline &&
+      !(await foreground(`${session}-pipeline`)).idle
+    )
+      throw new Error(
+        "Owned pipeline still has a foreground job or writer children; harvest writes are unsafe.",
+      );
     if (write && (await pipelineActive()).length)
       throw new Error(
         "Refusing to write harvested results while any collection pipeline is active.",
@@ -119,11 +180,20 @@ export function createResultsWorkflow({
     const args = ["run", "src/scripts/harvest.py"];
     if (write) args.push("--write");
     const result = await checked("uv", args);
+    let report;
     try {
-      return JSON.parse(result.stdout);
+      report = JSON.parse(result.stdout);
     } catch {
       throw new Error("Harvester did not return valid JSON.");
     }
+    if (report?.ok === false) {
+      const error = new Error(
+        `Harvester reported failure: ${JSON.stringify(report)}`,
+      );
+      error.details = report;
+      throw error;
+    }
+    return report;
   }
 
   async function tmux(args, options) {
@@ -152,6 +222,7 @@ export function createResultsWorkflow({
       name,
       "-c",
       project,
+      "exec bash --noprofile --norc",
     ]);
     await tmux(["set-option", "-t", name, "@pi_agent", marker]);
     const pane = await checked("tmux", [
@@ -176,13 +247,63 @@ export function createResultsWorkflow({
 
   async function startWatcher(name) {
     // Watch only this marked session and close it after 60s of verified idle shell.
-    const script = `session=$1 marker=$2; idle_since=; while tmux has-session -t "$session" 2>/dev/null; do marked=$(tmux show-option -qv -t "$session" @pi_agent 2>/dev/null); [[ $marked == "$marker" ]] || exit 0; attached=$(tmux display-message -pt "$session" '#{session_attached}' 2>/dev/null) || exit 0; panes=$(tmux list-panes -s -t "$session" -F '#{pane_pid} #{pane_current_command}' 2>/dev/null) || exit 0; idle=1; [[ $attached == 0 && -n $panes ]] || idle=0; while read -r pid shell; do case $shell in sh|bash|zsh|fish|dash|ksh) ;; *) idle=0;; esac; status=$(ps -p "$pid" -o pgid= -o tpgid= -o comm=) || idle=0; read -r pgid fg comm <<< "$status"; [[ $pgid == "$fg" && \${comm##*/} == "$shell" ]] || idle=0; pgrep -P "$pid" >/dev/null 2>&1 && idle=0; done <<< "$panes"; if [[ $idle == 1 ]]; then [[ -n $idle_since ]] || idle_since=$SECONDS; if (( SECONDS-idle_since >= 60 )); then tmux kill-session -t "$session"; exit 0; fi; else idle_since=; fi; sleep 5; done`;
+    const script = `session=$1 marker=$2; idle_since=; while tmux has-session -t "$session" 2>/dev/null; do marked=$(tmux show-option -qv -t "$session" @pi_agent 2>/dev/null); [[ $marked == "$marker" ]] || exit 0; attached=$(tmux display-message -pt "$session" '#{session_attached}' 2>/dev/null) || exit 0; panes=$(tmux list-panes -s -t "$session" -F '#{pane_pid} #{pane_current_command}' 2>/dev/null) || exit 0; idle=1; [[ $attached == 0 && -n $panes ]] || idle=0; while read -r pid shell; do case $shell in sh|bash|zsh|fish|dash|ksh) ;; *) idle=0;; esac; status=$(ps -p "$pid" -o pgid= -o tpgid= -o comm=) || idle=0; read -r pgid fg comm <<< "$status"; [[ $pgid == "$fg" && \${comm##*/} == "$shell" ]] || idle=0; pgrep -P "$pid" >/dev/null 2>&1; [[ $? == 1 ]] || idle=0; done <<< "$panes"; if [[ $idle == 1 ]]; then [[ -n $idle_since ]] || idle_since=$SECONDS; if (( SECONDS-idle_since >= 60 )); then tmux kill-session -t "$session"; exit 0; fi; else idle_since=; fi; sleep 5; done`;
     const child = exec("bash", ["-c", script, "watcher", name, marker], {
       cwd: project,
       stdio: "ignore",
       detached: true,
     });
+    child.on?.("error", (error) =>
+      findings.push(`Idle watcher could not start: ${error.message}`),
+    );
     child.unref?.();
+  }
+
+  async function verifyOwned(name, options) {
+    if (
+      !ownedSession ||
+      (name !== `${session}-pipeline` && name !== `${session}-preview`)
+    )
+      throw new Error("Session is not owned by this workflow.");
+    const result = await checked(
+      "tmux",
+      ["show-option", "-qv", "-t", name, "@pi_agent"],
+      options,
+    );
+    if (result.stdout.trim() !== marker)
+      throw new Error("Session ownership marker changed; no keys were sent.");
+  }
+
+  async function foreground(name, options) {
+    await verifyOwned(name, options);
+    const pid = await tmux(
+      ["display-message", "-pt", `${name}:0.0`, "#{pane_pid}"],
+      options,
+    );
+    if (!/^\d+$/.test(pid.stdout.trim()))
+      throw new Error("Cannot identify pane shell.");
+    const result = await checked(
+      "ps",
+      ["-p", pid.stdout.trim(), "-o", "pgid=", "-o", "tpgid=", "-o", "comm="],
+      options,
+    );
+    const [pgid, tpgid, ...comm] = result.stdout.trim().split(/\s+/);
+    if (
+      !/^\d+$/.test(pgid) ||
+      !/^\d+$/.test(tpgid) ||
+      Number(tpgid) < 1 ||
+      !SHELLS.has(comm.join(" ").split("/").at(-1))
+    )
+      throw new Error(
+        "Cannot verify the owned shell foreground process group.",
+      );
+    const children = await command("pgrep", ["-P", pid.stdout.trim()], options);
+    if (![0, 1].includes(children.code))
+      throw new Error("Cannot inspect shell writer children.");
+    return {
+      idle: pgid === tpgid && children.code === 1,
+      child: pgid !== tpgid && children.code === 0,
+    };
   }
 
   async function sendOwned(name, text) {
@@ -190,6 +311,7 @@ export function createResultsWorkflow({
       throw new Error(
         "Refusing to type into a session not owned by this workflow.",
       );
+    await verifyOwned(name);
     await tmux(["send-keys", "-t", `${name}:0.0`, "-l", text]);
     await tmux(["send-keys", "-t", `${name}:0.0`, "Enter"]);
   }
@@ -197,104 +319,124 @@ export function createResultsWorkflow({
   async function capture(name) {
     if (!ownedSession || !name.startsWith(session))
       throw new Error("Session is not owned by this workflow.");
+    await verifyOwned(name);
     const result = await checked("tmux", [
       "capture-pane",
+      "-J",
       "-pt",
       `${name}:0.0`,
       "-S",
       "-80",
     ]);
-    return result.stdout;
+    return cleanOutput(result.stdout);
   }
 
   async function pipelineStart() {
     requireRunId();
+    if (decisionUncertain)
+      throw new Error("Uncertain review decision blocks pipeline restart.");
     const active = await pipelineActive();
     if (active.length)
       throw new Error(
-        "An unrelated evaluation-results pipeline is active; refusing to start another.",
+        "An evaluation-results pipeline is active; refusing to start another.",
       );
     const name = `${session}-pipeline`;
     const existing = await command("tmux", ["has-session", "-t", name]);
-    if (existing.code === 0 && ownedSession) {
-      const current = await checked("tmux", [
-        "display-message",
-        "-pt",
-        `${name}:0.0`,
-        "#{pane_current_command}",
-      ]);
-      if (!SHELLS.has(current.stdout.trim()))
+    if (existing.code === 0) {
+      if (!(await foreground(name)).idle)
         throw new Error(
-          "Previously owned pipeline shell is not idle; refusing to replace its foreground job.",
+          "Previously owned shell is not idle or has writer children.",
         );
-    } else if (existing.code === 0) {
-      throw new Error(
-        "A tmux session with the workflow name exists but is not owned; refusing to use it.",
-      );
     } else {
+      if (
+        !/no server running|no sessions|can't find|cannot find/i.test(
+          existing.stderr,
+        )
+      )
+        throw new Error("Cannot verify pipeline session availability.");
       await createOwnedShell("pipeline");
     }
-    const commandText = `EUROEVAL_RESULTS_LOCAL_REVIEW=1 EUROEVAL_RESULTS_REPORT_PATH=${shellQuote(collectorReport)} make leaderboards`;
+    if (!(await foreground(name)).idle)
+      throw new Error("Pipeline shell is not idle or has writer children.");
+    await mkdir(state, { recursive: true });
+    await rm(collectorReport, { force: true });
+    attempt = `EUROEVAL_EXIT_${randomUUID().replaceAll("-", "")}`;
+    const commandText = `EUROEVAL_RESULTS_LOCAL_REVIEW=1 EUROEVAL_RESULTS_REPORT_PATH=${shellQuote(collectorReport)} make leaderboards; printf '\\n${attempt}:%s\\n' "$?"`;
     ownedPipeline = true;
     await sendOwned(name, commandText);
     await startWatcher(name);
-    const outcome = await waitForPrompt(name, 10000);
+    // A shell may still be idle just after send-keys; wait for the launch.
+    const outcome = await waitForPrompt(10000);
     return { session: name, ...outcome };
   }
 
-  async function waitForPrompt(name, timeout = 2500) {
+  async function waitForPrompt(timeout = 2500) {
     const deadline = Date.now() + timeout;
-    let output = "";
-    while (Date.now() < deadline) {
-      output = await capture(name);
-      if (output.includes(PROMPT))
-        return {
-          state: "waiting",
-          prompt: PROMPT,
-          prompt_token: token(output),
-          output: output.slice(-6000),
-        };
-      const pane = await checked("tmux", [
-        "display-message",
-        "-pt",
-        `${name}:0.0`,
-        "#{pane_current_command}",
-      ]);
-      if (SHELLS.has(pane.stdout.trim()))
-        return { state: "idle", output: output.slice(-6000) };
-      await delay(350);
-    }
-    return { state: "running", output: output.slice(-6000) };
+    let current;
+    do {
+      current = await inspectPipeline();
+      if (!["idle", "running"].includes(current.state)) return current;
+      await delay(100);
+    } while (Date.now() < deadline);
+    return current;
   }
 
   async function inspectPipeline() {
-    if (!ownedPipeline) throw new Error("No pipeline owned by this workflow.");
+    if (!ownedPipeline || !attempt)
+      throw new Error("No pipeline owned by this workflow.");
     const name = `${session}-pipeline`;
     const output = await capture(name);
-    const pane = await checked("tmux", [
-      "display-message",
-      "-pt",
-      `${name}:0.0`,
-      "#{pane_current_command}",
-    ]);
-    if (output.includes(PROMPT))
+    const job = await foreground(name);
+    const details = { output: output.slice(-6000) };
+    // Never treat a prompt in scrollback as an active foreground prompt.
+    if (job.idle) {
+      const exit = output.match(
+        new RegExp(`(?:^|\\n)${attempt}:(\\d+)(?:\\n|$)`),
+      );
+      if (exit) {
+        const report = await readCollectionReport();
+        if (Number(exit[1]) !== 0)
+          return {
+            state: "failed",
+            exit_code: Number(exit[1]),
+            report,
+            ...details,
+          };
+        if (report?.status === "completed")
+          return { state: "completed", exit_code: 0, report, ...details };
+        return {
+          state: report?.status === "blocked" ? "blocked" : "failed",
+          exit_code: 0,
+          report,
+          blocker: "No successful collection report for this attempt.",
+          ...details,
+        };
+      }
+      return { state: "idle", ...details };
+    }
+    if (!job.child)
+      return {
+        state: "blocked",
+        blocker:
+          "Shell has writer children but no verified foreground pipeline.",
+        ...details,
+      };
+    const prompt = discoverPrompt(output);
+    if (prompt)
       return {
         state: "waiting",
-        prompt: PROMPT,
+        ...prompt,
         prompt_token: token(output),
-        output: output.slice(-6000),
+        ...details,
       };
-    if (SHELLS.has(pane.stdout.trim())) {
-      const report = await readCollectionReport();
-      if (
-        report?.status === "completed" ||
-        report?.status === "blocked" ||
-        report?.status === "failed"
-      )
-        return { state: report.status, report, output: output.slice(-6000) };
-      return { state: "idle", output: output.slice(-6000) };
-    }
-    return { state: "running", output: output.slice(-6000) };
+    const tail = output.split("\n").at(-1) ?? "";
+    if (/[?:]\s*$|\[[^\]]+\]\s*$/.test(tail))
+      return {
+        state: "blocked",
+        blocker: "Unknown active prompt; no response is permitted.",
+        ...details,
+      };
+    return { state: "running", ...details };
   }
 
   async function readCollectionReport() {
@@ -310,38 +452,28 @@ export function createResultsWorkflow({
     if (!ownedPipeline || !ownedSession)
       throw new Error("No owned paused pipeline to stop.");
     const name = `${session}-pipeline`;
-    const state = await inspectPipeline();
-    if (state.state !== "waiting" || state.prompt !== PROMPT)
+    const current = await inspectPipeline();
+    if (
+      current.state !== "waiting" ||
+      current.prompt_kind !== "external-review"
+    )
       throw new Error(
         "Pipeline is not paused at the recognised external-review prompt.",
       );
-    const tokenBefore = state.prompt_token;
-    const latest = await capture(name);
-    if (!latest.includes(PROMPT) || token(latest) !== tokenBefore)
-      throw new Error("Pipeline prompt changed; refusing to interrupt it.");
-    const pid = await checked("tmux", [
-      "display-message",
-      "-pt",
-      `${name}:0.0`,
-      "#{pane_pid}",
-    ]);
-    const job = await checked("tmux", [
-      "display-message",
-      "-pt",
-      `${name}:0.0`,
-      "#{pane_current_command}",
-    ]);
-    if (!job.stdout.trim() || SHELLS.has(job.stdout.trim()))
-      throw new Error("No foreground pipeline process is running.");
+    await verifyPrompt(current);
     await tmux(["send-keys", "-t", `${name}:0.0`, "C-c"]);
-    await delay(500);
-    const after = await checked("ps", ["-p", pid.stdout.trim(), "-o", "comm="]);
-    if (!SHELLS.has(after.stdout.trim().split("/").at(-1)))
-      throw new Error(
-        "Owned shell did not return to an idle prompt after stopping.",
-      );
-    ownedPipeline = false;
-    return { state: "stopped-paused", session: name };
+    const deadline = Date.now() + 5000;
+    do {
+      if ((await foreground(name)).idle) {
+        ownedPipeline = false;
+        attempt = null;
+        return { state: "stopped-paused", session: name };
+      }
+      await delay(100);
+    } while (Date.now() < deadline);
+    throw new Error(
+      "Owned foreground job or writer children remain after Ctrl-C; writes and restart are unsafe.",
+    );
   }
 
   async function reviewList() {
@@ -352,12 +484,23 @@ export function createResultsWorkflow({
       "--no-colour",
       "list",
     ]);
-    const output = result.stdout + result.stderr;
-    listedSubmissions = new Set(
+    const output = cleanOutput(result.stdout + result.stderr);
+    const submissions = new Set(
       [
-        ...output.matchAll(/^([A-Za-z0-9][A-Za-z0-9._-]{0,100})\\s+issue=/gm),
+        ...output.matchAll(/^([A-Za-z0-9][A-Za-z0-9._-]{0,100})\s+issue=/gm),
       ].map((match) => match[1]),
     );
+    if (
+      !output.split("\n").includes("Pending volunteer submissions:") ||
+      (!submissions.size &&
+        !output.split("\n").includes("No pending volunteer submissions found."))
+    )
+      throw new Error(
+        "Review list did not contain the documented pending-submission markers; no all-clear was inferred.",
+      );
+    reviewListed = true;
+    listedSubmissions = submissions;
+    for (const sid of listedSubmissions) observedSubmissions.add(sid);
     return { output, submission_ids: [...listedSubmissions] };
   }
 
@@ -376,10 +519,15 @@ export function createResultsWorkflow({
       sid,
       "--verbose",
     ]);
-    const output = result.stdout + result.stderr;
+    const output = cleanOutput(result.stdout + result.stderr);
     const fingerprint = output.match(
-      /Approval plan fingerprint:\s*([a-f0-9]{32,128})/i,
+      /^Approval plan fingerprint:\s*([a-f0-9]{32,128})$/im,
     )?.[1];
+    if (!fingerprint || !output.split("\n").includes(`Submission: ${sid}`))
+      throw new Error(
+        "Review show lacked the documented submission and approval-plan markers; no decision is permitted.",
+      );
+    reviewedSubmissions.add(sid);
     lastShown.set(sid, { fingerprint, output, at: Date.now() });
     return { submission_id: sid, output, fingerprint: fingerprint ?? null };
   }
@@ -397,58 +545,55 @@ export function createResultsWorkflow({
       throw new Error(
         "Displayed review evidence expired; show the submission again.",
       );
+    if (
+      !Array.isArray(input.reasons) ||
+      input.reasons.length === 0 ||
+      input.reasons.length > 20 ||
+      input.reasons.some(
+        (reason) =>
+          typeof reason !== "string" ||
+          reason.trim().length < 8 ||
+          reason.length > 500,
+      )
+    )
+      throw new Error(
+        "Both approval and rejection require useful recorded evidence reasons with citations.",
+      );
+    if (
+      action === "review-approve" &&
+      (!shown.fingerprint || input.plan_fingerprint !== shown.fingerprint)
+    )
+      throw new Error(
+        "Approval requires the exact fingerprint from the latest show.",
+      );
+    // Re-download the content-bound plan immediately before the terminal command.
+    // Compare its fingerprint, not incidental transport/progress logging.
+    await reviewShow(sid);
+    const fresh = lastShown.get(sid);
+    if (fresh.fingerprint !== shown.fingerprint)
+      throw new Error(
+        "Review evidence or plan changed; inspect the fresh show before deciding.",
+      );
+    const reviewer = await checked("gh", ["api", "user", "--jq", ".login"]);
+    const login = reviewer.stdout.trim();
+    if (!/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/.test(login))
+      throw new Error("Could not verify a valid GitHub reviewer login.");
     const args = [
       "run",
       "python",
       "src/scripts/review_volunteer_results.py",
       "--no-colour",
+      "--reviewer",
+      login,
+      action === "review-approve" ? "approve" : "reject",
+      sid,
     ];
-    let reviewer;
-    if (action === "review-approve") {
-      if (!shown.fingerprint || input.plan_fingerprint !== shown.fingerprint)
-        throw new Error(
-          "Approval requires the exact fingerprint from the latest show.",
-        );
-      reviewer = await checked("gh", ["api", "user", "--jq", ".login"]);
-      const login = reviewer.stdout.trim();
-      if (!/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/.test(login))
-        throw new Error("Could not verify a valid GitHub reviewer login.");
-      args.push(
-        "--reviewer",
-        login,
-        "approve",
-        sid,
-        "--plan-fingerprint",
-        shown.fingerprint,
-        "--quiet",
-      );
-    } else {
-      if (
-        !Array.isArray(input.reasons) ||
-        input.reasons.length === 0 ||
-        input.reasons.some(
-          (reason) =>
-            typeof reason !== "string" ||
-            reason.trim().length < 8 ||
-            reason.length > 500,
-        )
-      )
-        throw new Error(
-          "Rejection requires concrete recorded evidence reasons.",
-        );
-      reviewer = await checked("gh", ["api", "user", "--jq", ".login"]);
-      const login = reviewer.stdout.trim();
-      if (!/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/.test(login))
-        throw new Error("Could not verify a valid GitHub reviewer login.");
-      args.push(
-        "--reviewer",
-        login,
-        "reject",
-        sid,
-        ...input.reasons.flatMap((reason) => ["--reason", reason.trim()]),
-        "--quiet",
-      );
-    }
+    if (action === "review-approve")
+      args.push("--plan-fingerprint", shown.fingerprint);
+    args.push(
+      ...input.reasons.flatMap((reason) => ["--reason", reason.trim()]),
+      "--quiet",
+    );
     let result;
     try {
       result = await command("uv", args);
@@ -462,6 +607,10 @@ export function createResultsWorkflow({
         `Review decision outcome is uncertain; do not retry. ${(result.stderr || result.stdout).slice(-3000)}`,
       );
     }
+    decisions.set(sid, {
+      outcome: action === "review-approve" ? "accepted" : "rejected",
+      reasons: input.reasons,
+    });
     lastShown.delete(sid);
     return {
       submission_id: sid,
@@ -471,148 +620,258 @@ export function createResultsWorkflow({
   }
 
   async function readPublic(url) {
-    const parsed = safePublicUrl(url);
+    let parsed = safePublicUrl(url);
+    const signal = actionSignal
+      ? AbortSignal.any([actionSignal, AbortSignal.timeout(10000)])
+      : AbortSignal.timeout(10000);
     let response;
     try {
-      response = await fetchImpl(parsed, {
-        redirect: "error",
-        signal: AbortSignal.timeout(10000),
-        headers: { "user-agent": "EuroEval-results-review/1.0" },
-      });
+      for (let redirects = 0; ; redirects++) {
+        signal.throwIfAborted();
+        response = await fetchImpl(parsed, {
+          redirect: "manual",
+          credentials: "omit",
+          signal,
+          headers: { "user-agent": "EuroEval-results-review/1.0" },
+        });
+        if (![301, 302, 303, 307, 308].includes(response.status)) break;
+        await response.body?.cancel();
+        if (redirects >= 5)
+          throw new Error("Public evidence redirect limit exceeded.");
+        const location = response.headers?.get("location");
+        if (!location)
+          throw new Error("Public evidence redirect has no destination.");
+        // Never forward credentials, and reapply the exact HTTPS host allowlist
+        // to every hop, including standard Hub /resolve -> /api/resolve-cache.
+        parsed = safePublicUrl(new URL(location, parsed).href);
+      }
+      if (!response.ok)
+        throw new Error(`Public evidence returned HTTP ${response.status}.`);
+      const reader = response.body?.getReader();
+      let text = "";
+      let truncated = false;
+      if (!reader && typeof response.text === "function") {
+        const bytes = Buffer.from(await response.text());
+        text = bytes.subarray(0, MAX_WEB_BYTES).toString("utf8");
+        truncated = bytes.length > MAX_WEB_BYTES;
+      }
+      if (reader) {
+        let size = 0;
+        const decoder = new TextDecoder();
+        try {
+          while (true) {
+            signal.throwIfAborted();
+            const { done, value } = await reader.read();
+            if (done) break;
+            const chunk = value.subarray(0, MAX_WEB_BYTES - size);
+            text += decoder.decode(chunk, { stream: true });
+            size += chunk.length;
+            if (size >= MAX_WEB_BYTES) {
+              truncated = true;
+              await reader.cancel();
+              break;
+            }
+          }
+          text += decoder.decode();
+        } finally {
+          reader.releaseLock();
+        }
+      }
+      signal.throwIfAborted();
+      return { url: parsed.href, status: response.status, text, truncated };
     } catch (error) {
       throw new Error(
         `Public evidence request failed safely: ${error.message}`,
       );
     }
-    if (!response.ok)
-      throw new Error(`Public evidence returned HTTP ${response.status}.`);
-    const reader = response.body?.getReader();
-    let text = "";
-    if (!reader && typeof response.text === "function")
-      text = (await response.text()).slice(0, MAX_WEB_BYTES);
-    if (reader) {
-      let size = 0;
-      while (size < MAX_WEB_BYTES) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const chunk = value.subarray(0, MAX_WEB_BYTES - size);
-        text += new TextDecoder().decode(chunk, {
-          stream: size + chunk.length < MAX_WEB_BYTES,
-        });
-        size += chunk.length;
-        if (chunk.length < value.length) {
-          await reader.cancel();
-          break;
-        }
-      }
-      if (size >= MAX_WEB_BYTES) await reader.cancel();
-    }
-    return { url: parsed.href, status: response.status, text };
   }
 
   async function canonicalResults(input) {
-    const model = String(input.model_id ?? "").trim();
+    const model = input.model_id == null ? null : plainModelId(input.model_id);
+    const prefix =
+      input.model_prefix == null ? null : String(input.model_prefix).trim();
     const dataset = input.dataset == null ? null : String(input.dataset).trim();
-    if (
-      !model ||
-      model.length > 300 ||
-      /[\0\r\n]/.test(model) ||
-      (dataset !== null &&
-        (!dataset || dataset.length > 200 || /[\0\r\n]/.test(dataset)))
-    )
-      throw new Error("A valid model_id and optional dataset are required.");
-    const base = resolve(project, "results");
-    const { readdir, readFile: rf, stat } = await import("node:fs/promises");
-    const found = [];
+    for (const [name, value, max] of [
+      ["model_id", model, 300],
+      ["model_prefix", prefix, 300],
+      ["dataset", dataset, 200],
+    ]) {
+      if (
+        value !== null &&
+        (!value || value.length > max || /[\0\r\n]/.test(value))
+      )
+        throw new Error(`Invalid ${name}.`);
+    }
+    if (model && prefix)
+      throw new Error(
+        "Use model_id for exact records or model_prefix for comparator discovery, not both.",
+      );
+    let base;
+    try {
+      // Only the results root may be an intentional shared read-only symlink.
+      base = await realpath(resolve(project, "results"));
+    } catch (error) {
+      if (error.code === "ENOENT")
+        return { records: [], models: [], omitted_count: 0, skipped_files: 0 };
+      throw error;
+    }
+    const records = [];
+    const models = new Set();
+    let matched = 0;
+    let recordBytes = 0;
+    let skipped = 0;
     async function walk(dir, depth) {
-      if (depth > 4 || found.length >= 100) return;
-      let entries;
-      try {
-        entries = await readdir(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
+      const entries = (await readdir(dir, { withFileTypes: true })).sort(
+        (a, b) => a.name.localeCompare(b.name),
+      );
       for (const entry of entries) {
+        if (entry.isSymbolicLink()) {
+          skipped++;
+          continue;
+        }
         const path = resolve(dir, entry.name);
-        if (!path.startsWith(`${base}/`)) continue;
-        if (entry.isDirectory()) await walk(path, depth + 1);
-        else if (entry.isFile() && entry.name.endsWith(".json")) {
+        if (entry.isDirectory()) {
+          if (depth < 4) await walk(path, depth + 1);
+          else skipped++;
+        } else if (entry.isFile() && entry.name.endsWith(".json")) {
           try {
-            if ((await stat(path)).size > 2_000_000) continue;
-            const value = JSON.parse(await rf(path, "utf8"));
+            const info = await lstat(path);
             if (
-              (value.model_id === model || value.model === model) &&
-              (!dataset || value.dataset === dataset)
+              !info.isFile() ||
+              info.size > 2_000_000 ||
+              (await realpath(path)) !== path
+            ) {
+              skipped++;
+              continue;
+            }
+            const raw = await readFile(path, "utf8");
+            const value = JSON.parse(raw);
+            if (!value || typeof value !== "object" || Array.isArray(value)) {
+              skipped++;
+              continue;
+            }
+            const names = [
+              value.model_info?.id,
+              value.model_info?.name,
+              value.model_id,
+              value.model,
+            ]
+              .filter((v) => typeof v === "string")
+              .map(plainModelId);
+            const recordDataset =
+              value.eval_library?.additional_details?.dataset ?? value.dataset;
+            if (dataset && recordDataset !== dataset) continue;
+            if (
+              model
+                ? !names.includes(model)
+                : prefix && !names.some((name) => name.startsWith(prefix))
             )
-              found.push(value);
-          } catch {
-            /* malformed historical record is not evidence */
+              continue;
+            if (!model) {
+              for (const name of names)
+                if (name && (!prefix || name.startsWith(prefix)))
+                  models.add(name);
+              continue;
+            }
+            matched++;
+            if (
+              records.length < 50 &&
+              recordBytes + Buffer.byteLength(raw) <= 1_000_000
+            ) {
+              records.push(value); // Retain original split/shot metadata verbatim.
+              recordBytes += Buffer.byteLength(raw);
+            }
+          } catch (error) {
+            if (
+              !["SyntaxError"].includes(error.name) &&
+              !["ENOENT", "EACCES", "ELOOP"].includes(error.code)
+            )
+              throw error;
+            skipped++;
           }
         }
       }
     }
     await walk(base, 0);
+    const names = [...models].sort();
     return {
-      model_id: model,
+      ...(model ? { model_id: model } : {}),
+      ...(prefix ? { model_prefix: prefix } : {}),
       ...(dataset ? { dataset } : {}),
-      records: found.slice(0, 50),
+      records,
+      ...(model ? {} : { models: names.slice(0, 100) }),
+      omitted_count: model
+        ? matched - records.length
+        : Math.max(0, names.length - 100),
+      skipped_files: skipped,
     };
   }
 
-  async function answerPrompt(input) {
-    if (
-      !ownedPipeline ||
-      input.prompt !== PROMPT ||
-      !["yes", "no"].includes(input.answer)
-    )
-      throw new Error(
-        "Only the recognised external-review confirmation prompt accepts a yes/no answer.",
-      );
+  async function verifyPrompt(input) {
     const name = `${session}-pipeline`;
     const current = await inspectPipeline();
     if (
       current.state !== "waiting" ||
+      current.prompt !== input.prompt ||
       current.prompt_token !== input.prompt_token
     )
-      throw new Error("The current prompt changed; no response was sent.");
+      throw new Error(
+        "The current prompt changed or shell returned; no response was sent.",
+      );
+    // Check foreground ownership first, then exact latest output at the last
+    // possible moment. Tokens cover the entire capture, not an old prompt suffix.
+    if (!(await foreground(name)).child)
+      throw new Error(
+        "Pipeline is not the foreground job; no response was sent.",
+      );
     const latest = await capture(name);
-    if (!latest.includes(PROMPT) || token(latest) !== input.prompt_token)
-      throw new Error("Prompt token no longer matches; no response was sent.");
-    const panePid = await checked("tmux", [
-      "display-message",
-      "-pt",
-      `${name}:0.0`,
-      "#{pane_pid}",
-    ]);
-    const currentCommand = await checked("tmux", [
-      "display-message",
-      "-pt",
-      `${name}:0.0`,
-      "#{pane_current_command}",
-    ]);
-    if (SHELLS.has(currentCommand.stdout.trim()))
+    if (
+      token(latest) !== input.prompt_token ||
+      discoverPrompt(latest)?.prompt !== input.prompt
+    )
+      throw new Error("Prompt changed; no response was sent.");
+    if (!(await foreground(name)).child)
+      throw new Error("Shell returned; no response was sent.");
+    return current;
+  }
+
+  async function answerPrompt(input) {
+    if (!ownedPipeline) throw new Error("No pipeline owned by this workflow.");
+    if (decisionUncertain)
       throw new Error(
-        "Pipeline is not the foreground job; refusing to type into the shell.",
+        "An uncertain review decision blocks pipeline continuation.",
       );
-    const processState = await checked("ps", [
-      "-p",
-      panePid.stdout.trim(),
-      "-o",
-      "pgid= -o tpgid=",
-    ]);
-    const [pgid, tpgid] = processState.stdout.trim().split(/\s+/);
-    if (!pgid || pgid !== tpgid)
+    const current = await verifyPrompt(input);
+    if (!current.choices.includes(input.answer))
       throw new Error(
-        "Pipeline is not the foreground job; refusing to type into the shell.",
+        "Answer is not one of the structured choices for the active prompt.",
       );
-    await tmux([
-      "send-keys",
-      "-t",
-      `${name}:0.0`,
-      "-l",
-      input.answer === "yes" ? "y" : "n",
-    ]);
-    await tmux(["send-keys", "-t", `${name}:0.0`, "Enter"]);
+    if (
+      current.prompt_kind === "external-review" &&
+      input.answer === "yes" &&
+      (!reviewListed ||
+        [...listedSubmissions].some((sid) => !reviewedSubmissions.has(sid)))
+    )
+      throw new Error(
+        "List and show every pending submission before confirming review.",
+      );
+    if (
+      current.prompt_kind === "external-review" &&
+      input.answer === "yes" &&
+      reviewFindings().length
+    )
+      throw new Error(
+        "Pipeline continuation is blocked by rejected or pending reviews: its internal comment harvesting cannot safely exclude their models. Leave these reviews for manual follow-up.",
+      );
+    const value = {
+      yes: "y",
+      no: "n",
+      null: "0",
+      base: "1",
+      instruction_tuned: "2",
+      reasoning: "3",
+    }[input.answer];
+    await sendOwned(`${session}-pipeline`, value);
     return { state: "answered", answer: input.answer };
   }
 
@@ -686,6 +945,14 @@ export function createResultsWorkflow({
 
   async function finalize(input) {
     requireRunId();
+    if (decisionUncertain)
+      throw new Error(
+        "Cannot finalize after an uncertain terminal review decision.",
+      );
+    if (!ownedPipeline || !attempt)
+      throw new Error(
+        "Cannot finalize without an owned pipeline successfully finished by this workflow.",
+      );
     const collection = await readCollectionReport();
     if (!collection || collection.status !== "completed")
       throw new Error(
@@ -716,6 +983,7 @@ export function createResultsWorkflow({
       updated_models: updated,
       findings: [
         ...findings,
+        ...reviewFindings(),
         ...(Array.isArray(input.findings)
           ? input.findings
               .filter((x) => typeof x === "string")
@@ -726,17 +994,14 @@ export function createResultsWorkflow({
               `Desktop notification was not delivered: ${preview.notification_error}`,
             ]
           : []),
-      ].slice(0, 100),
+      ],
       ...(preview ? { dev_server_url: preview.dev_server_url } : {}),
       sticky_alert_requires_alerts_setting: true,
+      errors,
       run_id: id,
     };
-    await mkdir(state, { recursive: true });
-    const temp = `${reportPath}.${randomUUID()}.tmp`;
-    await writeFile(temp, `${JSON.stringify(final, null, 2)}\n`, {
-      mode: 0o600,
-    });
-    await rename(temp, reportPath);
+    await writeRunReport(final);
+    finalReport = final;
     return final;
   }
 
@@ -773,18 +1038,8 @@ export function createResultsWorkflow({
           return await answerPrompt(input);
         case "finalize":
           return await finalize(input);
-        case "report": {
-          try {
-            return JSON.parse(await readFile(reportPath, "utf8"));
-          } catch {
-            return {
-              status: "running",
-              has_new_results: false,
-              newly_added_models: [],
-              updated_models: [],
-            };
-          }
-        }
+        case "report":
+          return finalReport ?? progressReport();
         case "finding": {
           const text = String(input.text ?? "").trim();
           if (!text || text.length > 1000)
@@ -795,33 +1050,75 @@ export function createResultsWorkflow({
         default:
           throw new Error("Unsupported EuroEval workflow action.");
       }
+    } catch (error) {
+      findings.push(
+        `${input.action} failed: ${String(error.message).slice(0, 2000)}`,
+      );
+      errors.push({
+        action: input.action,
+        message: String(error.message),
+        ...(error.details ? { details: error.details } : {}),
+      });
+      throw error;
     } finally {
       actionSignal = undefined;
+      if (!finalReport && /^[A-Za-z0-9._-]{1,100}$/.test(id ?? ""))
+        await writeRunReport(progressReport());
     }
+  }
+
+  async function writeRunReport(report) {
+    await mkdir(state, { recursive: true });
+    const temp = `${reportPath}.${randomUUID()}.tmp`;
+    await writeFile(temp, `${JSON.stringify(report, null, 2)}\n`, {
+      mode: 0o600,
+    });
+    await rename(temp, reportPath);
+  }
+
+  function progressReport() {
+    return {
+      status:
+        decisionUncertain || reviewFindings().length ? "blocked" : "running",
+      run_id: id,
+      has_new_results: false,
+      newly_added_models: [],
+      updated_models: [],
+      findings: [...findings, ...reviewFindings()],
+      errors,
+    };
+  }
+
+  function reviewFindings() {
+    const ids = new Set([...observedSubmissions, ...decisions.keys()]);
+    return [...ids].flatMap((sid) => {
+      const decision = decisions.get(sid);
+      if (decision?.outcome === "accepted") return [];
+      return [
+        `Volunteer submission ${sid}: ${decision?.outcome ?? "pending manual review"}${decision?.reasons ? `; ${decision.reasons.join("; ")}` : ""}. Staged audit evidence retained.`,
+      ];
+    });
   }
 
   async function close() {
     closed = true;
     if (ownedPipeline && ownedSession) {
       try {
-        const current = await command(
-          "tmux",
-          [
-            "display-message",
-            "-pt",
-            `${session}-pipeline:0.0`,
-            "#{pane_current_command}",
-          ],
-          { allowClosed: true },
-        );
-        if (!SHELLS.has(current.stdout.trim()))
-          await command(
+        const options = {
+          allowClosed: true,
+          signal: AbortSignal.timeout(2000),
+        };
+        await verifyOwned(`${session}-pipeline`, options);
+        if ((await foreground(`${session}-pipeline`, options)).child) {
+          await verifyOwned(`${session}-pipeline`, options);
+          await checked(
             "tmux",
             ["send-keys", "-t", `${session}-pipeline:0.0`, "C-c"],
-            { allowClosed: true },
+            options,
           );
+        }
       } catch {
-        /* best-effort cancellation only for our session */
+        /* Best-effort cancellation only for our still-marked session. */
       }
     }
     // A successful preview deliberately survives worker shutdown.
@@ -842,11 +1139,64 @@ function validateSubmission(value) {
 function shellQuote(value) {
   return `'${String(value).replaceAll("'", "'\\''")}'`;
 }
+function plainModelId(value) {
+  // Match the public Python records.plain_model_id contract without executing
+  // Python or importing its private helpers: anchors and split/shot notes only.
+  return String(value)
+    .trim()
+    .replace(/^<a\s[^>]*>(.*?)<\/a>$/i, "$1")
+    .replace(/\s*\((?:zero-shot|val)(?:,\s*(?:zero-shot|val))*\)$/, "");
+}
+function cleanOutput(text) {
+  return stripVTControlCharacters(text)
+    .replaceAll("\r", "")
+    .replace(/\s+$/, "");
+}
+function discoverPrompt(output) {
+  const tail = output.split("\n").at(-1) ?? "";
+  const patterns = [
+    ["external-review", /External volunteer review complete\? \[y\/N\]:$/],
+    [
+      "commercial-license",
+      /Is .+ commercially licensed\?(?: \(https:\/\/hf\.co\/[^)]+\))? \[y\/n\]$/,
+    ],
+    [
+      "trained-from-scratch",
+      /Was .+ trained from scratch\?\s*(?:\(https:\/\/hf\.co\/[^)]+\))? \[y\/n\]$/,
+    ],
+    [
+      "generative-type",
+      /What is the generative type of .+\?(?: \(https:\/\/hf\.co\/[^)]+\))? \[0=null, 1=base, 2=instruction_tuned, 3=reasoning\]$/,
+    ],
+    [
+      "missing-url-removal",
+      /Could not find a URL for model .+\. Do you want to remove it from the results\? \(y\/n\):$/,
+    ],
+    [
+      "canary-removal",
+      /Remove .+ from the leaderboards due to the canary result\? \[Y\/n\]$/,
+    ],
+    [
+      "core-model-update",
+      /Core model list (?:has never been generated|is \d+ days old|timestamp is unparseable)\. Refresh now\? \[y\/N\]:$/,
+    ],
+  ];
+  for (const [kind, pattern] of patterns) {
+    const match = tail.match(pattern);
+    if (match)
+      return {
+        prompt: match[0],
+        prompt_kind: kind,
+        choices:
+          kind === "generative-type"
+            ? ["null", "base", "instruction_tuned", "reasoning"]
+            : ["yes", "no"],
+      };
+  }
+  return null;
+}
 function token(text) {
-  const index = text.lastIndexOf(PROMPT);
-  return index < 0
-    ? null
-    : `${index}:${text.slice(Math.max(0, index - 100), index + PROMPT.length)}`;
+  return createHash("sha256").update(text).digest("hex");
 }
 function delay(ms) {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));

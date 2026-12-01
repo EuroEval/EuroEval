@@ -1,11 +1,24 @@
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createResultsWorkflow } from "../../.pi/extensions/euroeval-results/workflow.mjs";
+
+const EXTERNAL = "External volunteer review complete? [y/N]: ";
+const FINGERPRINT = "abcdef0123456789abcdef0123456789";
+const EVIDENCE =
+  "Canonical org/base on dataset/test/zero-shot agrees; https://huggingface.co/org/base validates revision and provenance.";
 
 function processAdapter(respond) {
   return (program, args, options) => {
@@ -13,153 +26,470 @@ function processAdapter(respond) {
     child.stdout = new PassThrough();
     child.stderr = new PassThrough();
     child.kill = () => {};
-    queueMicrotask(() => {
-      const answer = respond(program, args, options);
-      if (answer.error) child.emit("error", answer.error);
-      else {
+    queueMicrotask(async () => {
+      try {
+        const answer = await respond(program, args, options);
+        if (answer.error) throw answer.error;
         if (answer.stdout) child.stdout.write(answer.stdout);
         if (answer.stderr) child.stderr.write(answer.stderr);
         child.stdout.end();
         child.stderr.end();
         child.emit("close", answer.code ?? 0, null);
+      } catch (error) {
+        child.emit("error", error);
       }
     });
     return child;
   };
 }
 
-async function temporaryRoot() {
-  return await mkdtemp(path.join(os.tmpdir(), "euroeval-workflow-"));
+async function temporaryRoot(t) {
+  const root = await mkdtemp(path.join(os.tmpdir(), "euroeval-workflow-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  return root;
 }
 
-test("harvest preview returns parsed data through the public workflow interface", async (t) => {
-  const root = await temporaryRoot();
-  t.after(async () => rm(root, { recursive: true, force: true }));
+/** Model the external terminal contract, including shell and foreground-child groups. */
+async function terminalFixture(
+  t,
+  {
+    prompts = [EXTERNAL],
+    collection,
+    review,
+    launchRace = false,
+    autoComplete = true,
+  } = {},
+) {
+  const root = await temporaryRoot(t);
+  const stateDir = path.join(root, "state");
+  const runId = "fixture";
+  const sessions = new Map();
+  const terminal = {
+    answers: [],
+    keystrokes: [],
+    markerStolen: false,
+    launches: 0,
+    harvestWrites: 0,
+    notifications: [],
+    prompts: [...prompts],
+    returnOnCapture: false,
+    keepWriterAfterInterrupt: false,
+    idleCaptures: launchRace ? 1 : 0,
+    output: "",
+    state: "idle",
+    async complete(
+      exitCode = 0,
+      report = collection ?? {
+        status: "completed",
+        has_new_results: false,
+        newly_added_models: [],
+        updated_models: [],
+      },
+    ) {
+      await mkdir(stateDir, { recursive: true });
+      await writeFile(
+        path.join(stateDir, `collection-${runId}.json`),
+        JSON.stringify(report),
+      );
+      terminal.state = "idle";
+      terminal.output += `\n${terminal.exitMarker}:${exitCode}\nfixture$ `;
+    },
+  };
+  function pane(args) {
+    const targetIndex =
+      args.indexOf("-t") >= 0 ? args.indexOf("-t") : args.indexOf("-pt");
+    const target = targetIndex >= 0 ? args[targetIndex + 1] : null;
+    return sessions.get(target?.replace(/:0\.0$/, ""));
+  }
+  const exec = processAdapter(async (program, args) => {
+    if (program === "bash") return {}; // Detached idle watcher, not a pane child.
+    if (program === "pgrep") {
+      if (args[0] === "-P")
+        return terminal.state === "idle" ? { code: 1 } : { stdout: "2001\n" };
+      return terminal.state === "foreground"
+        ? { stdout: "2001 make leaderboards\n" }
+        : { code: 1 };
+    }
+    if (program === "ps") {
+      if (args.at(-1) === "comm=" && !args.includes("pgid="))
+        return { stdout: "bash\n" };
+      const formats = args.flatMap((arg, index) =>
+        arg === "-o" ? [args[index + 1]] : [],
+      );
+      if (formats.join(",") !== "pgid=,tpgid=,comm=")
+        return { code: 1, stderr: "unsupported ps format\n" };
+      return {
+        stdout: `1001 ${terminal.state === "foreground" ? "2001" : "1001"} bash\n`,
+      };
+    }
+    if (program === "tmux") {
+      const operation = args[0];
+      if (operation === "list-sessions")
+        return sessions.size
+          ? { stdout: [...sessions.keys()].join("\n") + "\n" }
+          : { code: 1, stderr: "no server running\n" };
+      if (operation === "has-session")
+        return pane(args) ? {} : { code: 1, stderr: "can't find session\n" };
+      if (operation === "new-session") {
+        sessions.set(args[args.indexOf("-s") + 1], { marker: "", literal: "" });
+        return { stdout: "$1\n" };
+      }
+      const current = pane(args);
+      if (!current) return { code: 1, stderr: "can't find session\n" };
+      if (operation === "set-option") {
+        current.marker = args.at(-1);
+        return {};
+      }
+      if (operation === "show-option")
+        return {
+          stdout: `${terminal.markerStolen ? "different-owner" : current.marker}\n`,
+        };
+      if (operation === "display-message")
+        return {
+          stdout:
+            args.at(-1) === "#{pane_pid}"
+              ? "1001\n"
+              : `${terminal.state === "foreground" ? "make" : "bash"}\n`,
+        };
+      if (operation === "capture-pane") {
+        if (terminal.returnOnCapture) {
+          terminal.state = "idle";
+          terminal.returnOnCapture = false;
+        }
+        if (terminal.idleCaptures > 0) {
+          terminal.idleCaptures--;
+          terminal.startOnNextCapture = true;
+          return { stdout: `old scrollback\n${EXTERNAL}\nfixture$ \n\n` };
+        }
+        if (terminal.startOnNextCapture) {
+          terminal.startOnNextCapture = false;
+          terminal.state = "foreground";
+        }
+        return { stdout: `${terminal.output}\n\n` };
+      }
+      if (operation === "send-keys") {
+        terminal.keystrokes.push(args.at(-1));
+        if (args.includes("-l")) {
+          current.literal = args.at(-1);
+          return {};
+        }
+        if (args.at(-1) === "C-c") {
+          terminal.state = terminal.keepWriterAfterInterrupt
+            ? "writer"
+            : "idle";
+          terminal.output += "^C\nfixture$ ";
+          return {};
+        }
+        if (args.at(-1) === "Enter") {
+          if (current.literal.includes("make leaderboards")) {
+            terminal.launches++;
+            terminal.exitMarker = current.literal.match(
+              /EUROEVAL_EXIT_[a-f0-9]+/,
+            )?.[0];
+            if (!terminal.exitMarker)
+              throw new Error(
+                "Shell command has no exit-status transport marker",
+              );
+            terminal.state = terminal.idleCaptures ? "idle" : "foreground";
+            terminal.output = `old scrollback\n${EXTERNAL}y\ncollection running\n${terminal.prompts.shift() ?? "Working..."}`;
+          } else if (current.literal.startsWith("pnpm run dev")) {
+            return {};
+          } else {
+            terminal.answers.push(current.literal);
+            terminal.output += `${current.literal}\n`;
+            if (terminal.prompts.length)
+              terminal.output += terminal.prompts.shift();
+            else if (autoComplete) await terminal.complete();
+          }
+          current.literal = "";
+          return {};
+        }
+      }
+      if (operation === "kill-session") return {};
+    }
+    if (program === "uv" && args.includes("src/scripts/harvest.py")) {
+      if (args.includes("--write")) terminal.harvestWrites++;
+      return { stdout: '{"ok":true}\n' };
+    }
+    if (review && (program === "uv" || program === "gh"))
+      return review(program, args);
+    if (program === "uv" && args.at(-1) === "list")
+      return {
+        stderr:
+          "Pending volunteer submissions:\nNo pending volunteer submissions found.\n",
+      };
+    if (program === "terminal-notifier") {
+      terminal.notifications.push(args.at(-1));
+      return {};
+    }
+    throw new Error(`Unexpected external command ${program} ${args.join(" ")}`);
+  });
   const workflow = createResultsWorkflow({
     root,
-    runId: "test-run",
-    exec: processAdapter((program, args) => {
-      assert.equal(program, "uv");
-      assert.deepEqual(args, ["run", "src/scripts/harvest.py"]);
-      return { stdout: '{"issues":2}\n' };
-    }),
+    stateDir,
+    runId,
+    exec,
+    fetchImpl: async (url) =>
+      new Response("preview", {
+        status: String(url).startsWith("http://127.0.0.1:") ? 200 : 403,
+      }),
   });
-  assert.deepEqual(await workflow.execute({ action: "harvest-preview" }), {
-    issues: 2,
+  t.after(() => workflow.close());
+  return { workflow, terminal, root, stateDir };
+}
+
+async function answer(workflow, current, value) {
+  return workflow.execute({
+    action: "answer-prompt",
+    prompt: current.prompt,
+    prompt_token: current.prompt_token,
+    answer: value,
   });
+}
+
+function reviewCommands({ fail = false, changePlan = false } = {}) {
+  const effects = { decisions: [], shows: 0 };
+  return {
+    effects,
+    respond(program, args) {
+      if (program === "gh") return { stdout: "verified-user\n" };
+      if (args.at(-1) === "list")
+        return {
+          stderr:
+            "Pending volunteer submissions:\nabc123  issue=17  contributor=volunteer  language=da\nother456  issue=18  contributor=another  language=da\n",
+        };
+      if (args.includes("show")) {
+        effects.shows++;
+        const fingerprint =
+          changePlan && effects.shows > 1
+            ? "1234567890abcdef1234567890abcdef"
+            : FINGERPRINT;
+        return {
+          stderr: `Submission: ${args[args.indexOf("show") + 1]}\nModel revision: revision-a\nProvenance: manifest validated\nRecord ('org/model', 'dataset', False, False) sha256=${"a".repeat(64)}\nApproval plan fingerprint: ${fingerprint}\n`,
+        };
+      }
+      if (args.includes("approve") || args.includes("reject")) {
+        const action = args.includes("approve") ? "approve" : "reject";
+        if (
+          args[args.indexOf("--reviewer") + 1] !== "verified-user" ||
+          !args.includes("--reason") ||
+          (action === "approve" &&
+            args[args.indexOf("--plan-fingerprint") + 1] !== FINGERPRINT)
+        )
+          return {
+            code: 1,
+            stderr:
+              "Review failed: missing reviewer, reason or matching plan\n",
+          };
+        effects.decisions.push({
+          action,
+          submission: args[args.indexOf(action) + 1],
+          reasons: args.flatMap((arg, index) =>
+            arg === "--reason" ? [args[index + 1]] : [],
+          ),
+        });
+        return fail
+          ? {
+              code: 1,
+              stderr: "Review failed: publication transport interrupted\n",
+            }
+          : {};
+      }
+      throw new Error("Unsupported review command");
+    },
+  };
+}
+
+test("harvest returns complete JSON, and structured failures remain recorded even with exit zero", async (t) => {
+  const root = await temporaryRoot(t);
+  const workflow = createResultsWorkflow({
+    root,
+    exec: processAdapter(() => ({
+      stdout: JSON.stringify({
+        ok: true,
+        issues: 2,
+        padding: "x".repeat(15000),
+      }),
+    })),
+  });
+  assert.equal(
+    (await workflow.execute({ action: "harvest-preview" })).padding.length,
+    15000,
+  );
+  const failed = createResultsWorkflow({
+    root,
+    exec: processAdapter(() => ({
+      stdout: '{"ok":false,"errors":[{"issue":17,"error":"invalid result"}]}',
+    })),
+  });
+  await assert.rejects(
+    failed.execute({ action: "harvest-preview" }),
+    /Harvester reported failure/,
+  );
+  const report = await failed.execute({ action: "report" });
+  assert.ok(
+    report.findings.some((finding) => finding.includes("invalid result")),
+  );
 });
 
-test("harvest writes are refused while another results collection is active", async () => {
-  let writeStarted = false;
+test("machine output overflow fails explicitly instead of parsing a truncated list or JSON", async () => {
   const workflow = createResultsWorkflow({
+    runId: null,
+    exec: processAdapter(() => ({ stdout: "x".repeat(2_000_001) })),
+  });
+  await assert.rejects(
+    workflow.execute({ action: "harvest-preview" }),
+    /transport limit/,
+  );
+  await assert.rejects(
+    workflow.execute({ action: "review-list" }),
+    /transport limit/,
+  );
+});
+
+test("harvest writes never start alongside an unrelated collection", async () => {
+  let writes = 0;
+  const workflow = createResultsWorkflow({
+    runId: null,
     exec: processAdapter((program) =>
       program === "pgrep"
-        ? { stdout: "987 python collect_evaluation_results.py" }
-        : ((writeStarted = true), { stdout: "{}" }),
+        ? { stdout: "987 python collect_evaluation_results.py\n" }
+        : (writes++, { stdout: "{}" }),
     ),
   });
   await assert.rejects(workflow.execute({ action: "harvest-write" }), /active/);
-  assert.equal(writeStarted, false);
+  assert.equal(writes, 0);
 });
 
-test("unknown actions and non-public URLs fail without invoking commands", async () => {
-  let calls = 0;
-  const workflow = createResultsWorkflow({
-    exec: () => {
-      calls += 1;
-      throw new Error("must not run");
-    },
+test("the latest metadata prompt is answered in a verified foreground child, not an old review prompt", async (t) => {
+  const prompts = [
+    EXTERNAL,
+    "\u001b[33mIs 'org/model' commercially licensed? (https://hf.co/org/model) [y/n] \u001b[0m",
+    "Was 'org/model' trained from scratch?  (https://hf.co/org/model) [y/n] ",
+    "What is the generative type of 'org/model'? (https://hf.co/org/model) [0=null, 1=base, 2=instruction_tuned, 3=reasoning] ",
+    "Could not find a URL for model org/model. Do you want to remove it from the results? (y/n): ",
+    "Remove org/model from the leaderboards due to the canary result? [Y/n] ",
+    "Core model list is 90 days old. Refresh now? [y/N]: ",
+  ];
+  const { workflow, terminal } = await terminalFixture(t, {
+    prompts,
+    launchRace: true,
   });
-  await assert.rejects(workflow.execute({ action: "deploy" }), /Unsupported/);
-  await assert.rejects(
-    workflow.execute({ action: "read-public", url: "http://127.0.0.1/" }),
-    /allowlisted/,
-  );
-  assert.equal(calls, 0);
+  let current = await workflow.execute({ action: "pipeline-start" });
+  assert.equal(current.prompt_kind, "external-review");
+  await workflow.execute({ action: "review-list" });
+  await answer(workflow, current, "yes");
+  current = await workflow.execute({ action: "pipeline-inspect" });
+  assert.equal(current.prompt_kind, "commercial-license");
+  for (const [kind, value] of [
+    ["commercial-license", "yes"],
+    ["trained-from-scratch", "no"],
+    ["generative-type", "instruction_tuned"],
+    ["missing-url-removal", "no"],
+    ["canary-removal", "yes"],
+    ["core-model-update", "no"],
+  ]) {
+    assert.equal(current.state, "waiting");
+    assert.equal(current.prompt_kind, kind);
+    await answer(workflow, current, value);
+    current = await workflow.execute({ action: "pipeline-inspect" });
+  }
+  assert.equal(current.state, "completed");
+  assert.deepEqual(terminal.answers, ["y", "y", "n", "2", "n", "y", "n"]);
 });
 
-test("a changed pipeline prompt is never answered", async () => {
-  let captures = 0;
-  let sentKeys = 0;
-  const exec = processAdapter((program, args) => {
-    if (program === "bash") return {};
-    if (program === "pgrep") return { code: 1 };
-    if (
-      program === "tmux" &&
-      ["list-sessions", "has-session"].includes(args[0])
-    )
-      return { code: 1, stderr: "no server running" };
-    if (program === "tmux" && args[0] === "capture-pane") {
-      captures += 1;
-      return {
-        stdout:
-          captures === 1
-            ? "old pane output\\nExternal volunteer review complete? [y/N]: "
-            : "changed pane output\\nExternal volunteer review complete? [y/N]: ",
-      };
-    }
-    if (program === "tmux" && args[0] === "send-keys") sentKeys += 1;
-    if (program === "tmux" && args[0] === "display-message")
-      return { stdout: args.at(-1) === "#{pane_pid}" ? "123\\n" : "python\\n" };
-    if (program === "tmux") return { stdout: "" };
-    if (program === "ps")
-      return { stdout: args.at(-1) === "comm=" ? "bash\\n" : "123 123\\n" };
-    throw new Error(`Unexpected command ${program} ${args.join(" ")}`);
-  });
-  const workflow = createResultsWorkflow({ runId: "prompt-test", exec });
-  const started = await workflow.execute({ action: "pipeline-start" });
-  assert.equal(started.state, "waiting");
-  const initiallySent = sentKeys;
+test("changed output, unknown prompts and a returned shell never receive response keystrokes", async (t) => {
+  const { workflow, terminal } = await terminalFixture(t);
+  const current = await workflow.execute({ action: "pipeline-start" });
+  const initiallyTyped = terminal.keystrokes.length;
+  terminal.output = `new evidence\n${terminal.output}`;
+  await assert.rejects(answer(workflow, current, "no"), /changed/);
+  const refreshed = await workflow.execute({ action: "pipeline-inspect" });
+  terminal.returnOnCapture = true; // Shell returns between observation and response.
   await assert.rejects(
-    workflow.execute({
-      action: "answer-prompt",
-      prompt: started.prompt,
-      prompt_token: started.prompt_token,
-      answer: "no",
-    }),
-    /changed/,
+    answer(workflow, refreshed, "no"),
+    /changed|shell returned/,
   );
-  assert.equal(sentKeys, initiallySent);
+  assert.equal(
+    (await workflow.execute({ action: "pipeline-inspect" })).state,
+    "idle",
+  );
+  terminal.state = "foreground";
+  terminal.output += "\nDelete unrelated archive? [y/N]: ";
+  const unknown = await workflow.execute({ action: "pipeline-inspect" });
+  assert.equal(unknown.state, "blocked");
+  await assert.rejects(answer(workflow, unknown, "yes"), /changed/);
+  assert.deepEqual(terminal.answers, []);
+  assert.equal(terminal.keystrokes.length, initiallyTyped);
+});
+
+test("Ctrl-C is not treated as stopped while the shell still has writer children", async (t) => {
+  const { workflow, terminal } = await terminalFixture(t);
+  await workflow.execute({ action: "pipeline-start" });
+  terminal.keepWriterAfterInterrupt = true;
+  await assert.rejects(
+    workflow.execute({ action: "pipeline-stop-paused" }),
+    /writer children remain/,
+  );
+  await assert.rejects(
+    workflow.execute({ action: "harvest-write" }),
+    /writer children/,
+  );
+  await assert.rejects(
+    workflow.execute({ action: "pipeline-start" }),
+    /not idle|writer children/,
+  );
+  assert.equal(terminal.harvestWrites, 0);
+  assert.equal(terminal.launches, 1);
+});
+
+test("stopping a paused pipeline permits harvesting only after the foreground and children are gone", async (t) => {
+  const { workflow, terminal } = await terminalFixture(t);
+  await workflow.execute({ action: "pipeline-start" });
+  assert.equal(
+    (await workflow.execute({ action: "pipeline-stop-paused" })).state,
+    "stopped-paused",
+  );
+  assert.equal((await workflow.execute({ action: "harvest-write" })).ok, true);
+  assert.equal(terminal.harvestWrites, 1);
+});
+
+test("changed ownership markers block responses and cancellation", async (t) => {
+  const { workflow, terminal } = await terminalFixture(t);
+  const current = await workflow.execute({ action: "pipeline-start" });
+  const initiallyTyped = terminal.keystrokes.length;
+  terminal.markerStolen = true;
+  await assert.rejects(answer(workflow, current, "no"), /ownership marker/);
   await workflow.close();
+  assert.equal(terminal.keystrokes.length, initiallyTyped);
 });
 
-test("public evidence reads use allowlisted HTTPS sources and bound returned text", async () => {
+test("review list consumes real stderr logging without dropping early IDs in a long list", async (t) => {
+  const root = await temporaryRoot(t);
+  const ids = Array.from({ length: 600 }, (_, index) => `submission-${index}`);
   const workflow = createResultsWorkflow({
-    fetchImpl: async (url, options) => {
-      assert.equal(new URL(url).hostname, "huggingface.co");
-      assert.equal(options.redirect, "error");
-      return { ok: true, status: 200, text: async () => "public model card" };
-    },
+    root,
+    exec: processAdapter(() => ({
+      stderr:
+        "Pending volunteer submissions:\n" +
+        ids
+          .map((id) => `${id}  issue=17  contributor=volunteer  language=da`)
+          .join("\n") +
+        "\n",
+    })),
   });
-  const result = await workflow.execute({
-    action: "read-public",
-    url: "https://huggingface.co/org/model",
-  });
-  assert.equal(result.text, "public model card");
-  assert.equal(new URL(result.url).protocol, "https:");
+  assert.deepEqual(
+    (await workflow.execute({ action: "review-list" })).submission_ids,
+    ids,
+  );
 });
 
-test("a terminal review failure is not retried after list and show", async () => {
-  let decisionAttempts = 0;
-  const workflow = createResultsWorkflow({
-    exec: processAdapter((program, args) => {
-      if (program === "uv" && args.at(-1) === "list")
-        return {
-          stdout: "abc123  issue=17  contributor=volunteer  language=da\n",
-        };
-      if (program === "uv" && args.includes("show"))
-        return {
-          stdout:
-            "Approval plan fingerprint: abcdef0123456789abcdef0123456789\n",
-        };
-      if (program === "gh") return { stdout: "verified-user\n" };
-      if (program === "uv" && args.includes("approve")) {
-        decisionAttempts += 1;
-        return { code: 1, stderr: "temporary failure" };
-      }
-      throw new Error(`Unexpected command ${program} ${args.join(" ")}`);
-    }),
+test("both terminal decisions require reasons and a fresh show plan, preserving rejected/pending findings", async (t) => {
+  const review = reviewCommands();
+  const { workflow, terminal } = await terminalFixture(t, {
+    review: review.respond,
   });
+  await workflow.execute({ action: "pipeline-start" });
   await workflow.execute({ action: "review-list" });
   const shown = await workflow.execute({
     action: "review-show",
@@ -171,104 +501,443 @@ test("a terminal review failure is not retried after list and show", async () =>
       submission_id: "abc123",
       plan_fingerprint: shown.fingerprint,
     }),
-    /uncertain/,
+    /reasons/,
   );
+  await workflow.execute({
+    action: "review-reject",
+    submission_id: "abc123",
+    reasons: [
+      "Repeated canary matches on test zero-shot; canonical org/base comparison confirms a concrete suspicious score jump.",
+    ],
+  });
+  await assert.rejects(
+    workflow.execute({ action: "harvest-write" }),
+    /rejected, pending/,
+  );
+  await workflow.execute({ action: "review-show", submission_id: "other456" });
+  const current = await workflow.execute({ action: "pipeline-inspect" });
+  await assert.rejects(answer(workflow, current, "yes"), /blocked/);
+  const final = await workflow.execute({ action: "report" });
+  assert.equal(final.status, "blocked");
+  assert.ok(
+    final.findings.some(
+      (finding) => finding.includes("abc123") && finding.includes("rejected"),
+    ),
+  );
+  assert.ok(
+    final.findings.some(
+      (finding) => finding.includes("other456") && finding.includes("pending"),
+    ),
+  );
+  assert.equal(review.effects.decisions[0].action, "reject");
+  assert.equal(terminal.harvestWrites, 0);
+});
+
+test("approval uses useful reason flags and a matching current fingerprint", async (t) => {
+  const review = reviewCommands();
+  const { workflow } = await terminalFixture(t, { review: review.respond });
+  await workflow.execute({ action: "review-list" });
+  const shown = await workflow.execute({
+    action: "review-show",
+    submission_id: "abc123",
+  });
+  const outcome = await workflow.execute({
+    action: "review-approve",
+    submission_id: "abc123",
+    plan_fingerprint: shown.fingerprint,
+    reasons: [EVIDENCE],
+  });
+  assert.equal(outcome.outcome, "accepted");
+  assert.deepEqual(review.effects.decisions, [
+    { action: "approve", submission: "abc123", reasons: [EVIDENCE] },
+  ]);
+});
+
+test("a changed fresh review plan cannot reach a terminal decision", async (t) => {
+  const review = reviewCommands({ changePlan: true });
+  const { workflow } = await terminalFixture(t, { review: review.respond });
+  await workflow.execute({ action: "review-list" });
+  const shown = await workflow.execute({
+    action: "review-show",
+    submission_id: "abc123",
+  });
   await assert.rejects(
     workflow.execute({
       action: "review-approve",
       submission_id: "abc123",
       plan_fingerprint: shown.fingerprint,
+      reasons: [EVIDENCE],
     }),
+    /changed/,
+  );
+  assert.deepEqual(review.effects.decisions, []);
+});
+
+test("a failed terminal review blocks all later decisions, continuation, harvest writes and finalization", async (t) => {
+  const review = reviewCommands({ fail: true });
+  const { workflow, terminal } = await terminalFixture(t, {
+    review: review.respond,
+  });
+  const current = await workflow.execute({ action: "pipeline-start" });
+  await workflow.execute({ action: "review-list" });
+  const shown = await workflow.execute({
+    action: "review-show",
+    submission_id: "abc123",
+  });
+  const decision = {
+    action: "review-approve",
+    submission_id: "abc123",
+    plan_fingerprint: shown.fingerprint,
+    reasons: [EVIDENCE],
+  };
+  await assert.rejects(workflow.execute(decision), /uncertain/);
+  await assert.rejects(
+    workflow.execute({ ...decision, action: "review-reject" }),
     /uncertain/,
   );
-  assert.equal(decisionAttempts, 1);
+  await assert.rejects(answer(workflow, current, "yes"), /uncertain/);
+  await terminal.complete();
+  await assert.rejects(
+    workflow.execute({ action: "harvest-write" }),
+    /uncertain/,
+  );
+  await assert.rejects(workflow.execute({ action: "finalize" }), /uncertain/);
+  assert.equal(review.effects.decisions.length, 1);
+  const report = await workflow.execute({ action: "report" });
+  assert.ok(report.findings.some((finding) => finding.includes("uncertain")));
 });
 
-test("a completed no-change run finalizes without starting a preview or notification", async (t) => {
-  const root = await temporaryRoot();
-  t.after(async () => rm(root, { recursive: true, force: true }));
-  const stateDir = path.join(root, ".pi", "euroeval-results");
+test("only an owned successful make attempt finalizes; stale prompts and collector success do not hide make failure", async (t) => {
+  const { workflow, terminal, stateDir } = await terminalFixture(t, {
+    autoComplete: false,
+  });
   await mkdir(stateDir, { recursive: true });
   await writeFile(
-    path.join(stateDir, "collection-no-change.json"),
-    JSON.stringify({
-      status: "completed",
-      has_new_results: false,
-      newly_added_models: [],
-      updated_models: [],
-    }),
+    path.join(stateDir, "collection-fixture.json"),
+    '{"status":"completed"}',
   );
-  let externalCommands = 0;
-  const workflow = createResultsWorkflow({
-    root,
-    runId: "no-change",
-    exec: () => {
-      externalCommands += 1;
-      throw new Error("preview must not start");
-    },
-  });
-  const report = await workflow.execute({ action: "finalize" });
-  assert.equal(report.status, "completed");
-  assert.equal(report.has_new_results, false);
-  assert.equal(report.dev_server_url, undefined);
-  assert.equal(externalCommands, 0);
+  await assert.rejects(
+    workflow.execute({ action: "finalize" }),
+    /owned pipeline/,
+  );
+  const current = await workflow.execute({ action: "pipeline-start" });
+  await assert.rejects(
+    readFile(path.join(stateDir, "collection-fixture.json")),
+    { code: "ENOENT" },
+  );
+  await workflow.execute({ action: "review-list" });
+  await answer(workflow, current, "yes");
+  // A complete collector report is not enough if a later make recipe failed.
+  await terminal.complete(2);
+  assert.equal(
+    (await workflow.execute({ action: "pipeline-inspect" })).state,
+    "failed",
+  );
+  await assert.rejects(
+    workflow.execute({ action: "finalize" }),
+    /exited successfully/,
+  );
 });
 
-test("new results start a loopback preview and send a notification with its URL", async (t) => {
-  const root = await temporaryRoot();
-  t.after(async () => rm(root, { recursive: true, force: true }));
-  const stateDir = path.join(root, ".pi", "euroeval-results");
-  await mkdir(stateDir, { recursive: true });
-  await writeFile(
-    path.join(stateDir, "collection-with-results.json"),
-    JSON.stringify({
-      status: "completed",
-      has_new_results: true,
-      newly_added_models: ["org/model"],
-      updated_models: [],
-    }),
-  );
-  let notifiedUrl;
-  const workflow = createResultsWorkflow({
-    root,
-    runId: "with-results",
-    exec: processAdapter((program, args) => {
-      if (program === "bash") return {};
-      if (program === "tmux" && args[0] === "list-sessions")
-        return { code: 1, stderr: "no server running" };
-      if (program === "tmux" && args[0] === "new-session") return {};
-      if (program === "tmux" && args[0] === "display-message")
-        return { stdout: "123\\n" };
-      if (program === "tmux" || program === "terminal-notifier") {
-        if (program === "terminal-notifier") notifiedUrl = args.at(-1);
-        return {};
-      }
-      if (program === "ps") return { stdout: "bash\\n" };
-      throw new Error(`Unexpected command ${program} ${args.join(" ")}`);
-    }),
-    fetchImpl: async (url) => ({
-      ok: String(url).startsWith("http://127.0.0.1:"),
-      status: 200,
-    }),
+test("collector success without an exit sentinel and a failed collector with exit zero cannot finalize", async (t) => {
+  const { workflow, terminal } = await terminalFixture(t, {
+    autoComplete: false,
   });
-  const report = await workflow.execute({ action: "finalize" });
-  assert.equal(report.has_new_results, true);
-  assert.match(report.dev_server_url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
-  assert.equal(notifiedUrl, report.dev_server_url);
-});
-
-test("finalization refuses a missing or unsuccessful per-run collector report", async (t) => {
-  const root = await temporaryRoot();
-  t.after(async () => rm(root, { recursive: true, force: true }));
-  const workflow = createResultsWorkflow({ root, runId: "test-run" });
+  const current = await workflow.execute({ action: "pipeline-start" });
+  await workflow.execute({ action: "review-list" });
+  await answer(workflow, current, "yes");
+  await terminal.complete();
+  terminal.output = `old scrollback\n${EXTERNAL}y\nfixture$ `;
+  assert.equal(
+    (await workflow.execute({ action: "pipeline-inspect" })).state,
+    "idle",
+  );
+  await assert.rejects(
+    workflow.execute({ action: "finalize" }),
+    /exited successfully/,
+  );
+  await terminal.complete(0, { status: "failed" });
+  assert.equal(
+    (await workflow.execute({ action: "pipeline-inspect" })).state,
+    "failed",
+  );
   await assert.rejects(
     workflow.execute({ action: "finalize" }),
     /successful collection report/,
   );
 });
 
-test("closed workflows reject subsequent actions", async () => {
-  const workflow = createResultsWorkflow();
+test("an owned no-change lifecycle completes without a preview or notification", async (t) => {
+  const { workflow, terminal } = await terminalFixture(t, { launchRace: true });
+  const current = await workflow.execute({ action: "pipeline-start" });
+  await workflow.execute({ action: "review-list" });
+  await answer(workflow, current, "yes");
+  const final = await workflow.execute({ action: "finalize" });
+  assert.equal(final.status, "completed");
+  assert.equal(final.has_new_results, false);
+  assert.equal(final.dev_server_url, undefined);
+  assert.deepEqual(terminal.notifications, []);
+});
+
+test("new results start a loopback preview and notify its URL after owned make success", async (t) => {
+  const { workflow, terminal } = await terminalFixture(t, {
+    collection: {
+      status: "completed",
+      has_new_results: true,
+      newly_added_models: ["org/model"],
+      updated_models: [],
+    },
+  });
+  const current = await workflow.execute({ action: "pipeline-start" });
+  await workflow.execute({ action: "review-list" });
+  await answer(workflow, current, "yes");
+  const final = await workflow.execute({ action: "finalize" });
+  assert.match(final.dev_server_url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+  assert.deepEqual(terminal.notifications, [final.dev_server_url]);
+});
+
+test("public reads follow only bounded allowlisted HTTPS redirects without credentials", async () => {
+  const requests = [];
+  const workflow = createResultsWorkflow({
+    runId: null,
+    fetchImpl: async (url, options) => {
+      requests.push({ url: String(url), credentials: options.credentials });
+      if (new URL(url).pathname.includes("/resolve/main/"))
+        return new Response(null, {
+          status: 307,
+          headers: {
+            location: "/api/resolve-cache/models/org/model/revision/README.md",
+          },
+        });
+      return new Response("public model card");
+    },
+  });
+  const result = await workflow.execute({
+    action: "read-public",
+    url: "https://huggingface.co/org/model/resolve/main/README.md",
+  });
+  assert.equal(result.text, "public model card");
+  assert.match(result.url, /\/api\/resolve-cache\//);
+  assert.ok(requests.every((request) => request.credentials === "omit"));
+  for (const destination of [
+    "http://127.0.0.1/",
+    "https://user:password@huggingface.co/model",
+    "https://untrusted-cdn.example/model",
+    "https://huggingface.co.evil.example/model",
+  ]) {
+    let followed = false;
+    const blocked = createResultsWorkflow({
+      runId: null,
+      fetchImpl: async (url) => {
+        if (String(url) !== "https://hf.co/org/model") followed = true;
+        return new Response(null, {
+          status: 302,
+          headers: { location: destination },
+        });
+      },
+    });
+    await assert.rejects(
+      blocked.execute({
+        action: "read-public",
+        url: "https://hf.co/org/model",
+      }),
+      /allowlisted/,
+    );
+    assert.equal(followed, false);
+  }
+  const loop = createResultsWorkflow({
+    runId: null,
+    fetchImpl: async () =>
+      new Response(null, { status: 302, headers: { location: "/loop" } }),
+  });
+  await assert.rejects(
+    loop.execute({ action: "read-public", url: "https://hf.co/loop" }),
+    /redirect limit/,
+  );
+});
+
+test("public reads bound returned text and cancellation reaches the request", async () => {
+  const workflow = createResultsWorkflow({
+    runId: null,
+    fetchImpl: async () => new Response("x".repeat(60000)),
+  });
+  const result = await workflow.execute({
+    action: "read-public",
+    url: "https://docs.x.ai/docs/models",
+  });
+  assert.equal(Buffer.byteLength(result.text), 50000);
+  assert.equal(result.truncated, true);
+  const abort = new AbortController();
+  const waiting = createResultsWorkflow({
+    runId: null,
+    fetchImpl: (_url, options) =>
+      new Promise((_resolve, reject) =>
+        options.signal.addEventListener(
+          "abort",
+          () => reject(new Error("cancelled")),
+          { once: true },
+        ),
+      ),
+  });
+  const pending = waiting.execute(
+    { action: "read-public", url: "https://hf.co/org/model" },
+    abort.signal,
+  );
+  abort.abort();
+  await assert.rejects(pending, /cancelled/);
+});
+
+test("canonical reads preserve nested EEE split/shot evidence, sample transparently and discover comparator models", async (t) => {
+  const root = await temporaryRoot(t);
+  const shared = path.join(root, "shared-results");
+  await mkdir(path.join(shared, "org-model"), { recursive: true });
+  await symlink(shared, path.join(root, "results"), "dir");
+  const record = {
+    model_info: {
+      name: '<a href="https://hf.co/org/model">org/model (zero-shot, val)</a>',
+    },
+    eval_library: {
+      additional_details: {
+        dataset: "dataset",
+        validation_split: true,
+        few_shot: false,
+      },
+    },
+    scores: { accuracy: 80 },
+  };
+  await Promise.all(
+    Array.from({ length: 53 }, (_, index) =>
+      writeFile(
+        path.join(shared, "org-model", `dataset-${index}.json`),
+        JSON.stringify(record),
+      ),
+    ),
+  );
+  await writeFile(
+    path.join(shared, "comparator.json"),
+    JSON.stringify({ ...record, model_info: { id: "org/base" } }),
+  );
+  const outside = path.join(root, "outside");
+  await mkdir(outside);
+  await writeFile(
+    path.join(outside, "leak.json"),
+    JSON.stringify({ ...record, model_info: { name: "secret/ignored" } }),
+  );
+  await symlink(outside, path.join(shared, "nested-link"), "dir");
+  const workflow = createResultsWorkflow({ root });
+  const evidence = await workflow.execute({
+    action: "canonical-results",
+    model_id: "org/model",
+    dataset: "dataset",
+  });
+  assert.equal(evidence.records.length, 50);
+  assert.equal(evidence.omitted_count, 3);
+  assert.deepEqual(
+    evidence.records[0].eval_library.additional_details,
+    record.eval_library.additional_details,
+  );
+  const comparators = await workflow.execute({
+    action: "canonical-results",
+    model_prefix: "org/",
+    dataset: "dataset",
+  });
+  assert.deepEqual(comparators.models, ["org/base", "org/model"]);
+  assert.deepEqual(
+    (await workflow.execute({ action: "canonical-results" })).models,
+    ["org/base", "org/model"],
+  );
+  assert.deepEqual(
+    (
+      await workflow.execute({
+        action: "canonical-results",
+        model_id: "absent/model",
+      })
+    ).records,
+    [],
+  );
+});
+
+test("unsupported actions, private URLs and closed workflows cannot invoke commands", async () => {
+  let calls = 0;
+  const workflow = createResultsWorkflow({
+    runId: null,
+    exec: () => {
+      calls++;
+      throw new Error("must not run");
+    },
+  });
+  await assert.rejects(workflow.execute({ action: "deploy" }), /Unsupported/);
+  await assert.rejects(
+    workflow.execute({ action: "read-public", url: "http://127.0.0.1/" }),
+    /allowlisted/,
+  );
   await workflow.close();
   await assert.rejects(workflow.execute({ action: "report" }), /closed/);
+  assert.equal(calls, 0);
 });
+
+// Credential-free integration fixture: an isolated tmux server and temporary
+// Makefile exercise real job control, line wrapping and the exit-status sentinel.
+const hasTmux = spawnSync("tmux", ["-V"], { encoding: "utf8" }).status === 0;
+test(
+  "real tmux handles wrapped metadata prompts and successful shell return",
+  { skip: !hasTmux },
+  async (t) => {
+    const root = await temporaryRoot(t);
+    const socket = `euroeval-test-${process.pid}-${Date.now()}`;
+    t.after(() =>
+      spawnSync("tmux", ["-L", socket, "kill-server"], { stdio: "ignore" }),
+    );
+    const model =
+      "organisation/very-long-credential-free-fixture-model-with-a-wrapped-prompt";
+    await writeFile(
+      path.join(root, "Makefile"),
+      `leaderboards:\n\t@printf 'External volunteer review complete? [y/N]: '; read answer; [ "$$answer" = y ]\n\t@printf "Is '${model}' commercially licensed? (https://hf.co/${model}) [y/n] "; read answer; [ "$$answer" = y ]\n\t@printf '%s' '{"status":"completed","has_new_results":false,"newly_added_models":[],"updated_models":[]}' > "$$EUROEVAL_RESULTS_REPORT_PATH"\n`,
+    );
+    const workflow = createResultsWorkflow({
+      root,
+      runId: "real-tmux",
+      exec(program, args, options) {
+        if (program === "tmux")
+          return spawn(
+            program,
+            ["-L", socket, "-f", "/dev/null", ...args],
+            options,
+          );
+        if (program === "pgrep" && args[0] === "-fl")
+          return processAdapter(() => ({ code: 1 }))(program, args, options);
+        if (program === "bash")
+          return processAdapter(() => ({}))(program, args, options); // No detached long-lived watcher in the fixture.
+        if (program === "uv")
+          return processAdapter(() => ({
+            stderr:
+              "Pending volunteer submissions:\nNo pending volunteer submissions found.\n",
+          }))(program, args, options);
+        return spawn(program, args, options);
+      },
+    });
+    t.after(() => workflow.close());
+    let current = await workflow.execute({ action: "pipeline-start" });
+    assert.equal(current.prompt_kind, "external-review");
+    await workflow.execute({ action: "review-list" });
+    await answer(workflow, current, "yes");
+    const deadline = Date.now() + 10000;
+    do {
+      current = await workflow.execute({ action: "pipeline-inspect" });
+      if (current.prompt_kind === "commercial-license") break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    } while (Date.now() < deadline);
+    assert.equal(current.prompt_kind, "commercial-license");
+    await answer(workflow, current, "yes");
+    do {
+      current = await workflow.execute({ action: "pipeline-inspect" });
+      if (current.state === "completed") break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    } while (Date.now() < deadline);
+    assert.equal(current.state, "completed");
+    assert.equal(
+      (await workflow.execute({ action: "finalize" })).has_new_results,
+      false,
+    );
+  },
+);
