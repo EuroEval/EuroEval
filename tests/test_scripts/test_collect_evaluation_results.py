@@ -15,6 +15,7 @@ from euroeval_worker.review_models import ReviewReport, ValidatedRecord
 from leaderboards import canonical_publication, constants, result_loading
 from leaderboards.result_conflicts import ConflictDecision
 from leaderboards.result_identity import (
+    ResultIdentity,
     UnresolvedResultConflictError,
     identity_from_eee_record,
     identity_to_path,
@@ -1253,6 +1254,53 @@ def test_staged_resolved_winner_is_not_reloaded_with_rejected_contender(
     assert len(records) == 1
     assert records[0]["evaluation_results"] == stored["evaluation_results"]
     assert not staging.exists()
+
+
+def test_upload_checkpoints_staged_identities_before_full_publication(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The safety checkpoint covers staged identities, not the whole corpus."""
+    results_dir = tmp_path / "results"
+    first = _ranked_collector_record()
+    unrelated = _ranked_collector_record()
+    unrelated["model_info"] = {"id": "unrelated/model"}
+    for record in (first, unrelated):
+        identity = identity_from_eee_record(record)
+        assert identity is not None
+        path = results_dir / identity_to_path(identity)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record), encoding="utf-8")
+
+    incoming_path = tmp_path / "incoming.jsonl"
+    incoming_path.write_text(json.dumps(first), encoding="utf-8")
+    monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results_dir)
+    _enable_real_collector_publisher(monkeypatch=monkeypatch, tmp_path=tmp_path)
+
+    original_prepare = canonical_publication.CanonicalPublisher.prepare
+    checkpoint_sizes: list[int] = []
+
+    def capture_prepare(
+        self: canonical_publication.CanonicalPublisher,
+        records: t.Sequence[bytes],
+        sources: t.Mapping[ResultIdentity, bytes],
+        *,
+        decisions: t.Sequence[ConflictDecision] = (),
+    ) -> None:
+        checkpoint_sizes.append(len(records))
+        return original_prepare(self, records, sources, decisions=decisions)
+
+    monkeypatch.setattr(
+        canonical_publication.CanonicalPublisher, "prepare", capture_prepare
+    )
+    assert collect_evaluation_results.upload_results_to_hf(
+        new_results_path=incoming_path
+    )
+
+    assert checkpoint_sizes[0] == 1
+    for record in (first, unrelated):
+        identity = identity_from_eee_record(record)
+        assert identity is not None
+        assert identity_to_path(identity) in FakeHfApi.objects
 
 
 @pytest.mark.parametrize(

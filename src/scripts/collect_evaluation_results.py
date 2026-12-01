@@ -330,16 +330,18 @@ def find_results_for_issue(
 
     try:
         api = HfApi()
-        # List all files in the model's directory
-        all_files = list(
-            api.list_bucket_tree(bucket_id=HF_RESULTS_BUCKET, recursive=True)
-        )
+        # Stream the recursive tree: its size is unknown, and buffering every
+        # bucket entry before filtering needlessly duplicates the listing in memory.
         model_files = [
-            f
-            for f in all_files
-            if isinstance(f, BucketFile)
-            and f.path.startswith(model_dir + "/")
-            and f.path.endswith(".json")
+            bucket_file
+            for bucket_file in tqdm(
+                api.list_bucket_tree(bucket_id=HF_RESULTS_BUCKET, recursive=True),
+                desc=f"#{number}: searching bucket",
+                unit="file",
+            )
+            if isinstance(bucket_file, BucketFile)
+            and bucket_file.path.startswith(model_dir + "/")
+            and bucket_file.path.endswith(".json")
         ]
 
         if not model_files:
@@ -962,11 +964,13 @@ def upload_results_to_hf(
 
     # === VALIDATE PHASE: build path->identity map before any mutation ===
     _validate_paths(existing)
-    candidate_bytes = [
-        json.dumps(record, separators=(",", ":")).encode("utf-8")
-        for record in existing.values()
-        if not is_canary_record(record)
-    ]
+    checkpoint_records, checkpoint_sources = _checkpoint_publication_inputs(
+        pending_lines=pending_lines,
+        new_results_path=new_results_path,
+        existing=existing,
+        source_bytes=source_bytes,
+        decisions=decisions,
+    )
     try:
         publisher = CanonicalPublisher(
             api=t.cast(BucketApi, HfApi()),
@@ -975,7 +979,7 @@ def upload_results_to_hf(
         )
         prepare_options = {"decisions": decisions} if decisions else {}
         publisher.prepare(
-            records=candidate_bytes, sources=source_bytes, **prepare_options
+            records=checkpoint_records, sources=checkpoint_sources, **prepare_options
         )
     except (HfHubHTTPError, RuntimeError, ValueError) as error:
         logger.error("Could not checkpoint publication evidence: %s", error)
@@ -1048,12 +1052,55 @@ def _assert_review_predecessors(
             raise ValueError("Canonical result changed since review; inspect again")
 
 
-def _cleanup_stale_artefacts() -> None:
-    """Remove stale ROOT-level RESULTS_DIR/*.jsonl artefacts."""
-    for jsonl_file in RESULTS_DIR.glob("*.jsonl"):
-        if jsonl_file.is_file():
-            jsonl_file.unlink()
-            logger.info(f"Removed stale artefact {jsonl_file}")
+def _checkpoint_publication_inputs(
+    *,
+    pending_lines: list[str] | None,
+    new_results_path: Path,
+    existing: dict[ResultIdentity, dict],
+    source_bytes: dict[ResultIdentity, bytes],
+    decisions: list[ConflictDecision],
+) -> tuple[list[bytes], dict[ResultIdentity, bytes]]:
+    """Select staged identities for the pre-mutation publication checkpoint.
+
+    Args:
+        pending_lines: Staged records supplied by the collector, if available.
+        new_results_path: Staging file used by standalone callers.
+        existing: Reconciled local result records.
+        source_bytes: Exact bytes observed before local mutation.
+        decisions: Explicit conflict decisions requiring evidence.
+
+    Returns:
+        Candidate bytes and matching predecessor bytes for only staged identities.
+    """
+    identities = {decision.evidence.identity for decision in decisions}
+    lines = pending_lines
+    if lines is None:
+        lines = (
+            new_results_path.read_text(encoding="utf-8").splitlines()
+            if new_results_path.exists()
+            else []
+        )
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            identity = _extract_identity_key(json.loads(line))
+        except (json.JSONDecodeError, TypeError, ValueError):
+            continue
+        if identity is not None:
+            identities.add(identity)
+
+    records = [
+        json.dumps(existing[identity], separators=(",", ":")).encode("utf-8")
+        for identity in identities
+        if identity in existing and not is_canary_record(existing[identity])
+    ]
+    sources = {
+        identity: source_bytes[identity]
+        for identity in identities
+        if identity in source_bytes
+    }
+    return records, sources
 
 
 def _extract_identity_key(result: dict) -> ResultIdentity | None:
@@ -1070,6 +1117,14 @@ def _extract_identity_key(result: dict) -> ResultIdentity | None:
         return identity_from_eee_record(result)
     except (ValueError, KeyError):
         return None
+
+
+def _cleanup_stale_artefacts() -> None:
+    """Remove stale ROOT-level RESULTS_DIR/*.jsonl artefacts."""
+    for jsonl_file in RESULTS_DIR.glob("*.jsonl"):
+        if jsonl_file.is_file():
+            jsonl_file.unlink()
+            logger.info(f"Removed stale artefact {jsonl_file}")
 
 
 def _load_existing_results(
