@@ -78,6 +78,21 @@ async def release_lease(request: Request) -> JSONResponse:
             status_code=409,
             detail="Lease is absent, expired, or belongs to another contributor.",
         )
+    reason = body.get("reason")
+    if isinstance(reason, str) and reason in {"unsafe_model", "evaluation_failed"}:
+        try:
+            await state.record_worker_decline(
+                redis=redis,
+                worker=lease["worker"],
+                model_id=lease["model_id"],
+                revision=lease["model_revision"],
+                reason=reason,
+            )
+        except Exception as error:
+            raise HTTPException(
+                status_code=503,
+                detail="Worker decline state is unavailable; retry release.",
+            ) from error
     mutex = await state.acquire_renewable_issue_mutex(
         redis=redis, issue=lease["issue_number"]
     )

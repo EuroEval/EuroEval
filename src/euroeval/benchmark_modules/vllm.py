@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 import typing as t
 from pathlib import Path
 from time import sleep
@@ -105,6 +106,7 @@ if t.TYPE_CHECKING or importlib.util.find_spec("vllm") is not None:
         destroy_model_parallel,
     )
     from vllm.lora.request import LoRARequest
+    from vllm.platforms import current_platform
     from vllm.sampling_params import StructuredOutputsParams
 
 if t.TYPE_CHECKING or importlib.util.find_spec("ray") is not None:
@@ -159,7 +161,8 @@ class VLLMModel(HuggingFaceEncoderModel):
 
         Raises:
             NeedsSystemDependency:
-                If the CUDA Toolkit is not installed on NVIDIA hardware.
+                If the CUDA Toolkit is not installed on NVIDIA hardware, or if vLLM
+                would run on the CPU on macOS.
             NeedsExtraInstalled:
                 If the generative extra is not installed.
             InvalidModel:
@@ -179,6 +182,22 @@ class VLLMModel(HuggingFaceEncoderModel):
                     "Please install the CUDA Toolkit from "
                     "https://developer.nvidia.com/cuda-downloads or ensure that NVCC "
                     "is available in your PATH."
+                ),
+            )
+
+        # On macOS, vLLM uses the Apple GPU only through the vllm-metal platform
+        # plugin. Without it (e.g. on Python 3.13+, or when `VLLM_PLUGINS` or
+        # `VLLM_TARGET_DEVICE` disable it), vLLM silently selects its CPU platform.
+        if sys.platform == "darwin" and current_platform.is_cpu():
+            raise NeedsSystemDependency(
+                dependency="vllm-metal",
+                instructions=(
+                    "On macOS, vLLM needs the vllm-metal platform plugin installed and "
+                    "enabled to use the Apple GPU; without it, vLLM would evaluate on "
+                    "the CPU. Install EuroEval with the `generative` extra on Python "
+                    "3.12, as vllm-metal is not yet available for newer Python "
+                    "versions (see https://github.com/EuroEval/EuroEval/issues/2329), "
+                    "and unset `VLLM_PLUGINS` and `VLLM_TARGET_DEVICE` if they are set."
                 ),
             )
 

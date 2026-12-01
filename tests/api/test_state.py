@@ -24,8 +24,10 @@ from euroeval_api.state import (
     mutex_key,
     put_lease,
     reclaim_expired_lease,
+    record_worker_decline,
     release_result_reservations,
     reserve_result_identity,
+    worker_declined,
 )
 
 
@@ -283,3 +285,56 @@ async def test_reservation_outcomes_and_atomic_cleanup(
     )
     assert await native_redis_client.get(identity_key(identity=first)) is None
     assert await native_redis_client.get(identity_key(identity=second)) is not None
+
+
+@pytest.mark.anyio
+async def test_worker_declines_are_scoped_and_expire(
+    native_redis_client: Redis,
+) -> None:
+    """Persist only supported declines for the exact worker and revision."""
+    await record_worker_decline(
+        redis=native_redis_client,
+        worker="worker-a",
+        model_id="Org/Model",
+        revision="revision-a",
+        reason="unsafe_model",
+    )
+
+    assert await worker_declined(
+        redis=native_redis_client,
+        worker="worker-a",
+        model_id="org/model",
+        revision="revision-a",
+    )
+    assert not await worker_declined(
+        redis=native_redis_client,
+        worker="worker-b",
+        model_id="org/model",
+        revision="revision-a",
+    )
+    assert not await worker_declined(
+        redis=native_redis_client,
+        worker="worker-a",
+        model_id="org/model",
+        revision="revision-b",
+    )
+
+    await record_worker_decline(
+        redis=native_redis_client,
+        worker="worker-a",
+        model_id="org/model",
+        revision="revision-b",
+        reason="unsupported",
+    )
+    assert not await worker_declined(
+        redis=native_redis_client,
+        worker="worker-a",
+        model_id="org/model",
+        revision="revision-b",
+    )
+
+    ttl = await native_redis_client.execute_command(
+        *["TTL", "euroeval:worker:declined:worker-a:org/model@revision-a"]
+    )
+    assert isinstance(ttl, int)
+    assert 23 * 60 * 60 < ttl <= 24 * 60 * 60
