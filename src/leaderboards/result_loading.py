@@ -6,12 +6,15 @@ import logging
 import typing as t
 from functools import cache
 
+from tqdm.auto import tqdm
+
 from .backup import backup_results
 from .bucket_sync import download_missing_bucket_files
 from .constants import NEW_RESULTS_PATH, RESULTS_DIR
 from .contamination_canary import is_canary_record
 from .eee_validation import is_eee_record
 from .jsonl_io import load_records_from_jsonl_files, load_records_from_result_tree
+from .progress import action_progress
 from .result_identity import dedup_newer_record, identity_from_eee_record
 
 logger = logging.getLogger(__name__)
@@ -34,7 +37,7 @@ def configure_leaderboard_result_filter(*, excluded_models: set[str]) -> None:
 
 
 @cache
-def load_raw_results() -> list[dict[str, t.Any]]:
+def load_raw_results(*, backup_offsite: bool = True) -> list[dict[str, t.Any]]:
     """Load all EEE-format results from the results directory.
 
     Syncs the EuroEval/results bucket into RESULTS_DIR, then reads every
@@ -56,6 +59,11 @@ def load_raw_results() -> list[dict[str, t.Any]]:
     so they're filled in later by the interactive ``add_missing_entries`` step
     and enforced when the processed records are written back out.
 
+    Args:
+        backup_offsite:
+            Whether the recovery snapshot taken after synchronisation is also
+            archived offsite. Standalone reads preserve offsite backup behaviour.
+
     Returns:
         All evaluation results in EEE format. Ordinary records are deduplicated by
         storage identity; auxiliary records retain candidate snapshots for scoring.
@@ -64,9 +72,10 @@ def load_raw_results() -> list[dict[str, t.Any]]:
         ValueError:
             If a loaded record is not an EEE-format record.
     """
-    _sync_results_from_bucket()
+    _sync_results_from_bucket(backup_offsite=backup_offsite)
 
-    records = load_records_from_result_tree(results_dir=RESULTS_DIR)
+    with action_progress(description="Loading local result files"):
+        records = load_records_from_result_tree(results_dir=RESULTS_DIR)
     logger.info(f"Loaded {len(records):,} existing results from {RESULTS_DIR}.")
 
     if NEW_RESULTS_PATH.exists():
@@ -80,7 +89,9 @@ def load_raw_results() -> list[dict[str, t.Any]]:
     ordinary_records = [record for record in records if not is_canary_record(record)]
     records = [*_dedup_by_storage_identity(records=ordinary_records), *canary_records]
 
-    for idx, record in enumerate(records, start=1):
+    for idx, record in enumerate(
+        tqdm(records, desc="Validating result records"), start=1
+    ):
         if not is_eee_record(record=record):
             raise ValueError(f"raw results record {idx:,} is not an EEE-format record.")
 
@@ -147,7 +158,7 @@ def _model_is_excluded(model_name: str) -> bool:
     )
 
 
-def _sync_results_from_bucket() -> None:
+def _sync_results_from_bucket(*, backup_offsite: bool = True) -> None:
     """Sync the HF results bucket into RESULTS_DIR and back it up.
 
     Performs an incremental fetch of the single EuroEval/results bucket into
@@ -158,7 +169,8 @@ def _sync_results_from_bucket() -> None:
         FileNotFoundError:
             If sync fails and no local files exist.
     """
-    download_missing_bucket_files()
+    with action_progress(description="Discovering and syncing result files"):
+        download_missing_bucket_files()
 
     file_count = len(list(RESULTS_DIR.glob("*/*.json")))
     if file_count == 0:
@@ -167,7 +179,7 @@ def _sync_results_from_bucket() -> None:
         )
     logger.info(f"Synced {file_count:,} result files to {RESULTS_DIR}.")
 
-    backup_path = backup_results()
+    backup_path = backup_results(offsite=backup_offsite)
     if backup_path:
         logger.info(f"Backup created at {backup_path}.")
 
