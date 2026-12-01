@@ -59,7 +59,6 @@ from euroeval_worker.review import (
     VolunteerReviewer,
     reviewer_from_environment,
 )
-from leaderboards.backup import backup_results
 from leaderboards.canonical_publication import BucketApi, CanonicalPublisher
 from leaderboards.constants import (
     MODEL_REQUEST_LABEL,
@@ -77,6 +76,7 @@ from leaderboards.leaderboard_visibility import (
     count_ranked_entries,
     leaderboard_should_be_shown,
 )
+from leaderboards.progress import action_progress
 from leaderboards.queue_parsing import extract_model_id
 from leaderboards.result_conflict_prompt import resolve_result_interactively
 from leaderboards.result_conflicts import (
@@ -148,7 +148,8 @@ def main(force: bool = False, no_colour: bool = False) -> None:
     if not should_continue:
         return
 
-    issues = _fetch_issues()
+    with action_progress(description="Fetching evaluation requests"):
+        issues = _fetch_issues()
     harvested = _harvest_results(issues)
     manual_lines = _load_manual_results()
 
@@ -185,7 +186,9 @@ def main(force: bool = False, no_colour: bool = False) -> None:
         )
         sys.exit(1)
 
-    if build_frontend(project_dir=REPO_ROOT):
+    with action_progress(description="Building and verifying frontend"):
+        build_failed = build_frontend(project_dir=REPO_ROOT)
+    if build_failed:
         logger.error("Aborting: static frontend build or verification failed.")
         sys.exit(1)
 
@@ -193,17 +196,19 @@ def main(force: bool = False, no_colour: bool = False) -> None:
         logger.info("Deployment aborted by user.")
         sys.exit(0)
 
-    _commit_and_push_openai_models()
+    with action_progress(description="Updating model inventory"):
+        _commit_and_push_openai_models()
 
-    if not deploy_to_pages():
+    with action_progress(description="Deploying verified frontend"):
+        deployed = deploy_to_pages()
+    if not deployed:
         logger.error("Aborting: not closing issues because the Pages deploy failed.")
         sys.exit(1)
 
-    _sync_hf_space()
+    with action_progress(description="Syncing leaderboard Space"):
+        _sync_hf_space()
 
-    backup_path = backup_results()
-    if backup_path:
-        logger.info(f"Created backup at {backup_path}.")
+    # The generator already snapshots and archives the final result tree.
 
     _close_harvested_issues(harvested=harvested)
 
@@ -215,7 +220,7 @@ def _close_harvested_issues(harvested: list[tuple[int, list[str]]]) -> None:
         harvested:
             Issue numbers and their successfully harvested result lines.
     """
-    for number, _ in harvested:
+    for number, _ in tqdm(harvested, desc="Closing evaluation requests", unit="issue"):
         try:
             comment_on_issue(
                 number=number, body="Results now live on the leaderboards!"
@@ -287,7 +292,7 @@ def _harvest_results(issues: list[dict]) -> list[tuple[int, list[str]]]:
     harvested: list[tuple[int, list[str]]] = []
     with tempfile.TemporaryDirectory(prefix="euroeval-harvest-") as scratch:
         scratch_dir = Path(scratch)
-        for issue in issues:
+        for issue in tqdm(issues, desc="Harvesting evaluation requests", unit="issue"):
             number = issue["number"]
             lines = find_results_for_issue(issue=issue, destination=scratch_dir)
             if not lines:
@@ -1159,7 +1164,9 @@ def _load_existing_results(
     existing: dict[ResultIdentity, dict] = {}
     canonical_sources: dict[ResultIdentity, bytes] = {}
     winning_sources: dict[ResultIdentity, bytes] = {}
-    for json_file in sorted(RESULTS_DIR.glob("*/*.json")):
+    for json_file in tqdm(
+        sorted(RESULTS_DIR.glob("*/*.json")), desc="Loading local results", unit="file"
+    ):
         if not json_file.is_file():
             continue
         try:
@@ -1393,7 +1400,9 @@ def _write_changed_records(existing: dict[ResultIdentity, dict]) -> tuple[int, i
     """
     records_written = 0
     records_unchanged = 0
-    for identity, record in existing.items():
+    for identity, record in tqdm(
+        existing.items(), desc="Writing changed results", unit="file"
+    ):
         record_path = RESULTS_DIR / identity_to_path(identity)
         desired = json.dumps(record, separators=(",", ":"))
         try:
@@ -1446,7 +1455,9 @@ def verify_leaderboards() -> bool:
         csv_file.stem.removesuffix("_simplified") for csv_file in csv_files
     }
     skipped_count = 0
-    for stem in leaderboard_stems:
+    for stem in tqdm(
+        leaderboard_stems, desc="Checking publishable scopes", unit="scope"
+    ):
         simplified_csv_path = output_dir / f"{stem}_simplified.csv"
         if leaderboard_should_be_shown(simplified_csv_path=simplified_csv_path):
             continue
@@ -1468,7 +1479,7 @@ def verify_leaderboards() -> bool:
     logger.info(f"Found {len(csv_files)} publishable leaderboard CSV(s).")
 
     valid_count = 0
-    for csv_file in csv_files:
+    for csv_file in tqdm(csv_files, desc="Validating leaderboard CSVs", unit="file"):
         try:
             with csv_file.open(mode="r", encoding="utf-8") as f:
                 reader = csv.DictReader(f)
