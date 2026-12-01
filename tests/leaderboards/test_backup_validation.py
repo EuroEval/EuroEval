@@ -423,6 +423,10 @@ class TestBackupResultsIntegration:
             patch(
                 "leaderboards.backup.archive_results_snapshot", return_value=True
             ) as archive,
+            patch(
+                "leaderboards.backup.subprocess.run",
+                return_value=MagicMock(returncode=0, stdout='{"Files": []}', stderr=""),
+            ),
         ):
             recovery_snapshot = backup_results(source=results, offsite=False)
             assert recovery_snapshot is not None
@@ -451,6 +455,10 @@ class TestBackupResultsIntegration:
                 "leaderboards.backup.archive_results_snapshot",
                 side_effect=[False, True],
             ) as archive,
+            patch(
+                "leaderboards.backup.subprocess.run",
+                return_value=MagicMock(returncode=0, stdout='{"Files": []}', stderr=""),
+            ),
         ):
             snapshot = backup_results(source=results, offsite=True)
             retry_result = backup_results(source=results, offsite=True)

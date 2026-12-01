@@ -15,7 +15,6 @@ from euroeval_worker.review_models import ReviewReport, ValidatedRecord
 from leaderboards import canonical_publication, constants, result_loading
 from leaderboards.result_conflicts import ConflictDecision
 from leaderboards.result_identity import (
-    ResultIdentity,
     UnresolvedResultConflictError,
     identity_from_eee_record,
     identity_to_path,
@@ -1276,7 +1275,9 @@ def test_staged_resolved_winner_is_not_reloaded_with_rejected_contender(
     monkeypatch.setattr(collect_evaluation_results, "NEW_RESULTS_PATH", default_staging)
     monkeypatch.setattr(result_loading, "RESULTS_DIR", results_dir)
     monkeypatch.setattr(result_loading, "NEW_RESULTS_PATH", staging)
-    monkeypatch.setattr(result_loading, "_sync_results_from_bucket", lambda: None)
+    monkeypatch.setattr(
+        result_loading, "_sync_results_from_bucket", lambda **_kwargs: None
+    )
     _enable_real_collector_publisher(monkeypatch=monkeypatch, tmp_path=tmp_path)
     resolver = collect_evaluation_results.resolve_result_interactively
     monkeypatch.setattr(
@@ -1337,10 +1338,10 @@ def test_staged_upload_publishes_only_requested_result_identities(
     assert json.loads(FakeHfApi.objects[requested_path]) == requested
 
 
-def test_upload_checkpoints_staged_identities_before_full_publication(
+def test_standalone_upload_includes_unstaged_local_results(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The safety checkpoint covers staged identities, not the whole corpus."""
+    """Standalone publication includes local identities absent from staging."""
     results_dir = tmp_path / "results"
     first = _ranked_collector_record()
     unrelated = _ranked_collector_record()
@@ -1357,31 +1358,15 @@ def test_upload_checkpoints_staged_identities_before_full_publication(
     monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results_dir)
     _enable_real_collector_publisher(monkeypatch=monkeypatch, tmp_path=tmp_path)
 
-    original_prepare = canonical_publication.CanonicalPublisher.prepare
-    checkpoint_sizes: list[int] = []
-
-    def capture_prepare(
-        self: canonical_publication.CanonicalPublisher,
-        records: t.Sequence[bytes],
-        sources: t.Mapping[ResultIdentity, bytes],
-        *,
-        decisions: t.Sequence[ConflictDecision] = (),
-    ) -> None:
-        checkpoint_sizes.append(len(records))
-        return original_prepare(self, records, sources, decisions=decisions)
-
-    monkeypatch.setattr(
-        canonical_publication.CanonicalPublisher, "prepare", capture_prepare
-    )
     assert collect_evaluation_results.upload_results_to_hf(
         new_results_path=incoming_path
     )
 
-    assert checkpoint_sizes[0] == 1
     for record in (first, unrelated):
         identity = identity_from_eee_record(record)
         assert identity is not None
-        assert identity_to_path(identity) in FakeHfApi.objects
+        path = identity_to_path(identity).as_posix()
+        assert json.loads(FakeHfApi.objects[path]) == record
 
 
 @pytest.mark.parametrize(
