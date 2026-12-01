@@ -18,6 +18,7 @@ from leaderboards.backup import (
     _remove_archived_local,
     _validate_results,
     _write_snapshot,
+    archive_results_snapshot,
     backup_results,
     restore_from_backup_if_missing,
 )
@@ -303,6 +304,11 @@ class TestArchiveOffsite:
 class TestBackupResultsIntegration:
     """Integration tests for backup_results with tree structure results."""
 
+    def test_archive_snapshot_rejects_missing_local_copy(self, tmp_path: Path) -> None:
+        """The offsite interface cannot claim success without a local archive."""
+        with pytest.raises(FileNotFoundError):
+            archive_results_snapshot(backup_path=tmp_path / "missing.tar.gz")
+
     def test_backup_results_with_raw_results_no_precious_metadata(
         self, temp_results_dir: Path, tmp_path: Path
     ) -> None:
@@ -336,6 +342,27 @@ class TestBackupResultsIntegration:
             backup_path = backup_results(source=temp_results_dir)
             assert backup_path is not None
             assert backup_path.exists()
+
+    def test_offsite_false_keeps_local_snapshot_without_upload(
+        self, tmp_path: Path
+    ) -> None:
+        """Local recovery remains available when offsite upload is disabled."""
+        results = tmp_path / "results"
+        model_dir = results / "model"
+        model_dir.mkdir(parents=True)
+        (model_dir / "record.json").write_text(
+            json.dumps(_create_eee_record()), encoding="utf-8"
+        )
+        backups = tmp_path / "backups"
+        with (
+            patch("leaderboards.backup.RESULTS_DIR", results),
+            patch("leaderboards.backup.BACKUPS_DIR", backups),
+            patch("leaderboards.backup.BACKUPS_MAX_BYTES", 10**9),
+        ):
+            snapshot = backup_results(source=results, offsite=False)
+
+        assert snapshot is not None
+        assert snapshot.is_file()
 
 
 def _create_eee_record(

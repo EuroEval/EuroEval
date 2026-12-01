@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from tqdm.auto import tqdm
+
 from euroeval.jsonl_io import parse_jsonl_lines
 
 
@@ -19,7 +21,7 @@ def load_records_from_jsonl_files(paths: list[Path]) -> list[dict[str, object]]:
         Parsed records.
     """
     records: list[dict[str, object]] = []
-    for path in paths:
+    for path in tqdm(paths, desc="Loading result files", unit="file"):
         records.extend(
             parse_jsonl_lines(
                 lines=path.read_text(encoding="utf-8").split("\n"), source=str(path)
@@ -51,7 +53,7 @@ def load_records_from_result_tree(results_dir: Path) -> list[dict[str, object]]:
     records: list[dict[str, object]] = []
     json_files = sorted(results_dir.glob("*/*.json"))
 
-    for path in json_files:
+    for path in tqdm(json_files, desc="Loading result files", unit="file"):
         content = path.read_text(encoding="utf-8")
         try:
             record = json.loads(content)
