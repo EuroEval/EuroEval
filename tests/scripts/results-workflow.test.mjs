@@ -216,6 +216,8 @@ async function terminalFixture(
     }
     if (review && (program === "uv" || program === "gh"))
       return review(program, args);
+    if (program === "uv" && args.includes("excluded-models"))
+      return { stdout: "[]\n" };
     if (program === "uv" && args.at(-1) === "list")
       return {
         stderr:
@@ -254,12 +256,15 @@ function reviewCommands({
   fail = false,
   changePlan = false,
   omitModel = false,
+  rejectedModels = [],
 } = {}) {
   const effects = { decisions: [], shows: 0 };
   return {
     effects,
     respond(program, args) {
       if (program === "gh") return { stdout: "verified-user\n" };
+      if (args.includes("excluded-models"))
+        return { stdout: `${JSON.stringify(rejectedModels)}\n` };
       if (args.at(-1) === "list")
         return {
           stderr:
@@ -306,6 +311,35 @@ function reviewCommands({
     },
   };
 }
+
+test("a fresh workflow excludes a durably rejected model from comment harvest", async (t) => {
+  const root = await temporaryRoot(t);
+  let harvestArgs;
+  const workflow = createResultsWorkflow({
+    root,
+    runId: null,
+    exec: processAdapter((program, args) => {
+      if (program === "uv" && args.includes("excluded-models"))
+        return { stdout: '["org/model@revision"]\n' };
+      if (program === "uv" && args.at(-1) === "list")
+        return {
+          stderr:
+            "Pending volunteer submissions:\nNo pending volunteer submissions found.\n",
+        };
+      if (program === "uv" && args.includes("src/scripts/harvest.py")) {
+        harvestArgs = args;
+        return { stdout: '{"ok":true}\n' };
+      }
+      throw new Error(`Unexpected external command ${program} ${args.join(" ")}`);
+    }),
+  });
+
+  await workflow.execute({ action: "review-list" });
+  await workflow.execute({ action: "harvest-preview" });
+
+  assert.ok(harvestArgs.includes("--exclude-models"));
+  assert.ok(harvestArgs.includes("org/model"));
+});
 
 test("harvest returns complete JSON, and structured failures remain recorded even with exit zero", async (t) => {
   const root = await temporaryRoot(t);

@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
 import re
 import subprocess
-import tempfile
 import typing as t
 import urllib.error
 import urllib.parse
@@ -214,7 +214,6 @@ def collect_results(  # noqa: C901, PLR0912
         report["ok"] = True
         if write and additions:
             failure = _write_records(
-                root=staging.parent,
                 staging=staging,
                 additions=additions,
                 baseline=baseline,
@@ -310,10 +309,29 @@ def _valid(record: dict[str, object]) -> bool:
         record.get("eval_library"), dict
     ):
         return False
-    valid_results = isinstance(record.get("results"), (dict, list)) or is_eee_record(
-        record
-    )
-    if not valid_results:
+    if not is_eee_record(record):
+        return False
+    evaluation_results = record.get("evaluation_results")
+    if not isinstance(evaluation_results, list) or not evaluation_results:
+        return False
+    if not all(
+        isinstance(result, dict)
+        and isinstance(result.get("evaluation_name", result.get("label")), str)
+        and bool(result.get("evaluation_name", result.get("label")).strip())
+        and isinstance(
+            result.get("score_details", {}).get("score")
+            if isinstance(result.get("score_details"), dict)
+            else result.get("score"),
+            (int, float),
+        )
+        and not isinstance(
+            result.get("score_details", {}).get("score")
+            if isinstance(result.get("score_details"), dict)
+            else result.get("score"),
+            bool,
+        )
+        for result in evaluation_results
+    ):
         return False
     metadata = record.get("model_info", {}).get("additional_details", {})
     if not isinstance(metadata, dict):
@@ -584,69 +602,83 @@ def _looks_like_json(text: str) -> bool:
 
 def _write_records(
     *,
-    root: Path,
     staging: Path,
     additions: list[dict[str, object]],
     baseline: bytes,
     baseline_exists: bool,
     baseline_stat: os.stat_result | None,
 ) -> str | None:
-    """Append novel records only while staging and pipeline state are unchanged.
+    """Append novel records without replacing or recreating manual staging bytes.
+
+    Args:
+        staging: Manual JSONL staging path.
+        additions: Novel records to append.
+        baseline: Bytes observed before harvesting.
+        baseline_exists: Whether staging existed at discovery time.
+        baseline_stat: File identity observed with the baseline.
 
     Returns:
-        A bounded refusal reason, or ``None`` after a successful write.
+        A refusal reason, or ``None`` after a successful append.
     """
     if _pipeline_active():
         return "an active leaderboard pipeline was detected; refusing to stage"
     if not _same_file(staging, baseline_exists, baseline, baseline_stat):
         return "new_results.jsonl changed during collection"
-    payload = baseline
-    if payload and not payload.endswith(b"\n"):
-        payload += b"\n"
-    payload += b"".join(
-        (json.dumps(item, separators=(",", ":")) + "\n").encode() for item in additions
-    )
-    _atomic_replace(
-        root=root,
-        staging=staging,
-        payload=payload,
-        existed=baseline_exists,
-        baseline=baseline,
-        previous_stat=baseline_stat,
-    )
-    return None
 
-
-def _atomic_replace(
-    *,
-    root: Path,
-    staging: Path,
-    payload: bytes,
-    existed: bool,
-    baseline: bytes,
-    previous_stat: os.stat_result | None,
-) -> None:
-    if _pipeline_active():
-        raise RuntimeError(
-            "an active leaderboard pipeline was detected; refusing to stage"
-        )
-    if not _same_file(staging, existed, baseline, previous_stat):
-        raise RuntimeError("new_results.jsonl changed during collection")
-    fd, name = tempfile.mkstemp(prefix=".new_results.", dir=root)
+    flags = os.O_RDWR | os.O_APPEND
+    if not baseline_exists:
+        flags |= os.O_CREAT | os.O_EXCL
     try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        if existed:
-            os.replace(name, staging)
-        else:
-            # Hard-link creation is exclusive: it cannot overwrite a staging file
-            # created after the last check.
-            os.link(name, staging)
+        fd = os.open(staging, flags, 0o666)
+    except FileExistsError:
+        return "new_results.jsonl was created during collection"
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        opened = os.fstat(fd)
+        try:
+            current_stat = staging.stat()
+        except FileNotFoundError:
+            return "new_results.jsonl was deleted during collection"
+        if (opened.st_dev, opened.st_ino) != (current_stat.st_dev, current_stat.st_ino):
+            return "new_results.jsonl was replaced during collection"
+        if baseline_exists and (
+            baseline_stat is None
+            or (opened.st_dev, opened.st_ino)
+            != (baseline_stat.st_dev, baseline_stat.st_ino)
+            or os.pread(fd, opened.st_size, 0) != baseline
+        ):
+            return "new_results.jsonl changed during collection"
+        if not baseline_exists and opened.st_size:
+            return "new_results.jsonl changed during collection"
+        if _pipeline_active():
+            return "an active leaderboard pipeline was detected; refusing to stage"
+        prefix = b"\n" if baseline and not baseline.endswith(b"\n") else b""
+        payload = prefix + b"".join(
+            (json.dumps(item, separators=(",", ":")) + "\n").encode()
+            for item in additions
+        )
+        try:
+            written = os.write(fd, payload)
+            if written != len(payload):
+                return (
+                    "new_results.jsonl append was incomplete; manual review is required"
+                )
+            os.fsync(fd)
+        except OSError as error:
+            return f"new_results.jsonl append failed: {error}"
+        try:
+            path_stat = staging.stat()
+        except FileNotFoundError:
+            return (
+                "new_results.jsonl was deleted during append; inspect staging manually"
+            )
+        if (path_stat.st_dev, path_stat.st_ino) != (opened.st_dev, opened.st_ino):
+            return (
+                "new_results.jsonl was replaced during append; inspect staging manually"
+            )
+        return None
     finally:
-        if os.path.exists(name):
-            os.unlink(name)
+        os.close(fd)
 
 
 def _pipeline_active() -> bool:

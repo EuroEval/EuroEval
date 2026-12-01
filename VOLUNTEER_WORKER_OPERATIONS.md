@@ -811,11 +811,15 @@ JSON value before validating or approving a submission. Do not print the content
 `.env` or any loaded secret while checking the setup.
 
 Listing and showing are non-mutating validation operations. `list` means pending
-submissions; use `--all` when historical terminal decisions are needed:
+submissions; use `--all` when historical terminal decisions are needed. The read-only
+`excluded-models` command prints verified durable rejections as JSON for filtering future
+comment harvests; malformed or uncertain decision history makes it fail rather than
+silently dropping a rejection:
 
 ```bash
 uv run python src/scripts/review_volunteer_results.py list
 uv run python src/scripts/review_volunteer_results.py list --all
+uv run python src/scripts/review_volunteer_results.py excluded-models
 uv run python src/scripts/review_volunteer_results.py show <submission-id>
 ```
 

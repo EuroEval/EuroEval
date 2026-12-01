@@ -10,6 +10,8 @@ from urllib.request import HTTPRedirectHandler, Request
 import harvest
 import pytest
 
+from leaderboards.eee_validation import validate_eee_record
+
 
 def test_canonical_duplicates_conflicts_and_canaries_are_not_staged(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -26,8 +28,14 @@ def test_canonical_duplicates_conflicts_and_canaries_are_not_staged(
     assert duplicate["written"] == 0
     assert not (tmp_path / "new_results.jsonl").exists()
 
-    conflict = {**canonical, "results": {"accuracy": 0.7}}
-    other_conflict = {**canonical, "results": {"accuracy": 0.6}}
+    conflict = {
+        **canonical,
+        "evaluation_results": [{"label": "accuracy", "score": 0.7}],
+    }
+    other_conflict = {
+        **canonical,
+        "evaluation_results": [{"label": "accuracy", "score": 0.6}],
+    }
     github.comments = [
         {"id": 2, "body": json.dumps(conflict)},
         {"id": 3, "body": json.dumps(other_conflict)},
@@ -121,15 +129,17 @@ def _issue() -> dict[str, object]:
 
 def _record(*, validation: bool = False, few_shot: bool = False) -> dict[str, object]:
     return {
+        "schema_version": "1.0",
         "model_info": {"id": "org/model@revision"},
         "eval_library": {
             "additional_details": {
                 "dataset": "danish-test",
                 "validation_split": validation,
                 "few_shot": few_shot,
-            }
+            },
+            "version": "1.0.0",
         },
-        "results": {"accuracy": 0.8},
+        "evaluation_results": [{"label": "accuracy", "score": 0.8}],
     }
 
 
@@ -175,9 +185,6 @@ def test_collects_json_attachments_and_ignores_ordinary_links(
 ) -> None:
     """Download result attachments while ignoring unrelated links."""
     record = _record()
-    record.pop("results")
-    record["schema_version"] = 1
-    record["evaluation_results"] = [{"label": "accuracy", "score": 0.8}]
     body = "See https://example.com/model-card and https://github.com/org/repo/blob/main/result.json"
     github = GitHub(issue=_issue(), comments=[{"id": 3, "body": body}])
     _configure(monkeypatch, github)
@@ -199,6 +206,12 @@ def test_collects_json_attachments_and_ignores_ordinary_links(
     assert report["ok"] is True
     assert report["written"] == 1
     assert report["provenance"][0]["source"].endswith("result.json")
+    staged_record = json.loads((tmp_path / "new_results.jsonl").read_text())
+    additional = staged_record["model_info"].setdefault("additional_details", {})
+    additional.update(
+        commercially_licensed=False, open=True, trained_from_scratch=False
+    )
+    validate_eee_record(record=staged_record)
 
 
 class AttachmentResponse(io.BytesIO):
@@ -237,6 +250,42 @@ def test_excluded_comment_models_are_skipped_and_existing_excluded_staging_block
     assert blocked["ok"] is False
     assert "org/model" in blocked["errors"][0]
     assert staging.read_bytes() == original
+
+
+def test_final_io_window_preserves_concurrent_append_and_replacement(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Never overwrite edits or a replacement arriving after the append starts."""
+    initial = _record()
+    staging = tmp_path / "new_results.jsonl"
+    staging.write_text(json.dumps(initial))
+    candidate = _record(few_shot=True)
+    github = GitHub(issue=_issue(), comments=[{"id": 2, "body": json.dumps(candidate)}])
+    _configure(monkeypatch, github)
+    actual_fsync = harvest.os.fsync
+    concurrent = {"mode": "append"}
+
+    def final_io(fd: int) -> None:
+        """Inject an uncooperative filesystem change at the durable-write point."""
+        actual_fsync(fd)
+        if concurrent["mode"] == "append":
+            with staging.open("ab") as stream:
+                stream.write(b"manual concurrent bytes\n")
+        else:
+            replacement = tmp_path / "replacement.jsonl"
+            replacement.write_bytes(b"replacement preserved\n")
+            replacement.replace(staging)
+
+    monkeypatch.setattr(harvest.os, "fsync", final_io)
+    appended = harvest.collect_results(write=True, repo_root=tmp_path)
+    assert appended["ok"] is True
+    assert staging.read_bytes().endswith(b"manual concurrent bytes\n")
+
+    concurrent["mode"] = "replace"
+    github.comments = [{"id": 3, "body": json.dumps(_record(validation=True))}]
+    replaced = harvest.collect_results(write=True, repo_root=tmp_path)
+    assert replaced["ok"] is False
+    assert staging.read_bytes() == b"replacement preserved\n"
 
 
 def test_invalid_attachment_and_unsafe_result_url_block_all_writes(
@@ -360,6 +409,23 @@ def test_invalid_selected_issue_and_malformed_candidate_fail_closed(
     github.comments = [{"id": 4, "body": '{"model_info": broken'}]
     malformed = harvest.collect_results(repo_root=tmp_path)
     assert malformed["ok"] is False
+    assert not (tmp_path / "new_results.jsonl").exists()
+
+
+def test_legacy_results_shape_is_not_staged(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reject unsupported legacy records instead of treating them as EEE input."""
+    legacy = _record()
+    legacy.pop("schema_version")
+    legacy.pop("evaluation_results")
+    legacy["results"] = {"accuracy": 0.8}
+    github = GitHub(issue=_issue(), comments=[{"id": 1, "body": json.dumps(legacy)}])
+    _configure(monkeypatch, github)
+
+    report = harvest.collect_results(write=True, repo_root=tmp_path)
+
+    assert report["ok"] is False
     assert not (tmp_path / "new_results.jsonl").exists()
 
 

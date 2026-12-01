@@ -91,6 +91,7 @@ export function createResultsWorkflow({
   const observedSubmissions = new Set();
   const decisions = new Map();
   const submissionModels = new Map();
+  const durableRejectedModels = new Set();
   let lastShown = new Map();
   let listedSubmissions = new Set();
   let findings = [];
@@ -176,6 +177,7 @@ export function createResultsWorkflow({
   }
 
   async function harvest(write) {
+    await refreshDurableRejections();
     if (decisionUncertain)
       throw new Error("Comment harvest is blocked by an uncertain review decision.");
     const excluded = excludedReviewModels();
@@ -513,6 +515,7 @@ export function createResultsWorkflow({
   }
 
   async function reviewList() {
+    await refreshDurableRejections();
     const result = await checked("uv", [
       "run",
       "python",
@@ -899,6 +902,7 @@ export function createResultsWorkflow({
         "List and show every pending submission before confirming review.",
       );
     if (current.prompt_kind === "external-review" && input.answer === "yes") {
+      await refreshDurableRejections();
       const excluded = excludedReviewModels();
       if (excluded.unknown.length)
         throw new Error(
@@ -1142,9 +1146,37 @@ export function createResultsWorkflow({
     };
   }
 
+  async function refreshDurableRejections() {
+    const result = await checked("uv", [
+      "run",
+      "python",
+      "src/scripts/review_volunteer_results.py",
+      "--no-colour",
+      "excluded-models",
+    ]);
+    let modelIds;
+    try {
+      modelIds = JSON.parse(result.stdout);
+    } catch {
+      throw new Error("Review exclusions did not return valid JSON.");
+    }
+    if (
+      !Array.isArray(modelIds) ||
+      modelIds.some((model) => typeof model !== "string" || !model.trim())
+    )
+      throw new Error("Review exclusions returned an invalid model inventory.");
+    durableRejectedModels.clear();
+    for (const model of modelIds) {
+      const normalized = exclusionModelId(model);
+      if (!normalized)
+        throw new Error("Review exclusions contained an invalid model ID.");
+      durableRejectedModels.add(normalized);
+    }
+  }
+
   function excludedReviewModels() {
     const ids = new Set([...observedSubmissions, ...decisions.keys()]);
-    const models = new Set();
+    const models = new Set(durableRejectedModels);
     const unknown = [];
     for (const sid of ids) {
       if (decisions.get(sid)?.outcome === "accepted") continue;
