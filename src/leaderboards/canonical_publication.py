@@ -16,10 +16,12 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import hf_xet
+from tqdm.auto import tqdm
 
 from euroeval.numeric_model_metadata import positive_context_length, positive_integer
 
 from .contamination_canary import is_canary_record
+from .progress import action_progress
 from .result_conflicts import (
     POLICY_VERSION,
     ConflictChoice,
@@ -31,6 +33,7 @@ from .result_identity import ResultIdentity, identity_from_eee_record, identity_
 
 DEFAULT_BUCKET = "EuroEval/results"
 _COMPARISON_BATCH_SIZE = 500
+_METADATA_BATCH_SIZE = 1000
 logger = logging.getLogger(__name__)
 
 
@@ -804,7 +807,9 @@ class PublicationSession:
                 }
             )
         missing_archives: list[tuple[str, bytes, bytes | None]] = []
-        for path, content in archives.items():
+        for path, content in tqdm(
+            archives.items(), desc="Verifying history archives", unit="file"
+        ):
             if archived[path] is None:
                 missing_archives.append((path, content, None))
             elif archived[path] != content:
@@ -857,26 +862,27 @@ class PublicationSession:
             return None
         requested_paths = set(paths)
         try:
-            entries = [
-                entry
-                for start in range(0, len(paths), _COMPARISON_BATCH_SIZE)
-                for entry in method(
-                    self.bucket,
-                    paths[start : start + _COMPARISON_BATCH_SIZE],
-                    token=self.publisher.token,
-                )
-            ]
             fingerprints: dict[str, str] = {}
-            for entry in entries:
-                path = getattr(entry, "path", None)
-                fingerprint = getattr(entry, "xet_hash", None)
-                if not isinstance(path, str) or path not in requested_paths:
-                    return None
-                if not isinstance(fingerprint, str) or not fingerprint:
-                    return None
-                if path in fingerprints:
-                    return None
-                fingerprints[path] = fingerprint
+            batches = range(0, len(paths), _METADATA_BATCH_SIZE)
+            with action_progress(description="Comparing bucket metadata"):
+                for start in batches:
+                    entries = method(
+                        self.bucket,
+                        paths[start : start + _METADATA_BATCH_SIZE],
+                        token=self.publisher.token,
+                    )
+                    for entry in tqdm(
+                        entries, desc="Comparing bucket metadata", unit="file"
+                    ):
+                        path = getattr(entry, "path", None)
+                        fingerprint = getattr(entry, "xet_hash", None)
+                        if not isinstance(path, str) or path not in requested_paths:
+                            return None
+                        if not isinstance(fingerprint, str) or not fingerprint:
+                            return None
+                        if path in fingerprints:
+                            return None
+                        fingerprints[path] = fingerprint
             return fingerprints
         except Exception:
             return None
@@ -1306,7 +1312,8 @@ class PublicationSession:
                 If ownership, preconditions or output verification fail.
         """
         receipts = receipts or {}
-        for start in range(0, len(writes), _COMPARISON_BATCH_SIZE):
+        batches = range(0, len(writes), _COMPARISON_BATCH_SIZE)
+        for start in tqdm(batches, desc="Publishing and verifying", unit="batch"):
             batch = writes[start : start + _COMPARISON_BATCH_SIZE]
             paths = [path for path, _, _ in batch]
             expected_fingerprints = self._hash_bytes(

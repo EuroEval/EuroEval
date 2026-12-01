@@ -18,6 +18,7 @@ from typing import TypedDict
 from dotenv import load_dotenv
 from huggingface_hub import BucketFile, HfApi, list_bucket_tree
 from huggingface_hub.errors import HfHubHTTPError
+from tqdm.auto import tqdm
 
 from .canonical_publication import BucketApi, CanonicalPublisher
 from .constants import HF_RESULTS_BUCKET, RESULTS_DIR
@@ -330,17 +331,13 @@ def download_missing_bucket_files() -> int:
         manifest = {}
 
     logger.info(f"Listing bucket {HF_RESULTS_BUCKET} to find changed files...")
-    entries: list[BucketFile] = [
-        entry
-        for entry in api.list_bucket_tree(
-            HF_RESULTS_BUCKET, recursive=True, token=hf_token
-        )
-        if isinstance(entry, BucketFile)
-    ]
     root = RESULTS_DIR.resolve()
     to_download: list[tuple[BucketFile, Path]] = []
     next_manifest: dict[str, str] = {}
-    for entry in entries:
+    entries = api.list_bucket_tree(HF_RESULTS_BUCKET, recursive=True, token=hf_token)
+    for entry in tqdm(entries, desc="Listing results bucket", unit="file"):
+        if not isinstance(entry, BucketFile):
+            continue
         relative_path = Path(entry.path)
         if (
             relative_path.is_absolute()
