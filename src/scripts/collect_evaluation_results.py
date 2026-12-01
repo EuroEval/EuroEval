@@ -973,7 +973,6 @@ def upload_results_to_hf(
     _validate_paths(existing)
     checkpoint_records, checkpoint_sources = _checkpoint_publication_inputs(
         pending_lines=pending_lines,
-        new_results_path=new_results_path,
         existing=existing,
         source_bytes=source_bytes,
         decisions=decisions,
@@ -1005,7 +1004,16 @@ def upload_results_to_hf(
             "\n".join(staged) + ("\n" if staged else ""), encoding="utf-8"
         )
     # === MUTATE PHASE: only after validation and evidence checkpoint ===
-    records_written, records_unchanged = _write_changed_records(existing=existing)
+    records_to_write = existing
+    if publication_identities is not None:
+        records_to_write = {
+            identity: record
+            for identity, record in existing.items()
+            if identity in publication_identities
+        }
+    records_written, records_unchanged = _write_changed_records(
+        existing=records_to_write
+    )
 
     # Remove stale ROOT-level RESULTS_DIR/*.jsonl artefacts
     _cleanup_stale_artefacts()
@@ -1076,7 +1084,6 @@ def _assert_review_predecessors(
 def _checkpoint_publication_inputs(
     *,
     pending_lines: list[str] | None,
-    new_results_path: Path,
     existing: dict[ResultIdentity, dict],
     source_bytes: dict[ResultIdentity, bytes],
     decisions: list[ConflictDecision],
@@ -1085,31 +1092,23 @@ def _checkpoint_publication_inputs(
 
     Args:
         pending_lines: Staged records supplied by the collector, if available.
-        new_results_path: Staging file used by standalone callers.
         existing: Reconciled local result records.
         source_bytes: Exact bytes observed before local mutation.
         decisions: Explicit conflict decisions requiring evidence.
 
     Returns:
-        Candidate bytes and matching predecessor bytes for only staged identities.
+        Candidate bytes and matching predecessor bytes for every identity that
+        the caller may mutate.
     """
     identities = {decision.evidence.identity for decision in decisions}
-    lines = pending_lines
-    if lines is None:
-        lines = (
-            new_results_path.read_text(encoding="utf-8").splitlines()
-            if new_results_path.exists()
-            else []
+    if pending_lines is None:
+        # Standalone publication may rewrite any loaded record, so checkpoint every
+        # possible candidate rather than relying on a staging-file subset.
+        identities.update(existing)
+    else:
+        identities.update(
+            _staged_result_identities(lines=pending_lines, decisions=decisions)
         )
-    for line in lines:
-        if not line.strip():
-            continue
-        try:
-            identity = _extract_identity_key(json.loads(line))
-        except (json.JSONDecodeError, TypeError, ValueError):
-            continue
-        if identity is not None:
-            identities.add(identity)
 
     records = [
         json.dumps(existing[identity], separators=(",", ":")).encode("utf-8")
@@ -1122,6 +1121,31 @@ def _checkpoint_publication_inputs(
         if identity in source_bytes
     }
     return records, sources
+
+
+def _staged_result_identities(
+    *, lines: list[str], decisions: list[ConflictDecision]
+) -> set[ResultIdentity]:
+    """Return identities named by staged lines or explicit conflict evidence.
+
+    Args:
+        lines: Staged JSONL records requested for publication.
+        decisions: Explicit decisions that must retain retry evidence.
+
+    Returns:
+        The staged and decision-bound result identities.
+    """
+    identities = {decision.evidence.identity for decision in decisions}
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            identity = _extract_identity_key(json.loads(line))
+        except (json.JSONDecodeError, TypeError, ValueError):
+            continue
+        if identity is not None:
+            identities.add(identity)
+    return identities
 
 
 def _extract_identity_key(result: dict) -> ResultIdentity | None:
@@ -1291,31 +1315,6 @@ def _process_new_results(
             logger.warning(f"Skipping invalid JSON line: {line[:80]}...")
     existing.clear()
     existing.update(merged)
-
-
-def _staged_result_identities(
-    *, lines: list[str], decisions: list[ConflictDecision]
-) -> set[ResultIdentity]:
-    """Return identities named by staged lines or explicit conflict evidence.
-
-    Args:
-        lines: Staged JSONL records requested for publication.
-        decisions: Explicit decisions that must retain retry evidence.
-
-    Returns:
-        The staged and decision-bound result identities.
-    """
-    identities = {decision.evidence.identity for decision in decisions}
-    for line in lines:
-        if not line.strip():
-            continue
-        try:
-            identity = _extract_identity_key(json.loads(line))
-        except (json.JSONDecodeError, TypeError, ValueError):
-            continue
-        if identity is not None:
-            identities.add(identity)
-    return identities
 
 
 def _upload_to_bucket(

@@ -730,6 +730,49 @@ def test_main_pauses_before_harvesting(monkeypatch: pytest.MonkeyPatch) -> None:
     assert callback(force=False) is None
 
 
+def test_pending_upload_leaves_unrelated_alias_for_full_retry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Unstaged aliases stay untouched until their predecessor is checkpointed."""
+    results_dir = tmp_path / "results"
+    alias_record = _ranked_collector_record()
+    alias_identity = identity_from_eee_record(alias_record)
+    canonical_path = results_dir / identity_to_path(alias_identity)
+    canonical_path.parent.mkdir(parents=True)
+    original = (json.dumps(alias_record, indent=2) + "\n").encode()
+    canonical_path.write_bytes(original)
+
+    richer_alias = json.loads(json.dumps(alias_record))
+    richer_alias["model_info"]["additional_details"] = {"open": True}
+    alias_path = results_dir / "unrelated" / "alias.json"
+    alias_path.parent.mkdir()
+    alias_path.write_text(json.dumps(richer_alias), encoding="utf-8")
+
+    pending = _ranked_collector_record()
+    pending["model_info"] = {"id": "other/model"}
+    staging = tmp_path / "staged.jsonl"
+    staging.write_text(json.dumps(pending), encoding="utf-8")
+    monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results_dir)
+    _enable_real_collector_publisher(monkeypatch=monkeypatch, tmp_path=tmp_path)
+    FakeHfApi.objects = {identity_to_path(alias_identity).as_posix(): original}
+
+    assert collect_evaluation_results.upload_results_to_hf(
+        new_results_path=staging, pending_lines=[json.dumps(pending)]
+    )
+    assert canonical_path.read_bytes() == original
+
+    full_staging = tmp_path / "full.jsonl"
+    full_staging.write_text("", encoding="utf-8")
+    assert collect_evaluation_results.upload_results_to_hf(
+        new_results_path=full_staging
+    )
+    history = f"_history/{hashlib.sha256(original).hexdigest()}.bin"
+    assert FakeHfApi.objects[history] == original
+    assert json.loads(FakeHfApi.objects[identity_to_path(alias_identity).as_posix()])[
+        "model_info"
+    ]["additional_details"] == {"open": True}
+
+
 @pytest.mark.parametrize("exception", [EOFError, KeyboardInterrupt])
 def test_preflight_cancellation_stops_before_staging(
     monkeypatch: pytest.MonkeyPatch, exception: type[BaseException]
