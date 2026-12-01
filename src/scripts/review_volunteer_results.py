@@ -51,6 +51,9 @@ def main(argv: list[str] | None = None) -> int:
         if arguments.command in {"approve", "reject"} and not reviewer:
             raise ReviewError("Set --reviewer or GITHUB_ACTOR to a verified login")
         service = reviewer_from_environment()
+        if arguments.command == "excluded-models":
+            print(json.dumps(service.list_rejected_models()))
+            return 0
         if arguments.command == "list":
             submissions = (
                 service.list_submissions()
@@ -348,6 +351,10 @@ def _parser() -> argparse.ArgumentParser:
         help="Verified maintainer GitHub login (defaults to GITHUB_ACTOR).",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers.add_parser(
+        "excluded-models",
+        help="Print verified durable rejected model IDs as JSON (read-only).",
+    )
     listing = subparsers.add_parser(
         "list", help="List pending staged manifests (use --all for history)."
     )

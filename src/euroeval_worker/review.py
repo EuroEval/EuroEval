@@ -1740,6 +1740,49 @@ class VolunteerReviewer:
             )
             return False
 
+    def list_rejected_models(self) -> list[str]:
+        """Return models with a durable, verified rejected decision.
+
+        This read-only operation revalidates every decision artifact against its
+        staged manifest and refuses to infer a decision from missing evidence.
+
+        Returns:
+            Unique model IDs for verified rejected submissions.
+
+        Raises:
+            ReviewError: If durable review evidence is malformed or uncertain.
+        """
+        decision_paths = self.store.list_all_decisions()
+        by_submission: dict[str, list[str]] = {}
+        prefix = f"{_DECISION_PREFIX}/"
+        for path in decision_paths:
+            remainder = path.removeprefix(prefix)
+            submission_id = remainder.split("/", 1)[0].removesuffix(".json")
+            if not submission_id or remainder == path:
+                raise ReviewError("Decision inventory contains an invalid path")
+            by_submission.setdefault(submission_id, []).append(path)
+
+        rejected_models: set[str] = set()
+        for submission_id, paths in by_submission.items():
+            report = self._show(submission_id=submission_id, decision_paths=paths)
+            decisions = _existing_decisions(
+                store=self.store, report=report, outcome=None, decision_paths=paths
+            )
+            if not decisions:
+                continue
+            if not self._has_terminal_decision(
+                submission_id=submission_id,
+                issue_number=report.issue_number,
+                decision_paths=paths,
+            ):
+                raise ReviewError(
+                    f"Submission {submission_id} has an uncertain durable decision"
+                )
+            decision = load_object(content=decisions[0][1], context=decisions[0][0])
+            if decision.get("outcome") == "rejected":
+                rejected_models.add(report.model_id)
+        return sorted(rejected_models)
+
     def list_submissions(self) -> list[tuple[str, int, str, str]]:
         """Return all durable manifest summaries, including historical ones.
 

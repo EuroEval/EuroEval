@@ -935,6 +935,31 @@ def test_decision_persistence_failure_prevents_canonical_write() -> None:
     assert broker_calls == []
 
 
+@pytest.mark.parametrize(
+    ("outcome", "expected"), [("rejected", ["org/model"]), ("accepted", [])]
+)
+def test_durable_model_inventory_includes_only_verified_rejections(
+    outcome: str, expected: list[str]
+) -> None:
+    """The public inventory derives exclusions only from rejected artifacts."""
+    api, reviewer, _ = _reviewer()
+    _store_decision(api=api, decision=_decision_for(reviewer=reviewer, outcome=outcome))
+
+    assert reviewer.list_rejected_models() == expected
+
+
+def test_durable_rejected_model_inventory_fails_closed_on_collisions() -> None:
+    """Conflicting durable decisions cannot produce a trusted exclusion list."""
+    api, reviewer, _ = _reviewer()
+    _store_decision(api=api, decision=_decision_for(reviewer=reviewer))
+    _store_decision(
+        api=api, decision=_decision_for(reviewer=reviewer, outcome="rejected")
+    )
+
+    with pytest.raises(ReviewError, match="Conflicting decision"):
+        reviewer.list_rejected_models()
+
+
 def test_existing_decision_is_authoritative_after_reservation_expiry() -> None:
     """A same-outcome retry does not rewrite broker-bound decision metadata."""
     reservations: list[str] = []
