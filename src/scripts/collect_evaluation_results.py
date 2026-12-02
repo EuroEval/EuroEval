@@ -79,7 +79,10 @@ from leaderboards.leaderboard_visibility import (
 )
 from leaderboards.progress import action_progress
 from leaderboards.queue_parsing import extract_model_id
-from leaderboards.result_conflict_prompt import resolve_result_interactively
+from leaderboards.result_conflict_prompt import (
+    collect_model_conflicts,
+    resolve_result_interactively,
+)
 from leaderboards.result_conflicts import (
     ConflictChoice,
     ConflictDecision,
@@ -979,8 +982,14 @@ def upload_results_to_hf(
     decisions: list[ConflictDecision] = []
     try:
         model_choices: dict[str, ConflictChoice] = {}
+        conflict_inventory = _collect_model_conflicts(
+            lines=pending_lines, source_path=new_results_path
+        )
         existing = _load_existing_results(
-            sources=source_bytes, decisions=decisions, model_choices=model_choices
+            sources=source_bytes,
+            decisions=decisions,
+            model_choices=model_choices,
+            model_conflicts=conflict_inventory,
         )
 
         _assert_review_predecessors(
@@ -997,6 +1006,7 @@ def upload_results_to_hf(
             lines=pending_lines,
             accepted_results=accepted_results,
             model_choices=model_choices,
+            model_conflicts=conflict_inventory,
         )
     except (UnresolvedResultConflictError, ValueError) as error:
         logger.error("Result collection aborted: %s", error)
@@ -1287,10 +1297,57 @@ def _cleanup_stale_artefacts() -> None:
             logger.info(f"Removed stale artefact {jsonl_file}")
 
 
+def _collect_model_conflicts(
+    *, lines: list[str] | None, source_path: Path
+) -> dict[str, list[tuple[dict, dict]]]:
+    """Inventory every local and incoming contender before prompting.
+
+    Args:
+        lines: Incoming JSONL lines already harvested, or None to read the staging file.
+        source_path: Staging file used when incoming lines are not supplied.
+
+    Returns:
+        Unresolved identity examples grouped by model for bounded prompts.
+    """
+    contenders: dict[ResultIdentity, list[dict]] = {}
+    for path in sorted(RESULTS_DIR.glob("*/*.json")):
+        try:
+            record = json.loads(path.read_bytes())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if is_canary_record(record):
+            continue
+        identity = _extract_identity_key(record)
+        if identity:
+            contenders.setdefault(identity, []).append(record)
+
+    if lines is None:
+        if not source_path.exists():
+            incoming_lines: list[str] = []
+        else:
+            incoming_lines = source_path.read_text(encoding="utf-8").splitlines()
+    else:
+        incoming_lines = lines
+    for line in incoming_lines:
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if is_canary_record(record):
+            continue
+        identity = _extract_identity_key(record)
+        if identity:
+            contenders.setdefault(identity, []).append(record)
+    return collect_model_conflicts(contenders=contenders)
+
+
 def _load_existing_results(
     sources: dict[ResultIdentity, bytes],
     decisions: list[ConflictDecision],
     model_choices: dict[str, ConflictChoice] | None = None,
+    model_conflicts: dict[str, list[tuple[dict, dict]]] | None = None,
 ) -> dict[ResultIdentity, dict]:
     """Load existing results and capture exact predecessor bytes in one pass.
 
@@ -1298,6 +1355,7 @@ def _load_existing_results(
         sources: Output mapping for canonical or winning alias bytes.
         decisions: Collected explicit choices for durable publication.
         model_choices: Explicit model-wide conflict choices reused for this collection.
+        model_conflicts: Complete conflict inventory for bounded model prompts.
 
     Returns:
         Dictionary mapping identity to record.
@@ -1343,6 +1401,7 @@ def _load_existing_results(
                 current_bytes=winning_sources[identity],
                 candidate_bytes=content,
                 model_choices=model_choices,
+                model_conflicts=(model_conflicts or {}).get(identity[0]),
             )
             decisions.append(decision)
         if decision.selected.value == "incoming" or (
@@ -1364,6 +1423,7 @@ def _process_new_results(
     lines: list[str] | None = None,
     accepted_results: dict[ResultIdentity, str] | None = None,
     model_choices: dict[str, ConflictChoice] | None = None,
+    model_conflicts: dict[str, list[tuple[dict, dict]]] | None = None,
 ) -> None:
     """Process new results from JSONL file and merge into existing.
 
@@ -1376,6 +1436,7 @@ def _process_new_results(
         lines (optional): Already harvested lines replacing the on-disk staging file.
         accepted_results (optional): Exact incoming records already chosen by the owner.
         model_choices (optional): Explicit model-wide choices reused from local aliases.
+        model_conflicts (optional): Complete conflict inventory for bounded prompts.
 
     """
     if lines is None and not new_results_path.exists():
@@ -1426,6 +1487,7 @@ def _process_new_results(
                         current_bytes=current_bytes,
                         candidate_bytes=candidate_bytes,
                         model_choices=model_choices,
+                        model_conflicts=(model_conflicts or {}).get(identity[0]),
                     )
                     if decisions is not None:
                         decisions.append(decision)
