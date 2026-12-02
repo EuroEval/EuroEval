@@ -407,17 +407,21 @@ def test_scandeval_make_target_builds_wheel_with_both_cli_modules(
     assert upload_log.read_text(encoding="utf-8").strip() == "intercepted"
 
     runtime_env = tmp_path / "runtime-env"
-    subprocess.run([sys.executable, "-m", "venv", str(runtime_env)], check=True)
+    subprocess.run(
+        [sys.executable, "-m", "venv", str(runtime_env)], check=True, timeout=120
+    )
     runtime_python = runtime_env / "bin/python"
     runtime_site = subprocess.run(
         [
             str(runtime_python),
+            "-I",
             "-c",
             "import sysconfig; print(sysconfig.get_paths()['purelib'])",
         ],
         capture_output=True,
         text=True,
         check=True,
+        timeout=120,
     ).stdout.strip()
     runtime_site_path = Path(runtime_site)
     prepared_site = Path(sysconfig.get_paths()["purelib"])
@@ -430,14 +434,25 @@ def test_scandeval_make_target_builds_wheel_with_both_cli_modules(
         if not destination.exists():
             destination.symlink_to(dependency, target_is_directory=dependency.is_dir())
     subprocess.run(
-        [str(runtime_python), "-m", "pip", "install", "--no-deps", str(wheel)],
+        [
+            str(runtime_python),
+            "-I",
+            "-m",
+            "pip",
+            "install",
+            "--no-index",
+            "--no-deps",
+            str(wheel),
+        ],
         capture_output=True,
         text=True,
         check=True,
+        timeout=120,
     )
     runtime_check = subprocess.run(
         [
             str(runtime_python),
+            "-I",
             "-c",
             "import importlib.metadata as m; "
             "assert m.version('ScandEval') == '1.2.3'; "
@@ -447,21 +462,25 @@ def test_scandeval_make_target_builds_wheel_with_both_cli_modules(
         capture_output=True,
         text=True,
         check=False,
+        timeout=120,
     )
     assert runtime_check.returncode == 0, runtime_check.stderr
     subprocess.run(
         [
             str(runtime_python),
+            "-I",
             "-c",
             "import euroeval; assert euroeval.__version__ == '1.2.3'",
         ],
         check=True,
+        timeout=120,
         capture_output=True,
         text=True,
     )
     subprocess.run(
-        [str(runtime_env / "bin/scandeval"), "--help"],
+        [str(runtime_python), "-I", str(runtime_env / "bin/scandeval"), "--help"],
         check=True,
+        timeout=120,
         capture_output=True,
         text=True,
     )
