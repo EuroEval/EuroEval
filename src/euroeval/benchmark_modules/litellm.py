@@ -970,6 +970,8 @@ class LiteLLMModel(BenchmarkModule):
         # If the outputs are empty, convert them to exceptions
         if all(
             not isinstance(response, Exception)
+            and bool(response.choices)
+            and isinstance(response.choices[0], litellm.Choices)
             and response.choices[0].message.content == "{}"
             for response in responses
         ):
@@ -1048,9 +1050,16 @@ class LiteLLMModel(BenchmarkModule):
             if successes and detect_reasoning_content:
                 _, successful_content = successes[0]
                 if self.generative_type != GenerativeType.REASONING:
-                    successful_message = successful_content.choices[0].message
+                    successful_choices = successful_content.choices
+                    if successful_choices and isinstance(
+                        successful_choices[0], litellm.Choices
+                    ):
+                        successful_message = successful_choices[0].message
+                    else:
+                        successful_message = None
                     if (
-                        hasattr(successful_message, "reasoning_content")
+                        successful_message is not None
+                        and hasattr(successful_message, "reasoning_content")
                         and successful_message.reasoning_content is not None
                     ):
                         self.buffer["uses_reasoning_content"] = True
@@ -1883,7 +1892,7 @@ class LiteLLMModel(BenchmarkModule):
                 if self.generative_type == GenerativeType.REASONING
                 else dataset_config.max_generated_tokens
             ),
-            stop=[],
+            stop=(["\n\n"] if self.generative_type == GenerativeType.BASE else []),
             temperature=0.0,
             seed=4242,
             api_key=self.benchmark_config.api_key,
