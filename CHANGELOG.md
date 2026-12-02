@@ -7,6 +7,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v18.5.0] - 2026-12-02
+
 ### Added
 
 - Added documented context-length, release-date and reasoning metadata for GPT-6.2 Sol
