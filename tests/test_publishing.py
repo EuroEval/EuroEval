@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 import zipfile
 from pathlib import Path
 
@@ -404,6 +405,67 @@ def test_scandeval_make_target_builds_wheel_with_both_cli_modules(
         assert "euroeval = euroeval.cli:benchmark" in entry_points
         assert "euroeval-worker = euroeval_worker.cli:main" in entry_points
     assert upload_log.read_text(encoding="utf-8").strip() == "intercepted"
+
+    runtime_env = tmp_path / "runtime-env"
+    subprocess.run([sys.executable, "-m", "venv", str(runtime_env)], check=True)
+    runtime_python = runtime_env / "bin/python"
+    runtime_site = subprocess.run(
+        [
+            str(runtime_python),
+            "-c",
+            "import sysconfig; print(sysconfig.get_paths()['purelib'])",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    runtime_site_path = Path(runtime_site)
+    prepared_site = Path(sysconfig.get_paths()["purelib"])
+    for dependency in prepared_site.iterdir():
+        if dependency.name.lower().startswith(("euroeval", "scandeval")):
+            continue
+        if dependency.suffix == ".pth":
+            continue
+        destination = runtime_site_path / dependency.name
+        if not destination.exists():
+            destination.symlink_to(dependency, target_is_directory=dependency.is_dir())
+    subprocess.run(
+        [str(runtime_python), "-m", "pip", "install", "--no-deps", str(wheel)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    runtime_check = subprocess.run(
+        [
+            str(runtime_python),
+            "-c",
+            "import importlib.metadata as m; "
+            "assert m.version('ScandEval') == '1.2.3'; "
+            "assert not any(d.metadata['Name'].lower() == 'euroeval' "
+            "for d in m.distributions())",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert runtime_check.returncode == 0, runtime_check.stderr
+    subprocess.run(
+        [
+            str(runtime_python),
+            "-c",
+            "import euroeval; assert euroeval.__version__ == '1.2.3'",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        [str(runtime_env / "bin/scandeval"), "--help"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
     assert project_file.read_bytes() == original_project
     assert (tmp_path / "src/euroeval").is_dir()
     assert (tmp_path / "src/euroeval_worker").is_dir()

@@ -76,7 +76,10 @@ block_terminal_output()
 
 
 # Fetches the version of the package as defined in pyproject.toml
-__version__ = importlib.metadata.version("euroeval")
+try:
+    __version__ = importlib.metadata.version("euroeval")
+except importlib.metadata.PackageNotFoundError:
+    __version__ = importlib.metadata.version("scandeval")
 
 
 # Loads environment variables
