@@ -381,6 +381,31 @@ def test_invalid_attachment_and_unsafe_result_url_block_all_writes(
     assert not (tmp_path / "new_results.jsonl").exists()
 
 
+def test_invalid_identity_is_blocked_but_null_canary_is_not_staged(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reject absent identity flags while excluding explicit-null canaries."""
+    canary = _record()
+    eval_library = canary["eval_library"]
+    assert isinstance(eval_library, dict)
+    details = eval_library["additional_details"]
+    assert isinstance(details, dict)
+    details["dataset"] = "contamination-canary-export"
+    details["validation_split"] = None
+    details["few_shot"] = None
+    github = GitHub(issue=_issue(), comments=[{"id": 1, "body": json.dumps(canary)}])
+    _configure(monkeypatch, github)
+
+    canary_report = harvest.collect_results(repo_root=tmp_path)
+    assert canary_report["ok"] is True
+    assert canary_report["records"] == 0
+
+    del details["few_shot"]
+    invalid_report = harvest.collect_results(repo_root=tmp_path)
+    assert invalid_report["ok"] is False
+    assert not (tmp_path / "new_results.jsonl").exists()
+
+
 def test_invalid_identity_staging_and_deleted_staging_fail_closed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -459,6 +484,51 @@ def test_legacy_results_shape_is_not_staged(
 
     assert report["ok"] is False
     assert not (tmp_path / "new_results.jsonl").exists()
+
+
+def test_nullable_identity_and_historical_sibling_records_are_skipped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Accept explicit nullable identities and skip enriched canonical records."""
+    base = _record()
+    eval_library = base["eval_library"]
+    assert isinstance(eval_library, dict)
+    details = eval_library["additional_details"]
+    assert isinstance(details, dict)
+    details["validation_split"] = None
+    details["few_shot"] = None
+    serialized = json.dumps(base)
+    results = tmp_path / "results" / "org_model"
+    results.mkdir(parents=True)
+    (results / "requested.json").write_text(json.dumps(base))
+    sibling = _record()
+    sibling["model_info"] = {"id": "org/sibling@revision"}
+    sibling["extra_metadata"] = {"licence": "open"}
+    (results / "sibling.json").write_text(json.dumps(sibling))
+    github = GitHub(
+        issue=_issue(),
+        comments=[
+            {"id": 1, "body": serialized},
+            {"id": 2, "body": json.dumps(sibling)},
+        ],
+    )
+    _configure(monkeypatch, github)
+
+    report = harvest.collect_results(write=True, repo_root=tmp_path)
+
+    assert report["ok"] is True
+    assert report["staged"] == 0
+    assert report["duplicates"] == 2
+    assert not (tmp_path / "new_results.jsonl").exists()
+
+    changed_sibling = {
+        **sibling,
+        "evaluation_results": [{"label": "accuracy", "score": 0.9}],
+    }
+    github.comments = [{"id": 3, "body": json.dumps(changed_sibling)}]
+    changed_report = harvest.collect_results(repo_root=tmp_path)
+    assert changed_report["ok"] is False
+    assert "does not match issue model" in str(changed_report["errors"])
 
 
 def test_paginated_comments_are_harvested_and_invalid_metadata_blocks_writes(
