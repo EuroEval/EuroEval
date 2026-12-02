@@ -19,6 +19,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Use double-newline stop tokens for base LiteLLM completions and handle their
+  text-completion responses without chat-only assumptions.
 - Accept omitted non-required tool-call arguments when BFCL reference values mark
   omission as valid, avoiding false negatives in tool-calling accuracy.
   This was contributed by @chenyangsu ✨

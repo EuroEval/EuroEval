@@ -12,7 +12,12 @@ import pytest
 from datasets import Dataset, DatasetDict
 from litellm.exceptions import BadRequestError, UnsupportedParamsError
 from litellm.llms.deepseek.chat.transformation import DeepSeekChatConfig
-from litellm.types.utils import Choices
+from litellm.types.utils import (
+    Choices,
+    ModelResponse,
+    TextChoices,
+    TextCompletionResponse,
+)
 
 from euroeval.benchmark_modules.litellm import (
     MODEL_MAX_LENGTH_MAPPING,
@@ -2222,3 +2227,147 @@ class TestTransientParameterErrors:
             assert kwargs["response_format"] == {"type": "json_object"}
         else:
             assert "response_format" not in kwargs
+
+
+def test_base_generate_accepts_text_completion_responses(
+    model_config: ModelConfig,
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+) -> None:
+    """Base generation returns text from a real LiteLLM text completion.
+
+    Args:
+        model_config:
+            The model configuration fixture.
+        dataset_config:
+            The dataset configuration fixture.
+        benchmark_config:
+            The benchmark configuration fixture.
+    """
+    model = LiteLLMModel(
+        model_config=dataclasses.replace(model_config, model_id="openai/gpt-4o"),
+        dataset_config=dataset_config,
+        benchmark_config=dataclasses.replace(
+            benchmark_config, generative_type=GenerativeType.BASE
+        ),
+        log_metadata=False,
+        stop=["<end>"],
+    )
+
+    async def fake_text_completion(**kwargs: object) -> TextCompletionResponse:
+        """Return a real text-completion response for generation.
+
+        Args:
+            kwargs:
+                The arguments supplied to the completion request.
+
+        Returns:
+            A text-completion response.
+        """
+        return TextCompletionResponse(choices=[TextChoices(text="generated text")])
+
+    with patch(
+        target="euroeval.benchmark_modules.litellm.Router.atext_completion",
+        new=AsyncMock(side_effect=fake_text_completion),
+    ) as mock_text_completion:
+        output = model.generate(inputs={"text": ["prompt"]})
+
+    assert output.sequences == ["generated text"]
+    assert mock_text_completion.call_args.kwargs["stop"] == ["<end>"]
+
+
+def test_base_generation_kwargs_use_text_completion_stop_tokens(
+    model_config: ModelConfig,
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+) -> None:
+    """Base generation probes accept real LiteLLM text-completion responses.
+
+    Args:
+        model_config:
+            The model configuration fixture.
+        dataset_config:
+            The dataset configuration fixture.
+        benchmark_config:
+            The benchmark configuration fixture.
+    """
+    model = LiteLLMModel(
+        model_config=dataclasses.replace(model_config, model_id="openai/gpt-4o"),
+        dataset_config=dataset_config,
+        benchmark_config=dataclasses.replace(
+            benchmark_config, generative_type=GenerativeType.BASE
+        ),
+        log_metadata=False,
+    )
+
+    async def fake_text_completion(**kwargs: object) -> TextCompletionResponse:
+        """Return a real text-completion response for the probe.
+
+        Args:
+            kwargs:
+                The arguments supplied to the completion request.
+
+        Returns:
+            A text-completion response.
+        """
+        return TextCompletionResponse(choices=[TextChoices(text="Test response")])
+
+    with patch(
+        target="euroeval.benchmark_modules.litellm.Router.atext_completion",
+        new=AsyncMock(side_effect=fake_text_completion),
+    ) as mock_text_completion:
+        generation_kwargs = model.get_generation_kwargs(dataset_config=dataset_config)
+
+    assert generation_kwargs["stop"] == ["\n\n"]
+    assert mock_text_completion.call_args.kwargs["stop"] == ["\n\n"]
+
+
+@pytest.mark.parametrize(
+    "generative_type", [GenerativeType.INSTRUCTION_TUNED, GenerativeType.REASONING]
+)
+def test_chat_generation_kwargs_keep_empty_stop_tokens(
+    model_config: ModelConfig,
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+    generative_type: GenerativeType,
+) -> None:
+    """Chat generation keeps its existing empty-stop default.
+
+    Args:
+        model_config:
+            The model configuration fixture.
+        dataset_config:
+            The dataset configuration fixture.
+        benchmark_config:
+            The benchmark configuration fixture.
+        generative_type:
+            The chat generative type being tested.
+    """
+    model = LiteLLMModel(
+        model_config=dataclasses.replace(model_config, model_id="openai/gpt-4o"),
+        dataset_config=dataset_config,
+        benchmark_config=dataclasses.replace(
+            benchmark_config, generative_type=generative_type
+        ),
+        log_metadata=False,
+    )
+
+    async def fake_chat_completion(**kwargs: object) -> ModelResponse:
+        """Return a real chat-completion response for the probe.
+
+        Args:
+            kwargs:
+                The arguments supplied to the completion request.
+
+        Returns:
+            A chat-completion response.
+        """
+        return ModelResponse(choices=[Choices(message={"content": "Test response"})])
+
+    with patch(
+        target="euroeval.benchmark_modules.litellm.Router.acompletion",
+        new=AsyncMock(side_effect=fake_chat_completion),
+    ):
+        generation_kwargs = model.get_generation_kwargs(dataset_config=dataset_config)
+
+    assert generation_kwargs["stop"] == []
