@@ -1,6 +1,7 @@
 """Tests for stable-version publishing safeguards."""
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -326,39 +327,56 @@ def test_release_checks_propagate_api_and_tag_failures(
 def test_scandeval_make_target_builds_wheel_with_both_cli_modules(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Build the real ScandEval wheel and intercept its network upload."""
+    """Build ScandEval metadata without mutating the source project."""
     source = Path(__file__).parents[1]
     shutil.copy(source / "makefile", tmp_path / "makefile")
     shutil.copy(source / "pyproject.toml", tmp_path / "pyproject.toml")
     shutil.copy(source / "README.md", tmp_path / "README.md")
     shutil.copy(source / "LICENSE", tmp_path / "LICENSE")
-    (tmp_path / "src").mkdir()
-    for package in ("euroeval", "euroeval_worker"):
-        shutil.copytree(source / "src" / package, tmp_path / "src" / package)
-    project_file = tmp_path / "pyproject.toml"
-    project_file.write_text(
-        project_file.read_text(encoding="utf-8").replace(
-            'version = "18.4.0.dev"', 'version = "18.4.0"'
-        ),
-        encoding="utf-8",
+    shutil.copytree(source / "src/euroeval", tmp_path / "src/euroeval")
+    shutil.copytree(source / "src/euroeval_worker", tmp_path / "src/euroeval_worker")
+    (tmp_path / "src/scripts").mkdir()
+    shutil.copy(
+        source / "src/scripts/versioning.py", tmp_path / "src/scripts/versioning.py"
     )
+    project_file = tmp_path / "pyproject.toml"
+    original_project = project_file.read_bytes()
+    project_text = original_project.decode(encoding="utf-8")
+    project_text = re.sub(
+        r'(?m)^(version\s*=\s*)"[^"]+"$', r'\g<1>"1.2.3"', project_text, count=1
+    )
+    project_file.write_text(project_text, encoding="utf-8")
+    original_project = project_file.read_bytes()
     real_uv = shutil.which("uv")
     assert real_uv is not None
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
+    cache = subprocess.run(
+        [real_uv, "cache", "dir"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    home = tmp_path / "home"
+    fake_bin = home / ".local/bin"
+    fake_bin.mkdir(parents=True)
     upload_log = tmp_path / "uploads.txt"
     (fake_bin / "uv").write_text(
         f"#!{sys.executable}\n"
         "import os, sys\n"
         "if sys.argv[1] == 'publish':\n"
-        f"    open({str(upload_log)!r}, 'a').write(' '.join(sys.argv[2:]) + '\\\\n')\n"
+        "    if os.environ.get('ALLOW_FAKE_UPLOAD') != 'yes': raise SystemExit(91)\n"
+        f"    open({str(upload_log)!r}, 'a').write('intercepted\\n')\n"
+        "    raise SystemExit(os.environ.get('FAIL_UPLOAD') == 'yes')\n"
+        "if sys.argv[1] == 'build' and os.environ.get('FAIL_BUILD') == 'yes':\\n"
+        "    raise SystemExit(92)\\n"
         "else:\n"
         f"    os.execv({real_uv!r}, [{real_uv!r}, *sys.argv[1:]])\n",
         encoding="utf-8",
     )
     (fake_bin / "uv").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake_bin}:{Path(real_uv).parent}:/usr/bin:/bin")
-    monkeypatch.setenv("SCANDEVAL_PYPI_API_TOKEN", "fake")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", f"{fake_bin}:/usr/bin:/bin")
+    monkeypatch.setenv("UV_CACHE_DIR", cache)
+    monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", str(Path(sys.prefix)))
+    monkeypatch.setenv("UV_NO_SYNC", "1")
+    monkeypatch.setenv("SCANDEVAL_PYPI_API_TOKEN", "dummy-token")
+    monkeypatch.setenv("ALLOW_FAKE_UPLOAD", "yes")
     monkeypatch.chdir(tmp_path)
 
     result = subprocess.run(
@@ -366,20 +384,38 @@ def test_scandeval_make_target_builds_wheel_with_both_cli_modules(
     )
 
     assert result.returncode == 0, result.stderr
-    wheel = next((tmp_path / "dist/scandeval").glob("*.whl"))
+    wheel = next((tmp_path / "dist").glob("*.whl"))
     with zipfile.ZipFile(wheel) as archive:
         files = set(archive.namelist())
-        metadata = next(
+        metadata_path = next(
+            name for name in files if name.endswith(".dist-info/METADATA")
+        )
+        metadata = archive.read(metadata_path).decode(encoding="utf-8")
+        assert "Name: ScandEval\n" in metadata
+        entry_path = next(
             name for name in files if name.endswith(".dist-info/entry_points.txt")
         )
-        entry_points = archive.read(metadata).decode(encoding="utf-8")
+        entry_points = archive.read(entry_path).decode(encoding="utf-8")
         assert "euroeval/cli.py" in files
         assert "euroeval_worker/cli.py" in files
         assert "scandeval = euroeval.cli:benchmark" in entry_points
         assert "euroeval = euroeval.cli:benchmark" in entry_points
         assert "euroeval-worker = euroeval_worker.cli:main" in entry_points
-    assert len(upload_log.read_text(encoding="utf-8").splitlines()) == 1
-    assert 'name = "EuroEval"' in project_file.read_text(encoding="utf-8")
+    assert upload_log.read_text(encoding="utf-8").strip() == "intercepted"
+    assert project_file.read_bytes() == original_project
+    assert (tmp_path / "src/euroeval").is_dir()
+    assert (tmp_path / "src/euroeval_worker").is_dir()
+
+    for failure in ("FAIL_BUILD", "FAIL_UPLOAD"):
+        monkeypatch.setenv(failure, "yes")
+        failed = subprocess.run(
+            ["make", "publish-scandeval"], capture_output=True, text=True, check=False
+        )
+        assert failed.returncode != 0
+        assert project_file.read_bytes() == original_project
+        assert (tmp_path / "src/euroeval").is_dir()
+        assert (tmp_path / "src/euroeval_worker").is_dir()
+        monkeypatch.delenv(failure)
 
 
 @pytest.mark.parametrize(
