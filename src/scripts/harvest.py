@@ -291,8 +291,6 @@ def _strict_identity(record: dict[str, object]) -> tuple[str, str, bool, bool]:
     details = eval_library.get("additional_details")
     if (
         not isinstance(details, dict)
-        or type(details.get("validation_split")) is not bool
-        or type(details.get("few_shot")) is not bool
         or type(validation) is not bool
         or type(few_shot) is not bool
     ):

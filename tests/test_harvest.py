@@ -221,6 +221,32 @@ class AttachmentResponse(io.BytesIO):
     headers: dict[str, str] = {}
 
 
+def test_collects_serialized_boolean_flags_without_mutating_result_record(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Accept exporter-style boolean strings and preserve the result record."""
+    record = _record(validation=True, few_shot=False)
+    eval_library = record["eval_library"]
+    assert isinstance(eval_library, dict)
+    details = eval_library["additional_details"]
+    assert isinstance(details, dict)
+    details["validation_split"] = "true"
+    details["few_shot"] = "false"
+    expected = json.dumps(record)
+    github = GitHub(issue=_issue(), comments=[{"id": 1, "body": expected}])
+    _configure(monkeypatch, github)
+
+    report = harvest.collect_results(write=True, repo_root=tmp_path)
+
+    staging = tmp_path / "new_results.jsonl"
+    assert report["ok"] is True
+    assert report["staged"] == 1
+    assert report["written"] == 1
+    assert staging.read_text() == expected + "\n"
+    assert details["validation_split"] == "true"
+    assert details["few_shot"] == "false"
+
+
 def test_excluded_comment_models_are_skipped_and_existing_excluded_staging_blocks(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
