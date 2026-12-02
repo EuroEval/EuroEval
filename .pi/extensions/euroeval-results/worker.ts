@@ -96,6 +96,11 @@ Use the actual base/instruction_tuned/reasoning/null type, not a yes/no guess.
 Finish only after this owned make leaderboards attempt exits zero and its collection
 report succeeds. New/updated results get a loopback-only preview and desktop alert;
 no-change runs do not. Include rejected/pending reviews and all blockers in findings.
+Findings must be concise (at most 1000 characters each). Tool failures are already
+recorded with structured details: do not copy the full error into a finding or retry
+a failed prerequisite. On a blocked or failed prerequisite, call report, summarise
+the blocker, and stop without calling finalize. Only finalize after the owned
+pipeline and matching collection report have succeeded.
 Never claim successful completion after a failed or uncertain terminal decision.`;
 
 export default function register(pi: ExtensionAPI) {
