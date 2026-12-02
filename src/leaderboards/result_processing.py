@@ -134,9 +134,9 @@ def process_results(
         exact winners written and optionally published; canary-excluded models are
         omitted, although their ordinary records remain in storage.
     """
-    # Load raw results first so per-model files in RESULTS_DIR are synced.
+    # Keep storage-identity contenders intact until the model-wide resolver sees them.
     reset_leaderboard_result_filter()
-    records = load_raw_results(backup_offsite=backup_offsite)
+    records = load_raw_results(backup_offsite=backup_offsite, deduplicate=False)
     records, canary_records, excluded_models, canary_report = (
         process_contamination_canaries(records=records)
     )

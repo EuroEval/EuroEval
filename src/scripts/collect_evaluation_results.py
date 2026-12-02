@@ -1062,6 +1062,8 @@ def upload_results_to_hf(
                         candidate=final_record,
                         current_bytes=original_bytes,
                         candidate_bytes=final_bytes,
+                        model_choices=model_choices,
+                        model_conflicts=conflict_inventory.get(identity[0]),
                     )
                 except UnresolvedResultConflictError as error:
                     logger.error("Result collection aborted: %s", error)

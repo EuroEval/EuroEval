@@ -14,7 +14,7 @@ from click.testing import CliRunner
 from euroeval_worker.review import PublicStagingError, VolunteerReviewer
 from euroeval_worker.review_models import ReviewReport, ValidatedRecord
 from leaderboards import canonical_publication, constants, result_loading
-from leaderboards.result_conflicts import ConflictDecision
+from leaderboards.result_conflicts import ConflictChoice, ConflictDecision
 from leaderboards.result_identity import (
     UnresolvedResultConflictError,
     identity_from_eee_record,
@@ -561,6 +561,82 @@ def test_collector_prepare_failure_leaves_local_files_untouched(
     assert record_path.read_bytes() == original_bytes
     assert stale.read_bytes() == b"keep\n"
     assert FakeHfApi.objects == {}
+
+
+def test_collector_reuses_model_choice_for_newline_predecessors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reconciliation reuses one model decision across aliases and identities."""
+    results_dir = tmp_path / "results"
+    incoming_lines: list[str] = []
+    expected: dict[str, float] = {}
+    for dataset in ("task", "another"):
+        record = t.cast(dict[str, t.Any], _ranked_collector_record(score=0.2))
+        details = record["eval_library"]["additional_details"]
+        details["dataset"] = dataset
+        record["dataset"]["name"] = dataset
+        canonical = results_dir / "foo_bar" / f"{dataset}__test__zeroshot.json"
+        alias = results_dir / "legacy" / f"{dataset}.json"
+        canonical.parent.mkdir(parents=True, exist_ok=True)
+        alias.parent.mkdir(parents=True, exist_ok=True)
+        predecessor = (json.dumps(record, indent=2) + "\n").encode()
+        canonical.write_bytes(predecessor)
+        alias.write_bytes(predecessor)
+        candidate = json.loads(json.dumps(record))
+        candidate["evaluation_results"][0]["score_details"]["score"] = 0.8
+        incoming_lines.append(json.dumps(candidate))
+        expected[dataset] = 0.8
+
+    staging = tmp_path / "incoming.jsonl"
+    staging.write_text("", encoding="utf-8")
+    monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results_dir)
+    _enable_real_collector_publisher(monkeypatch=monkeypatch, tmp_path=tmp_path)
+    actual_resolver = collect_evaluation_results.resolve_result_interactively
+    prompt_count = 0
+
+    def choose(
+        *,
+        current: dict[str, object],
+        candidate: dict[str, object],
+        current_bytes: bytes | None = None,
+        candidate_bytes: bytes | None = None,
+        model_choices: dict[str, ConflictChoice] | None = None,
+        model_conflicts: list[tuple[dict[str, object], dict[str, object]]]
+        | None = None,
+    ) -> ConflictDecision:
+        def answer(_prompt: str) -> str:
+            nonlocal prompt_count
+            prompt_count += 1
+            return "incoming"
+
+        return actual_resolver(
+            current=current,
+            candidate=candidate,
+            current_bytes=current_bytes,
+            candidate_bytes=candidate_bytes,
+            model_choices=model_choices,
+            model_conflicts=model_conflicts,
+            input_fn=answer,
+            interactive=True,
+        )
+
+    monkeypatch.setattr(
+        collect_evaluation_results, "resolve_result_interactively", choose
+    )
+
+    assert collect_evaluation_results.upload_results_to_hf(
+        new_results_path=staging, pending_lines=incoming_lines
+    )
+
+    published = {
+        json.loads(content)["eval_library"]["additional_details"][
+            "dataset"
+        ]: json.loads(content)["evaluation_results"][0]["score_details"]["score"]
+        for path, content in FakeHfApi.objects.items()
+        if path.endswith(".json")
+    }
+    assert prompt_count == 1
+    assert published == expected
 
 
 def test_eof_after_earlier_choice_preserves_original_staging_and_records(

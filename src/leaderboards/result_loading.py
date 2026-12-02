@@ -37,7 +37,9 @@ def configure_leaderboard_result_filter(*, excluded_models: set[str]) -> None:
 
 
 @cache
-def load_raw_results(*, backup_offsite: bool = True) -> list[dict[str, t.Any]]:
+def load_raw_results(
+    *, backup_offsite: bool = True, deduplicate: bool = True
+) -> list[dict[str, t.Any]]:
     """Load all EEE-format results from the results directory.
 
     Syncs the EuroEval/results bucket into RESULTS_DIR, then reads every
@@ -48,8 +50,9 @@ def load_raw_results(*, backup_offsite: bool = True) -> list[dict[str, t.Any]]:
     distinction is made between raw and processed results; leaderboard consumers
     receive the EEE records exactly as stored.
 
-    Deduplicates ordinary records by canonical storage identity using
-    :func:`.result_identity.dedup_newer_record`. Auxiliary canary records remain
+    By default, ordinary records are deduplicated by canonical storage identity using
+    :func:`.result_identity.dedup_newer_record`. Callers that resolve conflicts with
+    a broader batch inventory can disable that step. Auxiliary canary records remain
     distinct until private scoring has rejected immutable conflicts or selected the
     newest mutable snapshot.
 
@@ -63,10 +66,14 @@ def load_raw_results(*, backup_offsite: bool = True) -> list[dict[str, t.Any]]:
         backup_offsite:
             Whether the recovery snapshot taken after synchronisation is also
             archived offsite. Standalone reads preserve offsite backup behaviour.
+        deduplicate:
+            Whether ordinary storage-identity contenders are automatically reduced
+            to one record. Disable this when the caller resolves conflicts batch-wide.
 
     Returns:
         All evaluation results in EEE format. Ordinary records are deduplicated by
-        storage identity; auxiliary records retain candidate snapshots for scoring.
+        storage identity unless ``deduplicate`` is false; auxiliary records retain
+        candidate snapshots for scoring.
 
     Raises:
         ValueError:
@@ -87,7 +94,9 @@ def load_raw_results(*, backup_offsite: bool = True) -> list[dict[str, t.Any]]:
     # hidden by ordinary storage-identity deduplication.
     canary_records = [record for record in records if is_canary_record(record)]
     ordinary_records = [record for record in records if not is_canary_record(record)]
-    records = [*_dedup_by_storage_identity(records=ordinary_records), *canary_records]
+    if deduplicate:
+        ordinary_records = _dedup_by_storage_identity(records=ordinary_records)
+    records = [*ordinary_records, *canary_records]
 
     for idx, record in enumerate(
         tqdm(records, desc="Validating result records"), start=1
