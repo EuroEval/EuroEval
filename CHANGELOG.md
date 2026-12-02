@@ -7,6 +7,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v18.5.1] - 2026-12-02
+
 ### Fixed
 
 - Fix package import and CLI startup when only the ScandEval distribution is installed.
