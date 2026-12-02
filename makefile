@@ -144,19 +144,8 @@ publish-euroeval:
 publish-scandeval:
 	@test -n "${SCANDEVAL_PYPI_API_TOKEN}" || { echo "SCANDEVAL_PYPI_API_TOKEN must be specified to publish." >&2; exit 1; }
 	@uv run src/scripts/versioning.py --validate-stable
-	@set -e; backup=$$(mktemp); cp -p pyproject.toml "$$backup"; \
-	cleanup() { cp "$$backup" pyproject.toml; rm -f "$$backup"; \
-		if [ -d src/scandeval ] && [ ! -e src/euroeval ]; then mv src/scandeval src/euroeval; fi; }; \
-	trap cleanup EXIT; \
-	if [ "$$(uname)" = "Darwin" ]; then \
-		sed -i '' 's/^name = "EuroEval"/name = "ScandEval"/' pyproject.toml; \
-	else \
-		sed -i 's/^name = "EuroEval"/name = "ScandEval"/' pyproject.toml; \
-	fi; \
-	mv src/euroeval src/scandeval; \
-	rm -rf build/ dist/; \
-	uv build; \
-	uv publish --username "__token__" --password ${SCANDEVAL_PYPI_API_TOKEN}
+	@uv build --out-dir dist/scandeval
+	@uv publish --username "__token__" --password ${SCANDEVAL_PYPI_API_TOKEN} dist/scandeval/*
 
 publish-major:  ## Publish a major version
 	@$(MAKE) install && $(MAKE) check && $(MAKE) bump-major && $(MAKE) publish

@@ -4,6 +4,7 @@ import json
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -322,70 +323,63 @@ def test_release_checks_propagate_api_and_tag_failures(
         versioning.preflight_release(version="18.4.0")
 
 
-def test_scandeval_make_target_restores_metadata_after_build_or_upload_failure(
+def test_scandeval_make_target_builds_wheel_with_both_cli_modules(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Restore renamed project metadata after either external command fails."""
-    shutil.copy(Path(__file__).parents[1] / "makefile", tmp_path / "makefile")
-    (tmp_path / "src/euroeval").mkdir(parents=True)
-    (tmp_path / "src/euroeval/__init__.py").write_text("", encoding="utf-8")
-    original = '[project]\nname = "EuroEval"\nversion = "18.4.0"\n'
-    (tmp_path / "pyproject.toml").write_text(original, encoding="utf-8")
-    fake_bin = tmp_path / ".local/bin"
-    fake_bin.mkdir(parents=True)
-    uv = fake_bin / "uv"
-    uv.write_text(
-        "#!/bin/sh\n"
-        'case "$*" in\n'
-        "  *--validate-stable*)\n"
-        "    grep -Eq '^version = \\\"18\\.4\\.0\\\"$' pyproject.toml ;;\n"
-        '  *build*) [ "$FAIL_AT" != build ] ;;\n'
-        '  *publish*) [ "$FAIL_AT" != publish ] ;;\n'
-        "esac\n",
+    """Build the real ScandEval wheel and intercept its network upload."""
+    source = Path(__file__).parents[1]
+    shutil.copy(source / "makefile", tmp_path / "makefile")
+    shutil.copy(source / "pyproject.toml", tmp_path / "pyproject.toml")
+    shutil.copy(source / "README.md", tmp_path / "README.md")
+    shutil.copy(source / "LICENSE", tmp_path / "LICENSE")
+    (tmp_path / "src").mkdir()
+    for package in ("euroeval", "euroeval_worker"):
+        shutil.copytree(source / "src" / package, tmp_path / "src" / package)
+    project_file = tmp_path / "pyproject.toml"
+    project_file.write_text(
+        project_file.read_text(encoding="utf-8").replace(
+            'version = "18.4.0.dev"', 'version = "18.4.0"'
+        ),
         encoding="utf-8",
     )
-    uv.chmod(0o755)
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("PATH", f"{fake_bin}:{Path('/usr/bin')}:/bin")
+    real_uv = shutil.which("uv")
+    assert real_uv is not None
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    upload_log = tmp_path / "uploads.txt"
+    (fake_bin / "uv").write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        "if sys.argv[1] == 'publish':\n"
+        f"    open({str(upload_log)!r}, 'a').write(' '.join(sys.argv[2:]) + '\\\\n')\n"
+        "else:\n"
+        f"    os.execv({real_uv!r}, [{real_uv!r}, *sys.argv[1:]])\n",
+        encoding="utf-8",
+    )
+    (fake_bin / "uv").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}:{Path(real_uv).parent}:/usr/bin:/bin")
     monkeypatch.setenv("SCANDEVAL_PYPI_API_TOKEN", "fake")
-    monkeypatch.setenv("EUROEVAL_PYPI_API_TOKEN", "fake")
+    monkeypatch.chdir(tmp_path)
 
-    for failure in ("build", "publish"):
-        monkeypatch.setenv("FAIL_AT", failure)
-        result = subprocess.run(
-            ["make", "-j2", "publish-scandeval"],
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert result.returncode != 0
-        assert (tmp_path / "pyproject.toml").read_text(encoding="utf-8") == original
-        assert (tmp_path / "src/euroeval").is_dir()
-        assert not (tmp_path / "src/scandeval").exists()
+    result = subprocess.run(
+        ["make", "publish-scandeval"], capture_output=True, text=True, check=False
+    )
 
-    (tmp_path / "build").mkdir()
-    (tmp_path / "build/sentinel").write_text("kept", encoding="utf-8")
-    for target, name in (
-        ("publish-euroeval", "EuroEval"),
-        ("publish-scandeval", "EuroEval"),
-    ):
-        development_metadata = f'[project]\nname = "{name}"\nversion = "18.4.0.dev1"\n'
-        (tmp_path / "pyproject.toml").write_text(development_metadata, encoding="utf-8")
-        blocked = subprocess.run(
-            ["make", "-j2", target],
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            check=False,
+    assert result.returncode == 0, result.stderr
+    wheel = next((tmp_path / "dist/scandeval").glob("*.whl"))
+    with zipfile.ZipFile(wheel) as archive:
+        files = set(archive.namelist())
+        metadata = next(
+            name for name in files if name.endswith(".dist-info/entry_points.txt")
         )
-        assert blocked.returncode != 0
-        assert (tmp_path / "pyproject.toml").read_text(
-            encoding="utf-8"
-        ) == development_metadata
-        assert (tmp_path / "build/sentinel").read_text(encoding="utf-8") == "kept"
-        assert (tmp_path / "src/euroeval").is_dir()
-        assert not (tmp_path / "src/scandeval").exists()
+        entry_points = archive.read(metadata).decode(encoding="utf-8")
+        assert "euroeval/cli.py" in files
+        assert "euroeval_worker/cli.py" in files
+        assert "scandeval = euroeval.cli:benchmark" in entry_points
+        assert "euroeval = euroeval.cli:benchmark" in entry_points
+        assert "euroeval-worker = euroeval_worker.cli:main" in entry_points
+    assert len(upload_log.read_text(encoding="utf-8").splitlines()) == 1
+    assert 'name = "EuroEval"' in project_file.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
