@@ -1680,6 +1680,37 @@ class VolunteerReviewer:
         try:
             if not decision_paths:
                 return False
+            fast_decisions: list[tuple[t.Literal["accepted", "rejected"], str]] = []
+            for path in decision_paths:
+                content = self.store.read(self.store.staging_bucket, path)
+                decision = load_object(content=content, context=path)
+                digest = content_digest(content)
+                outcome = decision.get("outcome")
+                if (
+                    decision.get("artifact") != _DECISION_ARTIFACT
+                    or decision.get("submission_id") != submission_id
+                    or decision.get("issue_number") != issue_number
+                    or decision.get("protocol_version") != PROTOCOL_VERSION
+                    or decision.get("immutable") is not True
+                    or outcome not in {"accepted", "rejected"}
+                    or path != _decision_path(submission_id, digest)
+                ):
+                    fast_decisions = []
+                    break
+                fast_decisions.append(
+                    (t.cast(t.Literal["accepted", "rejected"], outcome), digest)
+                )
+            if (
+                fast_decisions
+                and len({item[0] for item in fast_decisions}) == 1
+                and len({item[1] for item in fast_decisions}) == 1
+                and self._has_valid_completion_receipt(
+                    submission_id=submission_id,
+                    outcome=fast_decisions[0][0],
+                    decision_digest=fast_decisions[0][1],
+                )
+            ):
+                return True
             report = self._show(
                 submission_id=submission_id, decision_paths=decision_paths
             )

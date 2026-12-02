@@ -978,7 +978,10 @@ def upload_results_to_hf(
     source_bytes: dict[ResultIdentity, bytes] = {}
     decisions: list[ConflictDecision] = []
     try:
-        existing = _load_existing_results(sources=source_bytes, decisions=decisions)
+        model_choices: dict[str, ConflictChoice] = {}
+        existing = _load_existing_results(
+            sources=source_bytes, decisions=decisions, model_choices=model_choices
+        )
 
         _assert_review_predecessors(
             accepted_results=accepted_results or {},
@@ -993,6 +996,7 @@ def upload_results_to_hf(
             decisions=decisions,
             lines=pending_lines,
             accepted_results=accepted_results,
+            model_choices=model_choices,
         )
     except (UnresolvedResultConflictError, ValueError) as error:
         logger.error("Result collection aborted: %s", error)
@@ -1284,13 +1288,16 @@ def _cleanup_stale_artefacts() -> None:
 
 
 def _load_existing_results(
-    sources: dict[ResultIdentity, bytes], decisions: list[ConflictDecision]
+    sources: dict[ResultIdentity, bytes],
+    decisions: list[ConflictDecision],
+    model_choices: dict[str, ConflictChoice] | None = None,
 ) -> dict[ResultIdentity, dict]:
     """Load existing results and capture exact predecessor bytes in one pass.
 
     Args:
         sources: Output mapping for canonical or winning alias bytes.
         decisions: Collected explicit choices for durable publication.
+        model_choices: Explicit model-wide conflict choices reused for this collection.
 
     Returns:
         Dictionary mapping identity to record.
@@ -1335,6 +1342,7 @@ def _load_existing_results(
                 candidate=record,
                 current_bytes=winning_sources[identity],
                 candidate_bytes=content,
+                model_choices=model_choices,
             )
             decisions.append(decision)
         if decision.selected.value == "incoming" or (
@@ -1355,6 +1363,7 @@ def _process_new_results(
     decisions: list[ConflictDecision] | None = None,
     lines: list[str] | None = None,
     accepted_results: dict[ResultIdentity, str] | None = None,
+    model_choices: dict[str, ConflictChoice] | None = None,
 ) -> None:
     """Process new results from JSONL file and merge into existing.
 
@@ -1366,6 +1375,7 @@ def _process_new_results(
         decisions (optional): Output list for explicit owner choices.
         lines (optional): Already harvested lines replacing the on-disk staging file.
         accepted_results (optional): Exact incoming records already chosen by the owner.
+        model_choices (optional): Explicit model-wide choices reused from local aliases.
 
     """
     if lines is None and not new_results_path.exists():
@@ -1415,6 +1425,7 @@ def _process_new_results(
                         candidate=record,
                         current_bytes=current_bytes,
                         candidate_bytes=candidate_bytes,
+                        model_choices=model_choices,
                     )
                     if decisions is not None:
                         decisions.append(decision)
