@@ -982,14 +982,18 @@ def upload_results_to_hf(
     decisions: list[ConflictDecision] = []
     try:
         model_choices: dict[str, ConflictChoice] = {}
+        local_records: list[tuple[Path, bytes, dict]] = []
         conflict_inventory = _collect_model_conflicts(
-            lines=pending_lines, source_path=new_results_path
+            lines=pending_lines,
+            source_path=new_results_path,
+            local_records=local_records,
         )
         existing = _load_existing_results(
             sources=source_bytes,
             decisions=decisions,
             model_choices=model_choices,
             model_conflicts=conflict_inventory,
+            local_records=local_records,
         )
 
         _assert_review_predecessors(
@@ -1038,7 +1042,26 @@ def upload_results_to_hf(
                 item for item in decisions if item.evidence.identity != identity
             ]
             continue
-        if not exact_pair:
+        prior_choice = next(
+            (
+                item
+                for item in reversed(decisions)
+                if item.evidence.identity == identity
+            ),
+            None,
+        )
+        # A previous explicit choice selected this exact final contender. Bind it
+        # as incoming against the canonical predecessor; positional choices cannot
+        # be reused after the comparison roles have changed.
+        if prior_choice is not None and final_record != original_record:
+            prior = resolve_result_conflict(
+                current=original_record,
+                candidate=final_record,
+                current_bytes=original_bytes,
+                candidate_bytes=final_bytes,
+                choice=ConflictChoice.INCOMING,
+            )
+        elif not exact_pair:
             automatic = resolve_result_conflict(
                 current=original_record,
                 candidate=final_record,
@@ -1300,13 +1323,17 @@ def _cleanup_stale_artefacts() -> None:
 
 
 def _collect_model_conflicts(
-    *, lines: list[str] | None, source_path: Path
+    *,
+    lines: list[str] | None,
+    source_path: Path,
+    local_records: list[tuple[Path, bytes, dict]] | None = None,
 ) -> dict[str, list[tuple[dict, dict]]]:
     """Inventory every local and incoming contender before prompting.
 
     Args:
         lines: Incoming JSONL lines already harvested, or None to read the staging file.
         source_path: Staging file used when incoming lines are not supplied.
+        local_records: Optional output of parsed local files for reuse by the loader.
 
     Returns:
         Unresolved identity examples grouped by model for bounded prompts.
@@ -1314,9 +1341,12 @@ def _collect_model_conflicts(
     contenders: dict[ResultIdentity, list[dict]] = {}
     for path in sorted(RESULTS_DIR.glob("*/*.json")):
         try:
-            record = json.loads(path.read_bytes())
+            content = path.read_bytes()
+            record = json.loads(content)
         except (OSError, json.JSONDecodeError):
             continue
+        if local_records is not None:
+            local_records.append((path, content, record))
         if is_canary_record(record):
             continue
         identity = _extract_identity_key(record)
@@ -1350,6 +1380,7 @@ def _load_existing_results(
     decisions: list[ConflictDecision],
     model_choices: dict[str, ConflictChoice] | None = None,
     model_conflicts: dict[str, list[tuple[dict, dict]]] | None = None,
+    local_records: list[tuple[Path, bytes, dict]] | None = None,
 ) -> dict[ResultIdentity, dict]:
     """Load existing results and capture exact predecessor bytes in one pass.
 
@@ -1358,6 +1389,7 @@ def _load_existing_results(
         decisions: Collected explicit choices for durable publication.
         model_choices: Explicit model-wide conflict choices reused for this collection.
         model_conflicts: Complete conflict inventory for bounded model prompts.
+        local_records: Parsed local files captured during conflict inventory.
 
     Returns:
         Dictionary mapping identity to record.
@@ -1366,17 +1398,22 @@ def _load_existing_results(
     existing: dict[ResultIdentity, dict] = {}
     canonical_sources: dict[ResultIdentity, bytes] = {}
     winning_sources: dict[ResultIdentity, bytes] = {}
-    for json_file in tqdm(
-        sorted(RESULTS_DIR.glob("*/*.json")), desc="Loading local results", unit="file"
+    files = local_records
+    if files is None:
+        files = []
+        for json_file in sorted(RESULTS_DIR.glob("*/*.json")):
+            if not json_file.is_file():
+                continue
+            try:
+                content = json_file.read_bytes()
+                record = json.loads(content)
+            except (OSError, json.JSONDecodeError):
+                logger.debug(f"Skipping unreadable file {json_file}")
+                continue
+            files.append((json_file, content, record))
+    for json_file, content, record in tqdm(
+        files, desc="Loading local results", unit="file"
     ):
-        if not json_file.is_file():
-            continue
-        try:
-            content = json_file.read_bytes()
-            record = json.loads(content)
-        except (OSError, json.JSONDecodeError):
-            logger.debug(f"Skipping unreadable file {json_file}")
-            continue
         if is_canary_record(record):
             continue
         identity = _extract_identity_key(record)
