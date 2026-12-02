@@ -11,7 +11,7 @@ import pytest
 from huggingface_hub import BucketFile
 from huggingface_hub.errors import HfHubHTTPError
 
-from leaderboards import bucket_sync, result_processing
+from leaderboards import bucket_sync, result_loading, result_processing
 from leaderboards.cache import Cache
 from leaderboards.result_conflict_prompt import resolve_result_interactively
 from leaderboards.result_conflicts import (
@@ -741,7 +741,9 @@ def test_cache_freshness_load_before_cache_construction(
     """
     call_sequence: list[CallOrder] = []
 
-    def fake_load_raw_results(*, backup_offsite: bool = True) -> list[dict[str, t.Any]]:
+    def fake_load_raw_results(
+        *, backup_offsite: bool = True, deduplicate: bool = True
+    ) -> list[dict[str, t.Any]]:
         """Record the raw-results load in the call sequence.
 
         Returns:
@@ -1059,6 +1061,85 @@ def test_process_results_keeps_canary_records_out_of_public_uploads() -> None:
             local_only_label="private contamination-canary",
         ),
     ]
+
+
+def test_process_results_loads_ambiguous_aliases_for_batch_resolution(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The public processing path resolves conflicts from the real result tree."""
+    results_dir = tmp_path / "results"
+    records_dir = results_dir / "model"
+    records_dir.mkdir(parents=True)
+    records = [
+        {
+            "schema_version": "1.0.0",
+            "model_info": {"id": "org/model", "name": "org/model"},
+            "dataset": {"name": "task"},
+            "task": {"name": "classification"},
+            "eval_library": {
+                "name": "euroeval",
+                "version": "1.0.0",
+                "additional_details": {
+                    "dataset": "task",
+                    "few_shot": False,
+                    "validation_split": False,
+                },
+            },
+            "evaluation_results": [{"score": score}],
+            "results": {"score": score},
+        }
+        for score in (0.2, 0.8)
+    ]
+    (records_dir / "first.json").write_text(json.dumps(records[0]), encoding="utf-8")
+    (records_dir / "second.json").write_text(json.dumps(records[1]), encoding="utf-8")
+    monkeypatch.setattr(result_loading, "RESULTS_DIR", results_dir)
+    monkeypatch.setattr(result_loading, "NEW_RESULTS_PATH", tmp_path / "missing.jsonl")
+    monkeypatch.setattr(result_loading, "_sync_results_from_bucket", lambda **_: None)
+    monkeypatch.setattr(result_processing, "RESULTS_DIR", results_dir)
+    monkeypatch.setattr(
+        result_processing,
+        "process_contamination_canaries",
+        lambda records: (records, [], set(), {"status": "scored"}),
+    )
+    monkeypatch.setattr(Cache, "from_results_dir", lambda results_dir: Cache())
+    monkeypatch.setattr(
+        result_processing, "deduplicate_records", lambda records: records
+    )
+    monkeypatch.setattr(result_processing, "fix_metadata", lambda record: record)
+    monkeypatch.setattr(result_processing, "record_is_valid", lambda **_: True)
+    monkeypatch.setattr(
+        result_processing, "add_missing_entries", lambda record, **_: record
+    )
+    seen: list[tuple[float, float]] = []
+
+    def choose_incoming(
+        *,
+        current: dict[str, t.Any],
+        candidate: dict[str, t.Any],
+        current_bytes: bytes | None = None,
+        candidate_bytes: bytes | None = None,
+    ) -> ConflictDecision:
+        seen.append((current["results"]["score"], candidate["results"]["score"]))
+        return resolve_result_conflict(
+            current=current,
+            candidate=candidate,
+            current_bytes=current_bytes,
+            candidate_bytes=candidate_bytes,
+            choice=ConflictChoice.INCOMING,
+        )
+
+    selected = result_processing.process_results(
+        min_version="0.0.0",
+        min_number_of_model_records=0,
+        banned_versions=[],
+        banned_model_patterns=[],
+        api_model_patterns=[],
+        trained_from_scratch_patterns=[],
+        conflict_resolver=choose_incoming,
+    )
+
+    assert seen == [(0.2, 0.8)]
+    assert [record["results"]["score"] for record in selected] == [0.8]
 
 
 def test_process_results_returns_leaderboard_records_without_canary_exclusions() -> (
