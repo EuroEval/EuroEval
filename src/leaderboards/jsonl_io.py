@@ -10,18 +10,24 @@ from tqdm.auto import tqdm
 from euroeval.jsonl_io import parse_jsonl_lines
 
 
-def load_records_from_jsonl_files(paths: list[Path]) -> list[dict[str, object]]:
+def load_records_from_jsonl_files(
+    paths: list[Path], *, progress_bar: bool = True
+) -> list[dict[str, object]]:
     """Load JSONL result records from files.
 
     Args:
         paths:
             JSONL files to read.
+        progress_bar:
+            Whether to display loading progress. Defaults to True.
 
     Returns:
         Parsed records.
     """
     records: list[dict[str, object]] = []
-    for path in tqdm(paths, desc="Loading result files", unit="file"):
+    for path in tqdm(
+        paths, desc="Loading result files", unit="file", disable=not progress_bar
+    ):
         records.extend(
             parse_jsonl_lines(
                 lines=path.read_text(encoding="utf-8").split("\n"), source=str(path)

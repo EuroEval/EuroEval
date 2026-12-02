@@ -42,7 +42,9 @@ def main(argv: list[str] | None = None) -> int:
     _configure_logging()
     results_path = arguments.results_file.expanduser()
     try:
-        records = load_records_from_jsonl_files(paths=[results_path])
+        records = load_records_from_jsonl_files(
+            paths=[results_path], progress_bar=False
+        )
     except FileNotFoundError:
         parser.error(f"results file does not exist: {results_path}")
     except OSError:
