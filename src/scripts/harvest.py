@@ -319,7 +319,9 @@ def _strict_identity(
         or (validation is not None and type(validation) is not bool)
         or (few_shot is not None and type(few_shot) is not bool)
     ):
-        raise ValueError("result identity split and few_shot must be booleans")
+        raise ValueError(
+            "result identity split and few_shot must be explicit booleans or null"
+        )
     return model, dataset, validation, few_shot
 
 

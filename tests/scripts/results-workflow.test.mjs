@@ -370,6 +370,7 @@ test("harvest returns complete JSON, and structured failures remain recorded eve
     /Harvester reported failure/,
   );
   const report = await failed.execute({ action: "report" });
+  assert.equal(report.status, "blocked");
   assert.ok(
     report.findings.some((finding) => finding.includes("invalid result")),
   );

@@ -242,7 +242,7 @@ def test_collects_serialized_boolean_flags_without_mutating_result_record(
     assert report["ok"] is True
     assert report["staged"] == 1
     assert report["written"] == 1
-    assert staging.read_text() == expected + "\n"
+    assert json.loads(staging.read_text()) == record
     assert details["validation_split"] == "true"
     assert details["few_shot"] == "false"
 
@@ -381,6 +381,34 @@ def test_invalid_attachment_and_unsafe_result_url_block_all_writes(
     assert not (tmp_path / "new_results.jsonl").exists()
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("validation_split", 0),
+        ("few_shot", "not-a-boolean"),
+        ("validation_split", {}),
+        ("few_shot", []),
+    ],
+)
+def test_invalid_identity_flags_do_not_stage_records(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, field: str, value: object
+) -> None:
+    """Do not interpret arbitrary values as false or unknown identity flags."""
+    record = _record()
+    eval_library = record["eval_library"]
+    assert isinstance(eval_library, dict)
+    details = eval_library["additional_details"]
+    assert isinstance(details, dict)
+    details[field] = value
+    github = GitHub(issue=_issue(), comments=[{"id": 1, "body": json.dumps(record)}])
+    _configure(monkeypatch, github)
+
+    report = harvest.collect_results(write=True, repo_root=tmp_path)
+
+    assert report["ok"] is False
+    assert not (tmp_path / "new_results.jsonl").exists()
+
+
 def test_invalid_identity_is_blocked_but_null_canary_is_not_staged(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -401,6 +429,7 @@ def test_invalid_identity_is_blocked_but_null_canary_is_not_staged(
     assert canary_report["records"] == 0
 
     del details["few_shot"]
+    github.comments = [{"id": 2, "body": json.dumps(canary)}]
     invalid_report = harvest.collect_results(repo_root=tmp_path)
     assert invalid_report["ok"] is False
     assert not (tmp_path / "new_results.jsonl").exists()
@@ -500,13 +529,26 @@ def test_nullable_identity_and_historical_sibling_records_are_skipped(
     serialized = json.dumps(base)
     results = tmp_path / "results" / "org_model"
     results.mkdir(parents=True)
-    (results / "requested.json").write_text(json.dumps(base))
+    stored_base = {
+        **base,
+        "model_info": {
+            "id": "org/model@revision",
+            "additional_details": {"open": True},
+        },
+    }
+    (results / "requested.json").write_text(json.dumps(stored_base))
     sibling = _record()
     sibling["model_info"] = {"id": "org/sibling@revision"}
-    sibling["extra_metadata"] = {"licence": "open"}
-    (results / "sibling.json").write_text(json.dumps(sibling))
+    stored_sibling = {
+        **sibling,
+        "model_info": {
+            "id": "org/sibling@revision",
+            "additional_details": {"open": True},
+        },
+    }
+    (results / "sibling.json").write_text(json.dumps(stored_sibling))
     github = GitHub(
-        issue=_issue(),
+        issue={**_issue(), "body": "### Model ID\n\norg/model"},
         comments=[
             {"id": 1, "body": serialized},
             {"id": 2, "body": json.dumps(sibling)},
@@ -525,10 +567,55 @@ def test_nullable_identity_and_historical_sibling_records_are_skipped(
         **sibling,
         "evaluation_results": [{"label": "accuracy", "score": 0.9}],
     }
-    github.comments = [{"id": 3, "body": json.dumps(changed_sibling)}]
-    changed_report = harvest.collect_results(repo_root=tmp_path)
-    assert changed_report["ok"] is False
-    assert "does not match issue model" in str(changed_report["errors"])
+    new_sibling = _record(few_shot=True)
+    new_sibling["model_info"] = {"id": "org/sibling@revision"}
+    for incoming in (changed_sibling, new_sibling):
+        github.comments = [{"id": 3, "body": json.dumps(incoming)}]
+        changed_report = harvest.collect_results(repo_root=tmp_path)
+        assert changed_report["ok"] is False
+        assert "does not match issue model" in str(changed_report["errors"])
+
+    contradictory = {
+        **base,
+        "model_info": {
+            "id": "org/model@revision",
+            "additional_details": {"open": False},
+        },
+    }
+    github.comments = [{"id": 4, "body": json.dumps(contradictory)}]
+    conflict_report = harvest.collect_results(repo_root=tmp_path)
+    assert conflict_report["ok"] is True
+    assert conflict_report["staged"] == 1
+    assert conflict_report["conflicts"] == [
+        ["org/model@revision", "danish-test", None, None]
+    ]
+    assert json.loads((results / "requested.json").read_text()) == stored_base
+
+
+@pytest.mark.parametrize(
+    ("validation", "few_shot"), [(None, True), (True, None), (None, None)]
+)
+def test_nullable_result_identity_is_staged_without_coercion(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    validation: bool | None,
+    few_shot: bool | None,
+) -> None:
+    """Preserve explicit unknown/not-applicable flags in novel EEE records."""
+    record = _record()
+    eval_library = record["eval_library"]
+    assert isinstance(eval_library, dict)
+    details = eval_library["additional_details"]
+    assert isinstance(details, dict)
+    details.update(validation_split=validation, few_shot=few_shot)
+    github = GitHub(issue=_issue(), comments=[{"id": 1, "body": json.dumps(record)}])
+    _configure(monkeypatch, github)
+
+    report = harvest.collect_results(write=True, repo_root=tmp_path)
+
+    assert report["ok"] is True
+    assert report["written"] == 1
+    assert json.loads((tmp_path / "new_results.jsonl").read_text()) == record
 
 
 def test_paginated_comments_are_harvested_and_invalid_metadata_blocks_writes(

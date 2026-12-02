@@ -1153,7 +1153,9 @@ export function createResultsWorkflow({
   function progressReport() {
     return {
       status:
-        decisionUncertain || reviewFindings().length ? "blocked" : "running",
+        decisionUncertain || reviewFindings().length || errors.length
+          ? "blocked"
+          : "running",
       run_id: id,
       has_new_results: false,
       newly_added_models: [],
