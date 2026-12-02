@@ -7,6 +7,10 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Allow the ScandEval distribution to provide the EuroEval namespace version.
+
 ## [v18.5.0] - 2026-12-02
 
 ### Added
