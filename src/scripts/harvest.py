@@ -25,6 +25,11 @@ from leaderboards.constants import (
 from leaderboards.contamination_canary import is_canary_record
 from leaderboards.eee_validation import is_eee_record
 from leaderboards.records import plain_model_id
+from leaderboards.result_conflicts import (
+    ConflictChoice,
+    ConflictReason,
+    resolve_result_conflict,
+)
 from leaderboards.result_identity import identity_from_eee_record
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -93,6 +98,7 @@ def collect_results(  # noqa: C901, PLR0912
         "conflicts": [],
         "excluded_models": sorted(excluded),
         "excluded_records": 0,
+        "duplicates": 0,
     }
     try:
         _check_rate_limit()
@@ -100,6 +106,7 @@ def collect_results(  # noqa: C901, PLR0912
         candidates: list[dict[str, object]] = []
         sources: list[dict[str, object]] = []
         errors: list[str] = []
+        canonical = _canonical_identities(results_dir)
         for issue in selected:
             number = issue["number"]
             report["issues"].append(number)  # type: ignore[union-attr]
@@ -131,6 +138,21 @@ def collect_results(  # noqa: C901, PLR0912
                             continue
                         intended_model = _issue_model(issue)
                         identity = _strict_identity(record)
+                        canonical_record = canonical.get(tuple(identity))
+                        if canonical_record is not None:
+                            decision = resolve_result_conflict(
+                                current=canonical_record, candidate=record
+                            )
+                            if (
+                                decision.selected is ConflictChoice.STORED
+                                and decision.reason
+                                in {
+                                    ConflictReason.IDENTICAL,
+                                    ConflictReason.STORED_METADATA_SUPERSET,
+                                }
+                            ):
+                                report["duplicates"] = int(report["duplicates"]) + 1
+                                continue
                         if intended_model and _model_base(identity[0]) != _model_base(
                             intended_model
                         ):
@@ -178,7 +200,6 @@ def collect_results(  # noqa: C901, PLR0912
                 existing_excluded_models=existing_excluded,
             )
             return report
-        canonical = _canonical_identities(results_dir)
         conflict_keys: set[tuple[object, ...]] = set()
         fingerprints_by_key: dict[tuple[object, ...], set[str]] = {}
         for record in [*existing, *candidates]:
@@ -275,7 +296,9 @@ def _is_canary(record: dict[str, object]) -> bool:
     )
 
 
-def _strict_identity(record: dict[str, object]) -> tuple[str, str, bool, bool]:
+def _strict_identity(
+    record: dict[str, object],
+) -> tuple[str, str, bool | None, bool | None]:
     identity = identity_from_eee_record(record)
     model, dataset, validation, few_shot = identity
     if (
@@ -291,8 +314,10 @@ def _strict_identity(record: dict[str, object]) -> tuple[str, str, bool, bool]:
     details = eval_library.get("additional_details")
     if (
         not isinstance(details, dict)
-        or type(validation) is not bool
-        or type(few_shot) is not bool
+        or "validation_split" not in details
+        or "few_shot" not in details
+        or (validation is not None and type(validation) is not bool)
+        or (few_shot is not None and type(few_shot) is not bool)
     ):
         raise ValueError("result identity split and few_shot must be booleans")
     return model, dataset, validation, few_shot
