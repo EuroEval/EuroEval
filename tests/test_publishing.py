@@ -363,8 +363,8 @@ def test_scandeval_make_target_builds_wheel_with_both_cli_modules(
         "    if os.environ.get('ALLOW_FAKE_UPLOAD') != 'yes': raise SystemExit(91)\n"
         f"    open({str(upload_log)!r}, 'a').write('intercepted\\n')\n"
         "    raise SystemExit(os.environ.get('FAIL_UPLOAD') == 'yes')\n"
-        "if sys.argv[1] == 'build' and os.environ.get('FAIL_BUILD') == 'yes':\\n"
-        "    raise SystemExit(92)\\n"
+        "if sys.argv[1] == 'build' and os.environ.get('FAIL_BUILD') == 'yes':\n"
+        "    raise SystemExit(92)\n"
         "else:\n"
         f"    os.execv({real_uv!r}, [{real_uv!r}, *sys.argv[1:]])\n",
         encoding="utf-8",
@@ -375,6 +375,8 @@ def test_scandeval_make_target_builds_wheel_with_both_cli_modules(
     monkeypatch.setenv("UV_CACHE_DIR", cache)
     monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", str(Path(sys.prefix)))
     monkeypatch.setenv("UV_NO_SYNC", "1")
+    monkeypatch.setenv("UV_PYTHON", sys.executable)
+    monkeypatch.setenv("EUROEVAL_PYPI_API_TOKEN", "dummy-token")
     monkeypatch.setenv("SCANDEVAL_PYPI_API_TOKEN", "dummy-token")
     monkeypatch.setenv("ALLOW_FAKE_UPLOAD", "yes")
     monkeypatch.chdir(tmp_path)
@@ -416,6 +418,24 @@ def test_scandeval_make_target_builds_wheel_with_both_cli_modules(
         assert (tmp_path / "src/euroeval").is_dir()
         assert (tmp_path / "src/euroeval_worker").is_dir()
         monkeypatch.delenv(failure)
+
+    development_project = project_text.replace(
+        'version = "1.2.3"', 'version = "1.2.3.dev"'
+    )
+    project_file.write_text(development_project, encoding="utf-8")
+    sentinel = tmp_path / "dist/sentinel"
+    sentinel.write_text("kept", encoding="utf-8")
+    previous_uploads = upload_log.read_bytes()
+    for target in ("publish-euroeval", "publish-scandeval"):
+        blocked = subprocess.run(
+            ["make", target], capture_output=True, text=True, check=False
+        )
+        assert blocked.returncode != 0
+        assert project_file.read_text(encoding="utf-8") == development_project
+        assert sentinel.read_text(encoding="utf-8") == "kept"
+        assert upload_log.read_bytes() == previous_uploads
+        assert (tmp_path / "src/euroeval").is_dir()
+        assert (tmp_path / "src/euroeval_worker").is_dir()
 
 
 @pytest.mark.parametrize(
