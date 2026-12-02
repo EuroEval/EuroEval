@@ -980,7 +980,9 @@ def test_process_results_clears_cache_after_upload(
         nonlocal cache_clear_called
         cache_clear_called = True
 
-    def fake_load_raw_results(*, backup_offsite: bool = True) -> list[dict[str, t.Any]]:
+    def fake_load_raw_results(
+        *, backup_offsite: bool = True, deduplicate: bool = True
+    ) -> list[dict[str, t.Any]]:
         """Return no raw results for this test.
 
         Returns:

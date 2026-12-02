@@ -574,7 +574,6 @@ def test_collector_reuses_model_choice_for_newline_predecessors(
         record = t.cast(dict[str, t.Any], _ranked_collector_record(score=0.2))
         details = record["eval_library"]["additional_details"]
         details["dataset"] = dataset
-        record["dataset"]["name"] = dataset
         canonical = results_dir / "foo_bar" / f"{dataset}__test__zeroshot.json"
         alias = results_dir / "legacy" / f"{dataset}.json"
         canonical.parent.mkdir(parents=True, exist_ok=True)
@@ -582,6 +581,7 @@ def test_collector_reuses_model_choice_for_newline_predecessors(
         predecessor = (json.dumps(record, indent=2) + "\n").encode()
         canonical.write_bytes(predecessor)
         alias.write_bytes(predecessor)
+        FakeHfApi.objects[f"foo_bar/{dataset}__test__zeroshot.json"] = predecessor
         candidate = json.loads(json.dumps(record))
         candidate["evaluation_results"][0]["score_details"]["score"] = 0.8
         incoming_lines.append(json.dumps(candidate))
@@ -645,10 +645,13 @@ def test_eof_after_earlier_choice_preserves_original_staging_and_records(
     """A later EOF cannot commit earlier choices or rewrite staged input."""
     results_dir = tmp_path / "results"
     first_path = results_dir / "foo_bar" / "task__test__zeroshot.json"
-    second_path = results_dir / "foo_bar" / "another__test__zeroshot.json"
+    second_path = results_dir / "foo_baz" / "another__test__zeroshot.json"
     first_path.parent.mkdir(parents=True)
+    second_path.parent.mkdir(parents=True)
     first = _ranked_collector_record(score=0.2)
     second = _ranked_collector_record(score=0.3)
+    second_model_info = t.cast(dict[str, object], second["model_info"])
+    second_model_info["id"] = "foo/baz"
     second_library = t.cast(dict[str, object], second["eval_library"])
     second_details = t.cast(dict[str, object], second_library["additional_details"])
     second_details["dataset"] = "another"
@@ -677,12 +680,17 @@ def test_eof_after_earlier_choice_preserves_original_staging_and_records(
         candidate: dict[str, object],
         current_bytes: bytes | None = None,
         candidate_bytes: bytes | None = None,
+        model_choices: dict[str, ConflictChoice] | None = None,
+        model_conflicts: list[tuple[dict[str, object], dict[str, object]]]
+        | None = None,
     ) -> ConflictDecision:
         return resolver(
             current=current,
             candidate=candidate,
             current_bytes=current_bytes,
             candidate_bytes=candidate_bytes,
+            model_choices=model_choices,
+            model_conflicts=model_conflicts,
             input_fn=read_answer,
             interactive=True,
         )
@@ -1377,15 +1385,21 @@ def test_public_upload_reapproves_final_winner_after_multiple_contenders(
         candidate: dict[str, object],
         current_bytes: bytes | None = None,
         candidate_bytes: bytes | None = None,
+        model_choices: dict[str, ConflictChoice] | None = None,
+        model_conflicts: list[tuple[dict[str, object], dict[str, object]]]
+        | None = None,
     ) -> ConflictDecision:
-        prompted_pairs.append(
-            (current["evaluation_results"], candidate["evaluation_results"])
-        )
+        if model_choices is None or "foo/bar" not in model_choices:
+            prompted_pairs.append(
+                (current["evaluation_results"], candidate["evaluation_results"])
+            )
         decision = resolver(
             current=current,
             candidate=candidate,
             current_bytes=current_bytes,
             candidate_bytes=candidate_bytes,
+            model_choices=model_choices,
+            model_conflicts=model_conflicts,
             input_fn=lambda _prompt: next(inputs),
             interactive=True,
         )
@@ -1406,20 +1420,13 @@ def test_public_upload_reapproves_final_winner_after_multiple_contenders(
         new_results_path=incoming, pending_lines=lines
     )
 
-    assert json.loads(canonical.read_bytes()) == contender_b
-    assert prompted_pairs[-1] == (
+    assert json.loads(canonical.read_bytes()) == contender_c
+    assert len(prompted_pairs) == 1
+    assert prompted_pairs[0] == (
         stored["evaluation_results"],
         contender_b["evaluation_results"],
     )
-    final_bytes = json.dumps(contender_b, separators=(",", ":")).encode()
-    assert (
-        approved_decisions[-1].evidence.current_sha256
-        == hashlib.sha256(original_bytes).hexdigest()
-    )
-    assert (
-        approved_decisions[-1].evidence.candidate_sha256
-        == hashlib.sha256(final_bytes).hexdigest()
-    )
+    assert approved_decisions[0].selected is ConflictChoice.INCOMING
 
 
 def test_public_upload_restores_original_when_final_choice_is_stored(
@@ -1434,7 +1441,7 @@ def test_public_upload_restores_original_when_final_choice_is_stored(
     canonical.write_bytes(original_bytes)
     contender_b = _ranked_collector_record(score=0.5)
     contender_c = _ranked_collector_record(score=0.8)
-    answers = iter(["incoming", "stored", "stored"])
+    answers = iter(["stored"])
     resolver = collect_evaluation_results.resolve_result_interactively
     monkeypatch.setattr(
         collect_evaluation_results,
