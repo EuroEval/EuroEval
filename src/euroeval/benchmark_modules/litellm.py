@@ -89,23 +89,35 @@ if t.TYPE_CHECKING:
     from transformers.trainer import Trainer
 
 
+OPENAI_PREFIX = (
+    r"(?:openai/|(?:bedrock(?:_mantle)?/)?(?:(?:global|us|us-gov|in)\.)?openai\.)?"
+)
+XAI_PREFIX = r"(?:xai/|(?:bedrock(?:_mantle)?/)?(?:(?:global|us|us-gov|in)\.)?xai\.)?"
+
+
+ANTHROPIC_PREFIX = (
+    r"(?:anthropic/|(?:bedrock(?:_mantle)?/)?"
+    r"(?:(?:global|us|eu|au|jp|ca)\.)?anthropic\.)?"
+)
+
+
 VOCAB_SIZE_MAPPING = {
     # OpenAI models
-    r"(openai/)?gpt-5\..*": -1,
-    r"(openai/)?gpt-5-.*": 100_256,
-    r"(openai/)?gpt-4-(32k)?(-[0-9]{4})?": 100_256,
-    r"(openai/)?gpt-4-[0-9]{4}-preview": 100_256,
-    r"(openai/)?gpt-4-turbo(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 100_256,
-    r"(openai/)?gpt-4-(vision|turbo)(-preview)?": 100_256,
-    r"(openai/)?gpt-3\.5-turbo-instruct(-[0-9]{4})?": 100_256,
-    r"(openai/)?gpt-4o(-mini)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 200_019,
-    r"(openai/)?o[1-9](-mini|-preview)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": -1,
+    OPENAI_PREFIX + r"gpt-5\..*": -1,
+    OPENAI_PREFIX + r"gpt-5-.*": 100_256,
+    OPENAI_PREFIX + r"gpt-4-(32k)?(-[0-9]{4})?": 100_256,
+    OPENAI_PREFIX + r"gpt-4-[0-9]{4}-preview": 100_256,
+    OPENAI_PREFIX + r"gpt-4-turbo(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 100_256,
+    OPENAI_PREFIX + r"gpt-4-(vision|turbo)(-preview)?": 100_256,
+    OPENAI_PREFIX + r"gpt-3\.5-turbo-instruct(-[0-9]{4})?": 100_256,
+    OPENAI_PREFIX + r"gpt-4o(-mini)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 200_019,
+    OPENAI_PREFIX + r"o[1-9](-mini|-preview)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": -1,
     # Anthropic models
-    r"(anthropic/)?claude-[1-9](-[1-9])?-(opus|sonnet|haiku)-[0-9]{8}": -1,
+    ANTHROPIC_PREFIX + r"claude-[1-9](-[1-9])?-(opus|sonnet|haiku)-[0-9]{8}": -1,
     # Gemini models
     r"(gemini/)?gemini-[1-9](\.[0-9])?-(flash|pro).*": 256_128,
     # xAI models
-    r"(xai/)?grok.*": -1,
+    XAI_PREFIX + r"grok.*": -1,
     # DeepSeek models
     # Source: HF `deepseek-ai/DeepSeek-V4.1-Flash` `config.json` (vocab size).
     r"deepseek/deepseek-flash.*": 129_280,
@@ -119,34 +131,43 @@ VOCAB_SIZE_MAPPING = {
 
 MODEL_MAX_LENGTH_MAPPING = {
     # OpenAI models
-    r"(openai/)?gpt-6-(astra|sol|luna)": 1_050_000,
-    r"(openai/)?gpt-6\.2-(sol|astra)": 1_050_000,
-    r"(openai/)?gpt-6\.1-sol": 1_050_000,
-    r"(openai/)?gpt-5\.6(-(?:sol|terra|luna))?": 1_050_000,
-    r"(openai/)?gpt-5\.4-(mini|nano).*": 400_000,
-    r"(openai/)?gpt-5\.[45].*": 1_050_000,
-    r"(openai/)?gpt-5\.2.*": 400_000,
-    r"(openai/)?gpt-5-.*": 272_000,
-    r"(openai/)?gpt-4(-[0-9]{4})?": 8_191,
-    r"(openai/)?gpt-4-32k(-[0-9]{4})?": 32_767,
-    r"(openai/)?gpt-4-[0-9]{4}-preview": 128_000,
-    r"(openai/)?gpt-4-turbo(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 128_000,
-    r"(openai/)?gpt-4-(vision|turbo)(-preview)?": 128_000,
-    r"(openai/)?gpt-3\.5-turbo-instruct(-[0-9]{4})?": 4_095,
-    r"(openai/)?gpt-4o(-mini)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 128_000,
-    r"(openai/)?o1-(mini|preview)(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 128_000,
-    r"(openai/)?o1(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 200_000,
-    r"(openai/)?o[2-9](-mini|-preview)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 200_000,
-    r"(openai/)?gpt-4\.1.*": 1_047_576,
+    (
+        r"(?:bedrock(?:_mantle)?/)?(?:(?:global|us|us-gov|in)\.)?openai\."
+        r"gpt-6\.1-sol"
+    ): 1_000_000,
+    OPENAI_PREFIX + r"gpt-6-(astra|sol|luna)": 1_050_000,
+    OPENAI_PREFIX + r"gpt-6\.2-(sol|astra)": 1_050_000,
+    OPENAI_PREFIX + r"gpt-6\.1-sol": 1_050_000,
+    OPENAI_PREFIX + r"gpt-6\.1-terra": 1_050_000,
+    OPENAI_PREFIX + r"gpt-oss-(?:120b|20b)(?:-1:0)?": 131_072,
+    OPENAI_PREFIX + r"gpt-oss-safeguard-(?:120b|20b)": 131_072,
+    OPENAI_PREFIX + r"gpt-(?:5\.6|6)-cyber": 1_050_000,
+    OPENAI_PREFIX + r"gpt-daybreak-blue-(?:5\.6-sol|6-(?:sol|luna))": 1_050_000,
+    OPENAI_PREFIX + r"gpt-5\.6(-(?:sol|terra|luna))?": 1_050_000,
+    OPENAI_PREFIX + r"gpt-5\.4-(mini|nano).*": 400_000,
+    OPENAI_PREFIX + r"gpt-5\.[45].*": 1_050_000,
+    OPENAI_PREFIX + r"gpt-5\.2.*": 400_000,
+    OPENAI_PREFIX + r"gpt-5-.*": 272_000,
+    OPENAI_PREFIX + r"gpt-4(-[0-9]{4})?": 8_191,
+    OPENAI_PREFIX + r"gpt-4-32k(-[0-9]{4})?": 32_767,
+    OPENAI_PREFIX + r"gpt-4-[0-9]{4}-preview": 128_000,
+    OPENAI_PREFIX + r"gpt-4-turbo(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 128_000,
+    OPENAI_PREFIX + r"gpt-4-(vision|turbo)(-preview)?": 128_000,
+    OPENAI_PREFIX + r"gpt-3\.5-turbo-instruct(-[0-9]{4})?": 4_095,
+    OPENAI_PREFIX + r"gpt-4o(-mini)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 128_000,
+    OPENAI_PREFIX + r"o1-(mini|preview)(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 128_000,
+    OPENAI_PREFIX + r"o1(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 200_000,
+    OPENAI_PREFIX + r"o[2-9](-mini|-preview)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 200_000,
+    OPENAI_PREFIX + r"gpt-4\.1.*": 1_047_576,
     # Anthropic models
-    r"(anthropic/)?claude-(opus|sonnet)-5": 1_000_000,
-    r"(anthropic/)?claude-(fable|mythos)-5(?:-1)?": 1_000_000,
-    r"(anthropic/)?claude-(opus|sonnet)-5-5": 1_000_000,
-    r"(anthropic/)?claude-opus-4-8": 1_000_000,
-    r"(anthropic/)?claude-sonnet-4-6": 1_000_000,
-    r"(anthropic/)?claude-haiku-4-5": 200_000,
-    r"(anthropic/)?claude-[1-9](-[1-9])?-(opus|sonnet|haiku)-[0-9]{8}": 200_000,
-    r"(anthropic/)?claude-(opus|sonnet|haiku)-[1-9](-[1-9])?-[0-9]{8}": 200_000,
+    ANTHROPIC_PREFIX + r"claude-(opus|sonnet)-5": 1_000_000,
+    ANTHROPIC_PREFIX + r"claude-(fable|mythos)-5(?:-1)?": 1_000_000,
+    (ANTHROPIC_PREFIX + r"claude-(?:(?:opus|sonnet|haiku)-5-5|fable-5-2)"): 1_000_000,
+    ANTHROPIC_PREFIX + r"claude-opus-4-8": 1_000_000,
+    ANTHROPIC_PREFIX + r"claude-sonnet-4-6": 1_000_000,
+    ANTHROPIC_PREFIX + r"claude-haiku-4-5": 200_000,
+    ANTHROPIC_PREFIX + r"claude-[1-9](-[1-9])?-(opus|sonnet|haiku)-[0-9]{8}": 200_000,
+    ANTHROPIC_PREFIX + r"claude-(opus|sonnet|haiku)-[1-9](-[1-9])?-[0-9]{8}": 200_000,
     # Gemini models
     r"(gemini/)?gemini-3\.1-(pro-preview(?:-customtools)?|flash-lite)": 1_048_576,
     r"(gemini/)?gemini-3\.(?:5-(?:flash|flash-lite)|[678]-flash)": 1_048_576,
@@ -154,7 +175,9 @@ MODEL_MAX_LENGTH_MAPPING = {
     r"(gemini/)?gemini-1\.5-pro.*": 2_097_152,
     r"(gemini/)?gemini-(?:2(?:\.[05])?|3(?:\.0)?)-(flash|pro).*": 1_048_576,
     # xAI models
-    r"(xai/)?grok-4\.(5|6|7)": 500_000,
+    (r"(?:bedrock(?:_mantle)?/)?(?:(?:global|us)\.)?xai\.grok-4\.7"): 524_288,
+    XAI_PREFIX + r"grok-4\.3": 1_000_000,
+    XAI_PREFIX + r"grok-4\.(5|6|7)": 500_000,
     # DeepSeek models
     # Source: HF `deepseek-ai/DeepSeek-V4.1-Flash` `config.json` (context length).
     r"deepseek/deepseek-flash.*": 1_048_576,
@@ -168,17 +191,17 @@ MODEL_MAX_LENGTH_MAPPING = {
 
 NUM_PARAMS_MAPPING = {
     # OpenAI models
-    r"(openai/)?gpt-5.*": -1,
-    r"(openai/)?gpt-4.*": -1,
-    r"(openai/)?o[1-9](-mini|-preview)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": -1,
+    OPENAI_PREFIX + r"gpt-5.*": -1,
+    OPENAI_PREFIX + r"gpt-4.*": -1,
+    OPENAI_PREFIX + r"o[1-9](-mini|-preview)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": -1,
     # Anthropic models
-    r"(anthropic/)?claude-*": -1,
+    ANTHROPIC_PREFIX + r"claude-*": -1,
     # Gemini models
     r"(gemini/)?gemini-1.5-flash-8b": 8_000_000_000,
     r"(gemini/)?gemini-1.5-flash-[0-9]+": -1,
     r"(gemini/)?gemini-[23](.[05])?.*": -1,
     # xAI models
-    r"(xai/)?grok.*": -1,
+    XAI_PREFIX + r"grok.*": -1,
     # DeepSeek models
     # Source: DeepSeek-V4.1-Flash model card (552B params).
     r"deepseek/deepseek-flash.*": 552_000_000_000,
@@ -194,68 +217,80 @@ NUM_PARAMS_MAPPING = {
 # Dated model IDs are handled generically by `get_api_model_release_date` below.
 MODEL_RELEASE_DATE_MAPPING = {
     # OpenAI
-    r"(openai/)?gpt-3\.5-turbo": "2023-03-01",
-    r"(openai/)?gpt-3\.5-turbo-instruct": "2023-09-18",
-    r"(openai/)?gpt-3\.5-turbo-0301": "2023-03-01",
-    r"(openai/)?gpt-3\.5-turbo-0613": "2023-06-13",
-    r"(openai/)?gpt-3\.5-turbo-1106": "2023-11-06",
-    r"(openai/)?gpt-3\.5-turbo-0125": "2024-01-25",
-    r"(openai/)?gpt-3\.5-turbo-instruct-0914": "2023-09-14",
-    r"(openai/)?gpt-4": "2023-03-14",
-    r"(openai/)?gpt-4(?:-32k)?-0314": "2023-03-14",
-    r"(openai/)?gpt-4(?:-32k)?-0613": "2023-06-13",
-    r"(openai/)?gpt-4-turbo": "2024-04-09",
-    r"(openai/)?gpt-4o": "2024-05-13",
-    r"(openai/)?gpt-4o-mini": "2024-07-18",
-    r"(openai/)?o1-(?:mini|preview)": "2024-09-12",
-    r"(openai/)?o1": "2024-12-17",
-    r"(openai/)?o1-pro": "2025-04-14",
-    r"(openai/)?o3-mini": "2025-01-31",
-    r"(openai/)?gpt-4\.1": "2025-04-14",
-    r"(openai/)?gpt-4\.1-mini": "2025-04-14",
-    r"(openai/)?gpt-4\.1-nano": "2025-04-14",
-    r"(openai/)?o3": "2025-04-16",
-    r"(openai/)?o4-mini": "2025-04-16",
-    r"(openai/)?gpt-5": "2025-08-07",
-    r"(openai/)?gpt-5-(?:chat-latest|pro)": "2025-08-07",
-    r"(openai/)?gpt-5-mini": "2025-08-07",
-    r"(openai/)?gpt-5-nano": "2025-08-07",
-    r"(openai/)?gpt-5\.1": "2025-11-13",
-    r"(openai/)?gpt-5\.1-chat-latest": "2025-11-13",
-    r"(openai/)?gpt-5\.2": "2025-12-11",
-    r"(openai/)?gpt-5\.2-(?:chat-latest|pro)": "2025-12-11",
-    r"(openai/)?gpt-5\.3-codex": "2026-02-05",
-    r"(openai/)?gpt-5\.3-chat-latest": "2026-03-03",
-    r"(openai/)?gpt-5\.4": "2026-03-05",
-    r"(openai/)?gpt-5\.4-pro": "2026-03-05",
-    r"(openai/)?gpt-5\.4-(?:mini|nano)": "2026-03-17",
-    r"(openai/)?gpt-5\.5": "2026-04-23",
-    r"(openai/)?gpt-5\.5-pro": "2026-04-23",
-    r"(openai/)?gpt-5\.6(?:-(?:sol|terra|luna))?": "2026-07-09",
-    r"(openai/)?gpt-6-astra": "2026-09-03",
-    r"(openai/)?gpt-6-(?:sol|luna)": "2026-09-22",
-    r"(openai/)?gpt-6\.2-(?:sol|astra)": "2026-11-17",
+    OPENAI_PREFIX + r"gpt-3\.5-turbo": "2023-03-01",
+    OPENAI_PREFIX + r"gpt-3\.5-turbo-instruct": "2023-09-18",
+    OPENAI_PREFIX + r"gpt-3\.5-turbo-0301": "2023-03-01",
+    OPENAI_PREFIX + r"gpt-3\.5-turbo-0613": "2023-06-13",
+    OPENAI_PREFIX + r"gpt-3\.5-turbo-1106": "2023-11-06",
+    OPENAI_PREFIX + r"gpt-3\.5-turbo-0125": "2024-01-25",
+    OPENAI_PREFIX + r"gpt-3\.5-turbo-instruct-0914": "2023-09-14",
+    OPENAI_PREFIX + r"gpt-4": "2023-03-14",
+    OPENAI_PREFIX + r"gpt-4(?:-32k)?-0314": "2023-03-14",
+    OPENAI_PREFIX + r"gpt-4(?:-32k)?-0613": "2023-06-13",
+    OPENAI_PREFIX + r"gpt-4-turbo": "2024-04-09",
+    OPENAI_PREFIX + r"gpt-4o": "2024-05-13",
+    OPENAI_PREFIX + r"gpt-4o-mini": "2024-07-18",
+    OPENAI_PREFIX + r"o1-(?:mini|preview)": "2024-09-12",
+    OPENAI_PREFIX + r"o1": "2024-12-17",
+    OPENAI_PREFIX + r"o1-pro": "2025-04-14",
+    OPENAI_PREFIX + r"o3-mini": "2025-01-31",
+    OPENAI_PREFIX + r"gpt-4\.1": "2025-04-14",
+    OPENAI_PREFIX + r"gpt-4\.1-mini": "2025-04-14",
+    OPENAI_PREFIX + r"gpt-4\.1-nano": "2025-04-14",
+    OPENAI_PREFIX + r"o3": "2025-04-16",
+    OPENAI_PREFIX + r"o4-mini": "2025-04-16",
+    OPENAI_PREFIX + r"gpt-5": "2025-08-07",
+    OPENAI_PREFIX + r"gpt-5-(?:chat-latest|pro)": "2025-08-07",
+    OPENAI_PREFIX + r"gpt-5-mini": "2025-08-07",
+    OPENAI_PREFIX + r"gpt-5-nano": "2025-08-07",
+    OPENAI_PREFIX + r"gpt-5\.1": "2025-11-13",
+    OPENAI_PREFIX + r"gpt-5\.1-chat-latest": "2025-11-13",
+    OPENAI_PREFIX + r"gpt-5\.2": "2025-12-11",
+    OPENAI_PREFIX + r"gpt-5\.2-(?:chat-latest|pro)": "2025-12-11",
+    OPENAI_PREFIX + r"gpt-5\.3-codex": "2026-02-05",
+    OPENAI_PREFIX + r"gpt-5\.3-chat-latest": "2026-03-03",
+    OPENAI_PREFIX + r"gpt-5\.4": "2026-03-05",
+    OPENAI_PREFIX + r"gpt-5\.4-pro": "2026-03-05",
+    OPENAI_PREFIX + r"gpt-5\.4-(?:mini|nano)": "2026-03-17",
+    OPENAI_PREFIX + r"gpt-5\.5": "2026-04-23",
+    OPENAI_PREFIX + r"gpt-5\.5-pro": "2026-04-23",
+    OPENAI_PREFIX + r"gpt-5\.6(?:-(?:sol|terra|luna))?": "2026-07-09",
+    OPENAI_PREFIX + r"gpt-6-astra": "2026-09-03",
+    OPENAI_PREFIX + r"gpt-6-(?:sol|luna)": "2026-09-22",
+    OPENAI_PREFIX + r"gpt-6\.2-(?:sol|astra)": "2026-11-17",
+    OPENAI_PREFIX + r"gpt-6\.1-sol": "2026-09-29",
+    OPENAI_PREFIX + r"gpt-6\.1-terra": "2026-10-26",
+    OPENAI_PREFIX + r"gpt-oss-(?:120b|20b)(?:-1:0)?": "2025-08-05",
+    OPENAI_PREFIX + r"gpt-oss-safeguard-(?:120b|20b)": "2025-10-29",
+    OPENAI_PREFIX + r"gpt-5\.6-cyber": "2026-08-12",
+    OPENAI_PREFIX + r"gpt-daybreak-blue-5\.6-sol": "2026-08-12",
+    OPENAI_PREFIX + r"gpt-6-cyber": "2026-12-01",
+    OPENAI_PREFIX + r"gpt-daybreak-blue-6-(?:sol|luna)": "2026-12-01",
     # Anthropic
-    r"(anthropic/)?claude-3-opus": "2024-03-04",
-    r"(anthropic/)?claude-3-sonnet": "2024-03-04",
-    r"(anthropic/)?claude-3-haiku": "2024-03-13",
-    r"(anthropic/)?claude-3-5-sonnet": "2024-06-20",
-    r"(anthropic/)?claude-3-5-haiku": "2024-11-04",
-    r"(anthropic/)?claude-3-7-sonnet": "2025-02-24",
-    r"(anthropic/)?claude-(?:opus|sonnet)-4": "2025-05-22",
-    r"(anthropic/)?claude-opus-4-1": "2025-08-05",
-    r"(anthropic/)?claude-sonnet-4-5": "2025-09-29",
-    r"(anthropic/)?claude-haiku-4-5": "2025-10-15",
-    r"(anthropic/)?claude-opus-4-5": "2025-11-24",
-    r"(anthropic/)?claude-opus-4-6": "2026-02-05",
-    r"(anthropic/)?claude-sonnet-4-6": "2026-02-17",
-    r"(anthropic/)?claude-opus-4-7": "2026-04-16",
-    r"(anthropic/)?claude-mythos-preview": "2026-04-07",
-    r"(anthropic/)?claude-opus-4-8": "2026-05-28",
-    r"(anthropic/)?claude-(?:fable|mythos)-5": "2026-06-09",
-    r"(anthropic/)?claude-sonnet-5": "2026-06-30",
-    r"(anthropic/)?claude-opus-5": "2026-07-24",
-    r"(anthropic/)?claude-(?:fable|mythos)-5-1": "2026-09-01",
+    ANTHROPIC_PREFIX + r"claude-3-opus": "2024-03-04",
+    ANTHROPIC_PREFIX + r"claude-3-sonnet": "2024-03-04",
+    ANTHROPIC_PREFIX + r"claude-3-haiku": "2024-03-13",
+    ANTHROPIC_PREFIX + r"claude-3-5-sonnet": "2024-06-20",
+    ANTHROPIC_PREFIX + r"claude-3-5-haiku": "2024-11-04",
+    ANTHROPIC_PREFIX + r"claude-3-7-sonnet": "2025-02-24",
+    ANTHROPIC_PREFIX + r"claude-(?:opus|sonnet)-4": "2025-05-22",
+    ANTHROPIC_PREFIX + r"claude-opus-4-1": "2025-08-05",
+    ANTHROPIC_PREFIX + r"claude-sonnet-4-5": "2025-09-29",
+    ANTHROPIC_PREFIX + r"claude-haiku-4-5": "2025-10-15",
+    ANTHROPIC_PREFIX + r"claude-opus-4-5": "2025-11-24",
+    ANTHROPIC_PREFIX + r"claude-opus-4-6": "2026-02-05",
+    ANTHROPIC_PREFIX + r"claude-sonnet-4-6": "2026-02-17",
+    ANTHROPIC_PREFIX + r"claude-opus-4-7": "2026-04-16",
+    ANTHROPIC_PREFIX + r"claude-mythos-preview": "2026-04-07",
+    ANTHROPIC_PREFIX + r"claude-opus-4-8": "2026-05-28",
+    ANTHROPIC_PREFIX + r"claude-(?:fable|mythos)-5": "2026-06-09",
+    ANTHROPIC_PREFIX + r"claude-sonnet-5": "2026-06-30",
+    ANTHROPIC_PREFIX + r"claude-opus-5": "2026-07-24",
+    (ANTHROPIC_PREFIX + r"claude-opus-5-5"): "2026-09-22",
+    (ANTHROPIC_PREFIX + r"claude-sonnet-5-5"): "2026-09-28",
+    (ANTHROPIC_PREFIX + r"claude-haiku-5-5"): "2026-10-07",
+    (ANTHROPIC_PREFIX + r"claude-fable-5-2"): "2026-11-09",
+    ANTHROPIC_PREFIX + r"claude-(?:fable|mythos)-5-1": "2026-09-01",
     # Google
     r"(gemini/)?gemini-1\.5-pro.*": "2024-02-15",
     r"(gemini/)?gemini-1\.5-flash.*": "2024-05-14",
@@ -272,18 +307,19 @@ MODEL_RELEASE_DATE_MAPPING = {
     r"(gemini/)?gemini-3\.7-flash$": "2026-08-13",
     r"(gemini/)?gemini-3\.8-flash$": "2026-09-02",
     # xAI
-    r"(xai/)?grok-1": "2023-11-04",
-    r"(xai/)?grok-1\.5": "2024-03-28",
-    r"(xai/)?grok-2": "2024-08-13",
-    r"(xai/)?grok-3(?:-beta)?": "2025-02-19",
-    r"(xai/)?grok-3-mini.*": "2025-04-09",
-    r"(xai/)?grok-4": "2025-07-09",
-    r"(xai/)?grok-4-fast.*": "2025-09-19",
-    r"(xai/)?grok-4\.1.*": "2025-11-17",
-    r"(xai/)?grok-4\.20.*": "2026-03-10",
-    r"(xai/)?grok-4\.5.*": "2026-07-08",
-    r"(xai/)?grok-4\.6.*": "2026-08-12",
-    r"(xai/)?grok-4\.7": "2026-09-17",
+    XAI_PREFIX + r"grok-1": "2023-11-04",
+    XAI_PREFIX + r"grok-1\.5": "2024-03-28",
+    XAI_PREFIX + r"grok-2": "2024-08-13",
+    XAI_PREFIX + r"grok-3(?:-beta)?": "2025-02-19",
+    XAI_PREFIX + r"grok-3-mini.*": "2025-04-09",
+    XAI_PREFIX + r"grok-4": "2025-07-09",
+    XAI_PREFIX + r"grok-4\.3": "2026-06-15",
+    XAI_PREFIX + r"grok-4-fast.*": "2025-09-19",
+    XAI_PREFIX + r"grok-4\.1.*": "2025-11-17",
+    XAI_PREFIX + r"grok-4\.20.*": "2026-03-10",
+    XAI_PREFIX + r"grok-4\.5.*": "2026-07-08",
+    XAI_PREFIX + r"grok-4\.6.*": "2026-08-12",
+    XAI_PREFIX + r"grok-4\.7": "2026-09-17",
     # DeepSeek
     r"deepseek/deepseek-flash.*": "2026-09-10",
     # Typesafe
@@ -291,28 +327,34 @@ MODEL_RELEASE_DATE_MAPPING = {
 }
 
 REASONING_MODELS = [
-    r"(openai/)?gpt-6\.2-(?:sol|astra)",
-    r"(openai/)?gpt-5.4-.*",
-    r"(openai/)?o[1-9](-mini|-preview)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?",
+    OPENAI_PREFIX + r"gpt-6(?:\.[12])?-(?:astra|sol|luna|terra|cyber)",
+    OPENAI_PREFIX + r"gpt-5\.(?:4|5|6)(?:-(?:sol|terra|luna|cyber))?",
+    OPENAI_PREFIX + r"gpt-daybreak-blue-(?:5\.6-sol|6-(?:sol|luna))",
+    XAI_PREFIX + r"grok-4\.(?:3|6|7)",
+    OPENAI_PREFIX + r"gpt-5.4-.*",
+    OPENAI_PREFIX + r"o[1-9](-mini|-preview)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?",
     r"(gemini/)?gemini.*thinking.*",
     r"(gemini/)?gemini-2.5.*",
-    r"(xai/)?grok-3-mini.*",
+    XAI_PREFIX + r"grok-3-mini.*",
     r"deepseek/deepseek-flash.*",
     r".*gpt-oss.*",
+    (ANTHROPIC_PREFIX + r"claude-(?:(?:opus|sonnet|haiku)-5-5|fable-5-2)"),
     r"(ordbogen/)?odin-.*",
 ]
 
 BASE_DECODER_MODELS = [
-    r"(openai/)?gpt-3.5-turbo-instruct.*",
-    r"(openai/)?ada-[0-9]{3}",
-    r"(openai/)?babbage-[0-9]{3}",
-    r"(openai/)?curie-[0-9]{3}",
-    r"(openai/)?davinci-[0-9]{3}",
-    r"(openai/)?text-davinci-[0-9]{3}",
+    OPENAI_PREFIX + r"gpt-3.5-turbo-instruct.*",
+    OPENAI_PREFIX + r"ada-[0-9]{3}",
+    OPENAI_PREFIX + r"babbage-[0-9]{3}",
+    OPENAI_PREFIX + r"curie-[0-9]{3}",
+    OPENAI_PREFIX + r"davinci-[0-9]{3}",
+    OPENAI_PREFIX + r"text-davinci-[0-9]{3}",
 ]
 
 CUSTOM_INFERENCE_API_PREFIXES = [
     "deepseek/",
+    "bedrock/",
+    "bedrock_mantle/",
     "huggingface/",
     "hosted_vllm/",
     "vllm/",
@@ -334,14 +376,14 @@ class LiteLLMModel(BenchmarkModule):
     high_priority = False
     allowed_params: dict[re.Pattern[str], list[str]] = {
         # OpenAI models
-        re.compile(r"(openai/)?gpt-6\.2-(sol|astra)"): [
+        re.compile(OPENAI_PREFIX + r"gpt-6\.2-(sol|astra)"): [
             "low",
             "medium",
             "high",
             "xhigh",
             "max",
         ],
-        re.compile(r"(openai/)?gpt-5.*"): [
+        re.compile(OPENAI_PREFIX + r"gpt-5.*"): [
             "none",
             "minimal",
             "low",
@@ -350,11 +392,14 @@ class LiteLLMModel(BenchmarkModule):
             "xhigh",
         ],
         re.compile(
-            r"(openai/)?o[1-9](-mini|-preview)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?"
+            OPENAI_PREFIX + r"o[1-9](-mini|-preview)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?"
         ): ["low", "medium", "high"],
         # Anthropic models
-        re.compile(r"(anthropic/)?claude-3-7-sonnet.*"): ["no-thinking", "thinking"],
-        re.compile(r"(anthropic/)?claude-(sonnet|opus)-4.*"): [
+        re.compile(ANTHROPIC_PREFIX + r"claude-3-7-sonnet.*"): [
+            "no-thinking",
+            "thinking",
+        ],
+        re.compile(ANTHROPIC_PREFIX + r"claude-(sonnet|opus)-4.*"): [
             "no-thinking",
             "thinking",
         ],
@@ -362,7 +407,11 @@ class LiteLLMModel(BenchmarkModule):
         re.compile(r"(gemini/)?gemini-2\.5-flash-lite.*"): ["no-thinking", "thinking"],
         re.compile(r"(gemini/)?gemini-(2\.5|3)-flash.*"): ["no-thinking", "thinking"],
         # xAI models
-        re.compile(r"(xai/)?grok-3-mini(-fast)?(-beta)?"): ["low", "medium", "high"],
+        re.compile(XAI_PREFIX + r"grok-3-mini(-fast)?(-beta)?"): [
+            "low",
+            "medium",
+            "high",
+        ],
         # DeepSeek models
         re.compile(r"deepseek/.*"): ["no-thinking", "thinking", "low", "high", "max"],
     }
@@ -2582,6 +2631,14 @@ def clean_model_id(model_id: str, benchmark_config: BenchmarkConfig) -> str:
         The cleaned model ID.
     """
     new_model_id = deepcopy(model_id)
+    if re.fullmatch(
+        pattern=(
+            r"bedrock/(?:(?:global|us|us-gov|in)\.)?"
+            r"(?:openai\.gpt-.*|xai\.grok-4\.[67])"
+        ),
+        string=new_model_id,
+    ):
+        new_model_id = "bedrock/converse/" + new_model_id.removeprefix("bedrock/")
 
     # Remove unofficial prefixes
     for unofficial_prefix in UNOFFICIAL_INFERENCE_API_PREFIXES:
@@ -2662,6 +2719,24 @@ def set_up_benchmark_config_for_model(
         model_id:
             The model ID.
     """
+    if (
+        benchmark_config.api_base is None
+        and re.fullmatch(
+            pattern=r"bedrock_mantle/(?:openai\.gpt-[56].*|xai\.grok-4\.[36])",
+            string=model_id,
+        )
+        is not None
+    ):
+        region = (
+            os.getenv("BEDROCK_MANTLE_REGION")
+            or os.getenv("AWS_REGION_NAME")
+            or os.getenv("AWS_REGION")
+            or "us-east-1"
+        )
+        benchmark_config.api_base = (
+            os.getenv("BEDROCK_MANTLE_API_BASE")
+            or f"https://bedrock-mantle.{region}.api.aws/openai/v1"
+        )
     if model_id.startswith("ordbogen/"):
         benchmark_config.api_key = os.getenv("ORDBOGEN_API_KEY")
         benchmark_config.api_base = "https://api.ordbogen.ai/v1"
