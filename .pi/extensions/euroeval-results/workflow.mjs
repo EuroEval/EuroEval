@@ -183,9 +183,16 @@ export function createResultsWorkflow({
     if (live.length === 1) {
       const item = live[0];
       if (item.repo_root !== project) throw new Error(`Live collection belongs to a different repository root: ${item.repo_root}.`);
-      if (!item.local_only) throw new Error("Existing collection has not confirmed local-only mode; refusing to attach or continue.");
       const adopted = await runtime(["adopt", "--root", project, "--instance", item.instance_id, "--owner", id, "--owner-pid", String(process.pid)]);
-      if (adopted?.adopted !== true || adopted.pipeline?.instance_id !== item.instance_id) throw new Error("Collection runtime did not confirm the requested adoption.");
+      if (
+        adopted?.adopted !== true ||
+        adopted.pipeline?.instance_id !== item.instance_id ||
+        adopted.pipeline?.owner !== id ||
+        adopted.pipeline?.repo_root !== project ||
+        adopted.pipeline?.local_only !== true ||
+        adopted.pipeline?.pid !== item.pid ||
+        adopted.pipeline?.pid_start !== item.pid_start
+      ) throw new Error("Collection runtime did not confirm the exact requested adoption.");
       adoptedPipeline = adopted.pipeline;
     }
     prepared = true;
