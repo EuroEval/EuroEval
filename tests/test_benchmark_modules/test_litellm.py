@@ -2322,6 +2322,35 @@ def test_base_generation_kwargs_use_text_completion_stop_tokens(
     assert mock_text_completion.call_args.kwargs["stop"] == ["\n\n"]
 
 
+@pytest.mark.parametrize("api_base", [None, "https://bedrock.example.com"])
+@pytest.mark.parametrize(
+    "model_id",
+    [
+        "bedrock/anthropic.claude-opus-5-5",
+        "bedrock/global.anthropic.claude-fable-5-2",
+        "bedrock/eu.anthropic.claude-sonnet-5-5",
+        "bedrock/jp.anthropic.claude-haiku-5-5",
+    ],
+)
+def test_bedrock_transport_id_is_preserved(
+    model_id: str, api_base: str | None, benchmark_config: BenchmarkConfig
+) -> None:
+    """Native Bedrock routing survives custom endpoint configuration.
+
+    Args:
+        model_id:
+            Native Bedrock model or inference profile identifier.
+        api_base:
+            Optional custom endpoint.
+        benchmark_config:
+            Benchmark configuration fixture.
+    """
+    benchmark_config = dataclasses.replace(benchmark_config, api_base=api_base)
+    assert (
+        clean_model_id(model_id=model_id, benchmark_config=benchmark_config) == model_id
+    )
+
+
 @pytest.mark.parametrize(
     "generative_type", [GenerativeType.INSTRUCTION_TUNED, GenerativeType.REASONING]
 )
@@ -2371,3 +2400,102 @@ def test_chat_generation_kwargs_keep_empty_stop_tokens(
         generation_kwargs = model.get_generation_kwargs(dataset_config=dataset_config)
 
     assert generation_kwargs["stop"] == []
+
+
+@pytest.mark.parametrize(
+    ("name", "release_date"),
+    [
+        ("opus-5-5", "2026-09-22"),
+        ("sonnet-5-5", "2026-09-28"),
+        ("haiku-5-5", "2026-10-07"),
+        ("fable-5-2", "2026-11-09"),
+    ],
+)
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "",
+        "anthropic/",
+        "bedrock/anthropic.",
+        "bedrock/global.anthropic.",
+        "bedrock/us.anthropic.",
+    ],
+)
+def test_current_claude_metadata(
+    name: str,
+    release_date: str,
+    prefix: str,
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+) -> None:
+    """Direct and Bedrock Claude IDs expose metadata without losing routing.
+
+    Args:
+        name:
+            Published model name suffix.
+        release_date:
+            Documented launch date.
+        prefix:
+            Provider and inference routing prefix.
+        dataset_config:
+            Dataset configuration fixture.
+        benchmark_config:
+            Benchmark configuration fixture.
+    """
+    model_id = f"{prefix}claude-{name}"
+    benchmark_config = dataclasses.replace(
+        benchmark_config, max_context_length=None, generative_type=None
+    )
+    config = LiteLLMModel.get_model_config(
+        model_id=model_id, benchmark_config=benchmark_config
+    )
+    with patch(
+        "euroeval.benchmark_modules.litellm.supports_reasoning", return_value=False
+    ):
+        model = LiteLLMModel(
+            model_config=config,
+            dataset_config=dataset_config,
+            benchmark_config=benchmark_config,
+            log_metadata=False,
+        )
+        assert model.generative_type == GenerativeType.REASONING
+    assert config.model_id == model_id
+    assert config.release_date == release_date
+    assert model.model_max_length == 1_000_000
+
+
+@pytest.mark.parametrize(
+    "model_id",
+    [
+        "bedrock/global.anthropic.claude-opus-5-50",
+        "bedrock/us.anthropic.claude-fable-5-2-preview",
+        "anthropic/claude-haiku-5-5-preview",
+    ],
+)
+def test_unknown_claude_variants_have_no_metadata(
+    model_id: str, dataset_config: DatasetConfig, benchmark_config: BenchmarkConfig
+) -> None:
+    """Unpublished nearby model names do not inherit known metadata.
+
+    Args:
+        model_id:
+            Unrecognised model identifier.
+        dataset_config:
+            Dataset configuration fixture.
+        benchmark_config:
+            Benchmark configuration fixture.
+    """
+    benchmark_config = dataclasses.replace(
+        benchmark_config, max_context_length=None, generative_type=None
+    )
+    config = LiteLLMModel.get_model_config(
+        model_id=model_id, benchmark_config=benchmark_config
+    )
+    model = LiteLLMModel(
+        model_config=config,
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+        log_metadata=False,
+    )
+    assert config.release_date is None
+    assert model.model_max_length == -1

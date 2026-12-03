@@ -143,6 +143,7 @@ MODEL_MAX_LENGTH_MAPPING = {
     r"(anthropic/)?claude-(fable|mythos)-5(?:-1)?": 1_000_000,
     r"(anthropic/)?claude-(opus|sonnet|haiku)-5-5": 1_000_000,
     r"(anthropic/)?claude-fable-5-2": 1_000_000,
+    # Specs: https://platform.claude.com/docs/en/about-claude/models/overview
     # Bedrock IDs retain their transport prefix; these patterns are metadata-only.
     (
         r"(?:bedrock/)?(?:global\.|us\.|eu\.|au\.|jp\.|ca\.)?"
@@ -262,6 +263,8 @@ MODEL_RELEASE_DATE_MAPPING = {
     r"(anthropic/)?claude-(?:fable|mythos)-5": "2026-06-09",
     r"(anthropic/)?claude-sonnet-5": "2026-06-30",
     r"(anthropic/)?claude-opus-5": "2026-07-24",
+    # AWS launch dates: https://docs.aws.amazon.com/bedrock/latest/userguide/
+    # model-card-anthropic-claude-{opus-5-5,sonnet-5-5,haiku-5-5,fable-5-2}.html
     r"(anthropic/)?claude-opus-5-5": "2026-09-22",
     r"(anthropic/)?claude-sonnet-5-5": "2026-09-28",
     r"(anthropic/)?claude-haiku-5-5": "2026-10-07",
@@ -2618,8 +2621,8 @@ def clean_model_id(model_id: str, benchmark_config: BenchmarkConfig) -> str:
             pattern=rf"^{re.escape(unofficial_prefix)}", repl="", string=new_model_id
         )
 
-    if benchmark_config.api_base is not None and not (
-        any(new_model_id.startswith(prefix) for prefix in CUSTOM_INFERENCE_API_PREFIXES)
+    if benchmark_config.api_base is not None and not any(
+        new_model_id.startswith(prefix) for prefix in CUSTOM_INFERENCE_API_PREFIXES
     ):
         if benchmark_config.generative_type == GenerativeType.BASE:
             prefix = "text-completion-openai/"
