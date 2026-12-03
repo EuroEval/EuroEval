@@ -135,13 +135,13 @@ test("instrumented active collection is adopted without terminal input", async (
     supervisor_start: "supervisor-start",
     pgid: 400,
   };
-  const processRows = [
+  let processRows = [
     "100 1 100 400 ttys009 Wed Dec  2 15:31:06 2026 /bin/zsh",
     "400 100 400 400 ttys009 Wed Dec  2 15:31:06 2026 make leaderboards",
     "499 400 400 400 ttys009 Wed Dec  2 15:31:06 2026 uv run python -m leaderboards.collection_runtime",
     "500 499 400 400 ttys009 Wed Dec  2 15:31:06 2026 supervisor",
     "501 500 400 400 ttys009 Wed Dec  2 15:31:06 2026 python src/scripts/collect_evaluation_results.py",
-  ].join("\\n") + "\\n";
+  ].join("\n") + "\n";
   const calls = [];
   const workflow = createResultsWorkflow({
     root: ROOT,
@@ -149,23 +149,16 @@ test("instrumented active collection is adopted without terminal input", async (
     runId: "fixture",
     exec: fixture((program, args) => {
       calls.push([program, args]);
+      if (program === "pgrep" && !processRows) return { code: 1 };
       if (program === "pgrep")
-        return { stdout: "500 make leaderboards\\n501 uv run python src/scripts/collect_evaluation_results.py\\n" };
+        return { stdout: "500 make leaderboards\n501 uv run python src/scripts/collect_evaluation_results.py\n" };
       if (program === "ps") return { stdout: processRows };
-      if (program === "uv" && args.includes("collection_runtime")) {
+      if (program === "uv" && args.includes("excluded-models")) return { stdout: "[]" };
+      if (program === "uv" && args.at(-1) === "list") return { stdout: "Pending volunteer submissions:\nNo pending volunteer submissions found.\n" };
+      if (program === "uv" && args.includes("leaderboards.collection_runtime")) {
         if (args.includes("inspect")) return { stdout: JSON.stringify({ pipelines: [record] }) };
-        return {
-          stdout: JSON.stringify({
-            adopted: true,
-            pipeline: {
-              ...record,
-              local_only: true,
-              owner_run_id: "fixture",
-              owner_pid: process.pid,
-              owner_start: "worker-start",
-            },
-          }),
-        };
+        Object.assign(record, { local_only: true, owner_run_id: "fixture", owner_pid: process.pid, owner_start: "worker-start", live: true, consumed_manual_models: [] });
+        return { stdout: JSON.stringify({ adopted: true, pipeline: record }) };
       }
       if (program === "tmux" && args[0] === "list-panes") return { stdout: "" };
       throw new Error(`Unexpected command: ${program} ${args.join(" ")}`);
@@ -178,6 +171,19 @@ test("instrumented active collection is adopted without terminal input", async (
     assert.equal(result.pipeline.pid, 501);
     assert.equal(result.pipeline.supervisor_pid, 500);
     assert.equal(result.pipeline.local_only, true);
+    assert.equal((await workflow.execute({ action: "pipeline-inspect" })).state, "running");
+    await workflow.execute({ action: "review-list" });
+    await assert.rejects(workflow.execute({ action: "harvest-write" }), /remain|deferred/);
+    await assert.rejects(workflow.execute({ action: "review-approve", submission_id: "pending" }), /remain|deferred/);
+    record.owner_run_id = "changed-owner";
+    await assert.rejects(workflow.execute({ action: "pipeline-inspect" }), /identity|owner/);
+    record.owner_run_id = "fixture";
+    record.exited = true;
+    record.exit_code = 7;
+    record.phase = "failed";
+    record.report = { status: "completed", has_new_results: false };
+    processRows = "";
+    await assert.rejects(workflow.execute({ action: "finalize" }), /not exited successfully/);
     assert.equal(calls.some(([program, args]) => program === "tmux" && args[0] === "send-keys"), false);
   } finally {
     await workflow.close();
