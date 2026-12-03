@@ -118,3 +118,68 @@ test("genuine result collection is never interrupted", async () => {
   assert.deepEqual(keystrokes, []);
   assert.ok(result.error);
 });
+
+test("instrumented active collection is adopted without terminal input", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "results-adoption-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const instance = "0123456789abcdef0123456789abcdef";
+  const record = {
+    instance_id: instance,
+    repo_root: ROOT,
+    phase: "collecting",
+    local_only: false,
+    owner_run_id: null,
+    pid: 501,
+    supervisor_pid: 500,
+    process_start: "collector-start",
+    supervisor_start: "supervisor-start",
+    pgid: 400,
+  };
+  const processRows = [
+    "100 1 100 400 ttys009 Wed Dec  2 15:31:06 2026 /bin/zsh",
+    "400 100 400 400 ttys009 Wed Dec  2 15:31:06 2026 make leaderboards",
+    "499 400 400 400 ttys009 Wed Dec  2 15:31:06 2026 uv run python -m leaderboards.collection_runtime",
+    "500 499 400 400 ttys009 Wed Dec  2 15:31:06 2026 supervisor",
+    "501 500 400 400 ttys009 Wed Dec  2 15:31:06 2026 python src/scripts/collect_evaluation_results.py",
+  ].join("\\n") + "\\n";
+  const calls = [];
+  const workflow = createResultsWorkflow({
+    root: ROOT,
+    stateDir: root,
+    runId: "fixture",
+    exec: fixture((program, args) => {
+      calls.push([program, args]);
+      if (program === "pgrep")
+        return { stdout: "500 make leaderboards\\n501 uv run python src/scripts/collect_evaluation_results.py\\n" };
+      if (program === "ps") return { stdout: processRows };
+      if (program === "uv" && args.includes("collection_runtime")) {
+        if (args.includes("inspect")) return { stdout: JSON.stringify({ pipelines: [record] }) };
+        return {
+          stdout: JSON.stringify({
+            adopted: true,
+            pipeline: {
+              ...record,
+              local_only: true,
+              owner_run_id: "fixture",
+              owner_pid: process.pid,
+              owner_start: "worker-start",
+            },
+          }),
+        };
+      }
+      if (program === "tmux" && args[0] === "list-panes") return { stdout: "" };
+      throw new Error(`Unexpected command: ${program} ${args.join(" ")}`);
+    }),
+  });
+  try {
+    const result = await workflow.execute({ action: "pipeline-prepare" });
+    assert.equal(result.prepared, true);
+    assert.equal(result.adopted, true);
+    assert.equal(result.pipeline.pid, 501);
+    assert.equal(result.pipeline.supervisor_pid, 500);
+    assert.equal(result.pipeline.local_only, true);
+    assert.equal(calls.some(([program, args]) => program === "tmux" && args[0] === "send-keys"), false);
+  } finally {
+    await workflow.close();
+  }
+});
