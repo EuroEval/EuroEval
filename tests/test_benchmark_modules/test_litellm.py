@@ -2323,6 +2323,192 @@ def test_base_generation_kwargs_use_text_completion_stop_tokens(
 
 
 @pytest.mark.parametrize(
+    ("model_id", "api_base", "expected_model", "expected_base"),
+    [
+        (
+            "bedrock/global.openai.gpt-5.5",
+            None,
+            "bedrock/converse/global.openai.gpt-5.5",
+            None,
+        ),
+        ("bedrock/us.xai.grok-4.7", None, "bedrock/converse/us.xai.grok-4.7", None),
+        (
+            "bedrock_mantle/openai.gpt-6.2-sol",
+            None,
+            "bedrock_mantle/openai.gpt-6.2-sol",
+            "https://bedrock-mantle.eu-west-1.api.aws/openai/v1",
+        ),
+        (
+            "bedrock_mantle/xai.grok-4.3",
+            None,
+            "bedrock_mantle/xai.grok-4.3",
+            "https://bedrock-mantle.eu-west-1.api.aws/openai/v1",
+        ),
+        (
+            "bedrock_mantle/openai.gpt-6.2-sol",
+            "https://custom.example.com/openai/v1",
+            "bedrock_mantle/openai.gpt-6.2-sol",
+            "https://custom.example.com/openai/v1",
+        ),
+    ],
+)
+def test_bedrock_discovery_uses_supported_transport(
+    model_id: str,
+    api_base: str | None,
+    expected_model: str,
+    expected_base: str | None,
+    benchmark_config: BenchmarkConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Discovery selects a supported transport without registry metadata.
+
+    Args:
+        model_id:
+            Published model or inference profile identifier.
+        api_base:
+            Optional endpoint override.
+        expected_model:
+            Expected outbound LiteLLM routing identifier.
+        expected_base:
+            Expected outbound endpoint.
+        benchmark_config:
+            Benchmark configuration fixture.
+        monkeypatch:
+            Environment isolation fixture.
+    """
+    monkeypatch.delenv("BEDROCK_MANTLE_REGION", raising=False)
+    monkeypatch.delenv("BEDROCK_MANTLE_API_BASE", raising=False)
+    monkeypatch.setenv("AWS_REGION_NAME", "eu-west-1")
+    benchmark_config = dataclasses.replace(benchmark_config, api_base=api_base)
+    with (
+        patch("euroeval.benchmark_modules.litellm.litellm.model_list", []),
+        patch("euroeval.benchmark_modules.litellm.litellm.completion") as completion,
+    ):
+        assert (
+            LiteLLMModel.model_exists(
+                model_id=model_id, benchmark_config=benchmark_config
+            )
+            is True
+        )
+    assert completion.call_args.kwargs["model"] == expected_model
+    assert completion.call_args.kwargs["api_base"] == expected_base
+
+
+@pytest.mark.parametrize(
+    ("model_id", "context_length", "release_date"),
+    [
+        ("bedrock/global.openai.gpt-6.2-astra", 1_050_000, "2026-11-17"),
+        ("bedrock/us.openai.gpt-6.2-sol", 1_050_000, "2026-11-17"),
+        ("bedrock/global.openai.gpt-6-astra", 1_050_000, "2026-09-03"),
+        ("bedrock/global.openai.gpt-6-sol", 1_050_000, "2026-09-22"),
+        ("bedrock/global.openai.gpt-6-luna", 1_050_000, "2026-09-22"),
+        ("bedrock/global.openai.gpt-6.1-sol", 1_000_000, "2026-09-29"),
+        ("bedrock_mantle/openai.gpt-6.1-terra", 1_050_000, "2026-10-26"),
+        ("bedrock/global.openai.gpt-5.6-sol", 1_050_000, "2026-07-09"),
+        ("bedrock/in.openai.gpt-5.6-terra", 1_050_000, "2026-07-09"),
+        ("bedrock/us-gov.openai.gpt-5.6-luna", 1_050_000, "2026-07-09"),
+        ("bedrock/global.openai.gpt-5.5", 1_050_000, "2026-04-23"),
+        ("bedrock/global.openai.gpt-5.4", 1_050_000, "2026-03-05"),
+        ("bedrock/openai.gpt-oss-120b-1:0", 131_072, "2025-08-05"),
+        ("bedrock/openai.gpt-oss-20b-1:0", 131_072, "2025-08-05"),
+        ("bedrock_mantle/openai.gpt-oss-120b", 131_072, "2025-08-05"),
+        ("bedrock_mantle/openai.gpt-oss-20b", 131_072, "2025-08-05"),
+        ("bedrock/openai.gpt-oss-safeguard-120b", 131_072, "2025-10-29"),
+        ("bedrock_mantle/openai.gpt-oss-safeguard-20b", 131_072, "2025-10-29"),
+        ("bedrock/global.openai.gpt-5.6-cyber", 1_050_000, "2026-08-12"),
+        ("bedrock/global.openai.gpt-daybreak-blue-5.6-sol", 1_050_000, "2026-08-12"),
+        ("bedrock/global.openai.gpt-6-cyber", 1_050_000, "2026-12-01"),
+        ("bedrock/global.openai.gpt-daybreak-blue-6-sol", 1_050_000, "2026-12-01"),
+        ("bedrock/global.openai.gpt-daybreak-blue-6-luna", 1_050_000, "2026-12-01"),
+        ("bedrock_mantle/xai.grok-4.3", 1_000_000, "2026-06-15"),
+        ("bedrock/us.xai.grok-4.6", 500_000, "2026-08-12"),
+        ("bedrock/global.xai.grok-4.7", 524_288, "2026-09-17"),
+    ],
+)
+def test_bedrock_openai_and_grok_metadata(
+    model_id: str,
+    context_length: int,
+    release_date: str,
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+) -> None:
+    """Catalog identifiers expose metadata and retain provider routing.
+
+    Args:
+        model_id:
+            Published model or inference profile identifier.
+        context_length:
+            Documented context limit for this deployment.
+        release_date:
+            Known model release date.
+        dataset_config:
+            Dataset configuration fixture.
+        benchmark_config:
+            Benchmark configuration fixture.
+    """
+    benchmark_config = dataclasses.replace(
+        benchmark_config,
+        max_context_length=None,
+        generative_type=None,
+        api_base="https://example.invalid/v1",
+    )
+    config = LiteLLMModel.get_model_config(
+        model_id=model_id, benchmark_config=benchmark_config
+    )
+    with patch(
+        "euroeval.benchmark_modules.litellm.supports_reasoning", return_value=False
+    ):
+        model = LiteLLMModel(
+            model_config=config,
+            dataset_config=dataset_config,
+            benchmark_config=benchmark_config,
+            log_metadata=False,
+        )
+        assert model.generative_type == GenerativeType.REASONING
+    assert config.model_id == model_id
+    assert config.release_date == release_date
+    assert model.model_max_length == context_length
+    expected_transport_id = (
+        "bedrock/converse/" + model_id.removeprefix("bedrock/")
+        if model_id.startswith("bedrock/")
+        else model_id
+    )
+    assert (
+        clean_model_id(model_id=model_id, benchmark_config=benchmark_config)
+        == expected_transport_id
+    )
+
+
+@pytest.mark.parametrize("api_base", [None, "https://bedrock.example.com"])
+@pytest.mark.parametrize(
+    "model_id",
+    [
+        "bedrock/anthropic.claude-opus-5-5",
+        "bedrock/global.anthropic.claude-fable-5-2",
+        "bedrock/eu.anthropic.claude-sonnet-5-5",
+        "bedrock/jp.anthropic.claude-haiku-5-5",
+    ],
+)
+def test_bedrock_transport_id_is_preserved(
+    model_id: str, api_base: str | None, benchmark_config: BenchmarkConfig
+) -> None:
+    """Native Bedrock routing survives custom endpoint configuration.
+
+    Args:
+        model_id:
+            Native Bedrock model or inference profile identifier.
+        api_base:
+            Optional custom endpoint.
+        benchmark_config:
+            Benchmark configuration fixture.
+    """
+    benchmark_config = dataclasses.replace(benchmark_config, api_base=api_base)
+    assert (
+        clean_model_id(model_id=model_id, benchmark_config=benchmark_config) == model_id
+    )
+
+
+@pytest.mark.parametrize(
     "generative_type", [GenerativeType.INSTRUCTION_TUNED, GenerativeType.REASONING]
 )
 def test_chat_generation_kwargs_keep_empty_stop_tokens(
@@ -2371,3 +2557,154 @@ def test_chat_generation_kwargs_keep_empty_stop_tokens(
         generation_kwargs = model.get_generation_kwargs(dataset_config=dataset_config)
 
     assert generation_kwargs["stop"] == []
+
+
+@pytest.mark.parametrize(
+    ("name", "release_date"),
+    [
+        ("opus-5-5", "2026-09-22"),
+        ("sonnet-5-5", "2026-09-28"),
+        ("haiku-5-5", "2026-10-07"),
+        ("fable-5-2", "2026-11-09"),
+    ],
+)
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "",
+        "anthropic/",
+        "bedrock/anthropic.",
+        "bedrock/global.anthropic.",
+        "bedrock/us.anthropic.",
+    ],
+)
+def test_current_claude_metadata(
+    name: str,
+    release_date: str,
+    prefix: str,
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+) -> None:
+    """Direct and Bedrock Claude IDs expose metadata without losing routing.
+
+    Args:
+        name:
+            Published model name suffix.
+        release_date:
+            Documented launch date.
+        prefix:
+            Provider and inference routing prefix.
+        dataset_config:
+            Dataset configuration fixture.
+        benchmark_config:
+            Benchmark configuration fixture.
+    """
+    model_id = f"{prefix}claude-{name}"
+    benchmark_config = dataclasses.replace(
+        benchmark_config, max_context_length=None, generative_type=None
+    )
+    config = LiteLLMModel.get_model_config(
+        model_id=model_id, benchmark_config=benchmark_config
+    )
+    with patch(
+        "euroeval.benchmark_modules.litellm.supports_reasoning", return_value=False
+    ):
+        model = LiteLLMModel(
+            model_config=config,
+            dataset_config=dataset_config,
+            benchmark_config=benchmark_config,
+            log_metadata=False,
+        )
+        assert model.generative_type == GenerativeType.REASONING
+    assert config.model_id == model_id
+    assert config.release_date == release_date
+    assert model.model_max_length == 1_000_000
+
+
+@pytest.mark.parametrize(
+    ("name", "prefix", "release_date", "context_length"),
+    [
+        ("gpt-4o", "openai.", "2024-05-13", 128_000),
+        ("claude-sonnet-4-6", "anthropic.", "2026-02-17", 1_000_000),
+        ("grok-3-mini", "xai.", "2025-04-09", -1),
+    ],
+)
+@pytest.mark.parametrize("route", ["bedrock/", "bedrock_mantle/"])
+def test_shared_provider_prefix_metadata(
+    name: str,
+    prefix: str,
+    release_date: str,
+    context_length: int,
+    route: str,
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+) -> None:
+    """All three providers share metadata across direct and AWS naming schemes.
+
+    Args:
+        name:
+            Model name within the provider.
+        prefix:
+            AWS vendor prefix.
+        release_date:
+            Expected original release date.
+        context_length:
+            Expected context length, or unknown sentinel.
+        route:
+            LiteLLM AWS provider route.
+        dataset_config:
+            Dataset configuration fixture.
+        benchmark_config:
+            Benchmark configuration fixture.
+    """
+    model_id = f"{route}{prefix}{name}"
+    benchmark_config = dataclasses.replace(benchmark_config, max_context_length=None)
+    config = LiteLLMModel.get_model_config(
+        model_id=model_id, benchmark_config=benchmark_config
+    )
+    model = LiteLLMModel(
+        model_config=config,
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+        log_metadata=False,
+    )
+    assert config.model_id == model_id
+    assert config.release_date == release_date
+    assert model.model_max_length == context_length
+
+
+@pytest.mark.parametrize(
+    "model_id",
+    [
+        "bedrock/global.anthropic.claude-opus-5-50",
+        "bedrock/us.anthropic.claude-fable-5-2-preview",
+        "anthropic/claude-haiku-5-5-preview",
+    ],
+)
+def test_unknown_claude_variants_have_no_metadata(
+    model_id: str, dataset_config: DatasetConfig, benchmark_config: BenchmarkConfig
+) -> None:
+    """Unpublished nearby model names do not inherit known metadata.
+
+    Args:
+        model_id:
+            Unrecognised model identifier.
+        dataset_config:
+            Dataset configuration fixture.
+        benchmark_config:
+            Benchmark configuration fixture.
+    """
+    benchmark_config = dataclasses.replace(
+        benchmark_config, max_context_length=None, generative_type=None
+    )
+    config = LiteLLMModel.get_model_config(
+        model_id=model_id, benchmark_config=benchmark_config
+    )
+    model = LiteLLMModel(
+        model_config=config,
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+        log_metadata=False,
+    )
+    assert config.release_date is None
+    assert model.model_max_length == -1
