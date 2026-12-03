@@ -382,6 +382,18 @@ class UserGrants:
                 await self.redis.set(name=pending_key, value="pending", ex=2592000)
                 try:
                     await assert_owned()
+                except BaseException:
+                    # No comment request has started, so this reservation is safe
+                    # to clear even when the ownership check was cancelled.
+                    await asyncio.shield(
+                        self._clear_comment_pending(
+                            lock_key=comment_lock_key,
+                            lock_token=comment_lock,
+                            pending_key=pending_key,
+                        )
+                    )
+                    raise
+                try:
                     posted = await self.http.post(
                         f"https://api.github.com/repos/EuroEval/EuroEval/issues/{issue_number}/comments",
                         headers={

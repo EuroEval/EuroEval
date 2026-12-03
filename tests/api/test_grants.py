@@ -23,6 +23,13 @@ from euroeval_api.grants import UserGrants, WorkerIdentity
 from euroeval_api.markers import MarkerLease, VolunteerMarker, sign_volunteer_marker
 from euroeval_api.state import LeaseRecord, put_lease
 
+
+class ContributorLease(LeaseRecord):
+    """Authoritative lease fields used by public assignment reconciliation."""
+
+    contributor: str
+
+
 _USER = {"id": 4, "login": "volunteer"}
 _HASH = hashlib.sha256(b"credential").hexdigest()
 _CREDENTIAL_KEY = f"euroeval:worker:credential:{_HASH}"
@@ -465,7 +472,7 @@ async def test_reconciliation_assigns_missing_volunteer_after_comment(
     monkeypatch.setenv("GITHUB_TOKEN", "fabricated-github-token")
     identity = await retain(grants=grants, redis=native_redis_client)
 
-    lease = {
+    lease: ContributorLease = {
         "issue_number": 7,
         "language": "da",
         "lease_id": "current-volunteer",

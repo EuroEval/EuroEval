@@ -105,7 +105,7 @@ async def test_release_removes_only_owned_assignment(
         "assignees": [{"login": "worker-login"}, {"login": "manual-user"}],
     }
 
-    failed_reads = 3
+    failed_reads = 3 if reason == "unsafe_model" else 0
 
     def provider(request: httpx.Request) -> httpx.Response:
         """Model GitHub reads and apply actual issue/assignment mutations.

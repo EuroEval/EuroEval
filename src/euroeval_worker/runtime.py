@@ -389,6 +389,12 @@ class Worker:
                 continue
             if active is not None and active.release_pending:
                 if active.release_reason in {"user_cancelled", "cancelled"}:
+                    if not _lease_is_valid(active.lease):
+                        self.state.archive_active()
+                        logger.info(
+                            "Cancelled lease expired; preserved its saved outputs"
+                        )
+                        return 130 if launcher_managed else None
                     try:
                         self.client.release(
                             credential=self._credential,

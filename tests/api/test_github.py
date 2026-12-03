@@ -24,65 +24,6 @@ class ContributorLease(LeaseRecord):
     contributor: str
 
 
-@pytest.mark.anyio
-async def test_comment_fence_rechecks_current_issue_and_lease(
-    monkeypatch: pytest.MonkeyPatch, native_redis_client: Redis
-) -> None:
-    """A closed issue cannot pass the comment-write ownership callback."""
-    monkeypatch.setenv("VOLUNTEER_MARKER_SECRET", "fabricated-marker-secret")
-    monkeypatch.setenv("GITHUB_TOKEN", "fabricated-github-token")
-    lease: ContributorLease = {
-        "issue_number": 42,
-        "language": "da",
-        "lease_id": "active-lease",
-        "contributor": "owner",
-        "expires_at": "2099-01-01T00:00:00Z",
-    }
-    assert await put_lease(redis=native_redis_client, lease=lease)
-    marker: VolunteerMarker = {
-        "protocol_version": "volunteer-worker/v1",
-        "coordinator": "broker",
-        "submission": "active",
-        "leases": [
-            {
-                "lease_id": "active-lease",
-                "language": "da",
-                "worker": "worker",
-                "contributor": "owner",
-                "expires_at": "2099-01-01T00:00:00Z",
-                "ownership_mode": "public",
-            }
-        ],
-    }
-    sign_volunteer_marker(issue_number=42, marker=marker)
-    issue: GithubIssue = {
-        "number": 42,
-        "title": "Evaluation",
-        "body": "",
-        "state": "closed",
-        "assignees": [],
-    }
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(status_code=200, json=issue)
-
-    identity: WorkerIdentity = {"hash": "opaque", "contributor": "owner"}
-
-    async def owned() -> None:
-        return None
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        github = GitHub(http=client)
-        with pytest.raises(RuntimeError, match="Comment ownership fence lost"):
-            await github._assert_comment_fence(
-                redis=native_redis_client,
-                issue_number=42,
-                lease={"lease_id": "active-lease", "language": "da"},
-                identity=identity,
-                assert_owned=owned,
-            )
-
-
 def test_lease_ownership_distinguishes_public_and_legacy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -138,6 +79,65 @@ def test_lease_ownership_distinguishes_public_and_legacy(
         }
         with pytest.raises(HTTPException):
             require_lease_ownership(issue=tampered, lease=lease)
+
+
+@pytest.mark.anyio
+async def test_reconciliation_does_not_comment_for_closed_issue(
+    monkeypatch: pytest.MonkeyPatch, native_redis_client: Redis
+) -> None:
+    """Public assignment reconciliation never comments on a closed issue."""
+    monkeypatch.setenv("VOLUNTEER_MARKER_SECRET", "fabricated-marker-secret")
+    monkeypatch.setenv("GITHUB_TOKEN", "fabricated-github-token")
+    lease: ContributorLease = {
+        "issue_number": 42,
+        "language": "da",
+        "lease_id": "active-lease",
+        "contributor": "owner",
+        "expires_at": "2099-01-01T00:00:00Z",
+    }
+    assert await put_lease(redis=native_redis_client, lease=lease)
+    marker: VolunteerMarker = {
+        "protocol_version": "volunteer-worker/v1",
+        "coordinator": "broker",
+        "submission": "active",
+        "leases": [
+            {
+                "lease_id": "active-lease",
+                "language": "da",
+                "worker": "worker",
+                "contributor": "owner",
+                "expires_at": "2099-01-01T00:00:00Z",
+                "ownership_mode": "public",
+            }
+        ],
+    }
+    signed = sign_volunteer_marker(issue_number=42, marker=marker)
+    issue: GithubIssue = {
+        "number": 42,
+        "title": "Evaluation",
+        "body": "",
+        "state": "closed",
+        "assignees": [],
+    }
+    requests: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        return httpx.Response(status_code=200, json=issue)
+
+    async def owned() -> None:
+        return None
+
+    identity: WorkerIdentity = {"hash": "opaque", "contributor": "owner"}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await GitHub(http=client).reconcile_public_assignments(
+            redis=native_redis_client,
+            issue=issue,
+            marker=signed,
+            assert_owned=owned,
+            identity=identity,
+        )
+    assert not any(path.endswith("/comments") for path in requests)
 
 
 @pytest.mark.anyio

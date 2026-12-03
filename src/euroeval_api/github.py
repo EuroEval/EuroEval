@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections.abc as c
+import logging
 import math
 import time
 import typing as t
@@ -15,6 +16,7 @@ from redis.asyncio import Redis
 from .dependencies import fetch_with_retry, require_env
 from .grants import UserGrants, WorkerIdentity
 from .markers import (
+    MarkerLease,
     VolunteerMarker,
     parse_volunteer_marker,
     replace_volunteer_marker,
@@ -26,6 +28,7 @@ from .state import get_lease_for_issue
 
 REPOSITORY = "EuroEval/EuroEval"
 REQUEST_LABEL = "model evaluation request"
+logger = logging.getLogger(__name__)
 
 
 class GithubIssue(t.TypedDict):
@@ -230,47 +233,36 @@ class GitHub:
             except Exception:
                 protected.add(login)
         current = issue
-        for key, login in desired.items():
-            if has_issue_assignee(issue=current, login=login):
-                continue
+        missing = {
+            key: login
+            for key, login in desired.items()
+            if not has_issue_assignee(issue=current, login=login)
+        }
+        for key, login in missing.items():
             try:
                 await assert_owned()
-                try:
-                    await self.assign_issue(number=issue["number"], login=login)
-                except Exception:
-                    pass
-                observed = await self.get_issue(number=issue["number"])
-                if (
-                    not has_issue_assignee(issue=observed, login=login)
-                    and identity is not None
-                    and identity["contributor"].lower() == login.lower()
-                    and await self._assignee_missing(login=login)
-                    and observed["state"] == "open"
-                ):
-                    try:
-                        confirmed = await UserGrants(
-                            http=self.http, redis=redis
-                        ).ensure_volunteer_comment(
-                            identity=identity,
-                            issue_number=issue["number"],
-                            assert_owned=lambda: self._assert_comment_fence(
-                                redis=redis,
-                                issue_number=issue["number"],
-                                lease=lease,
-                                identity=identity,
-                                assert_owned=assert_owned,
-                            ),
-                        )
-                        if confirmed:
-                            await self.assign_issue(number=issue["number"], login=login)
-                            observed = await self.get_issue(number=issue["number"])
-                    except Exception:
-                        pass
+                observed = await self._assign_and_observe(
+                    number=issue["number"], login=login
+                )
+                observed = await self._enable_public_assignment(
+                    redis=redis,
+                    issue=observed,
+                    marker=marker,
+                    login=login,
+                    identity=identity,
+                    assert_owned=assert_owned,
+                )
                 if has_issue_assignee(issue=observed, login=login):
                     tracked[key] = login
                     current = observed
+                else:
+                    logger.warning(
+                        "Volunteer assignment pending for issue %s", issue["number"]
+                    )
             except Exception:
-                continue
+                logger.warning(
+                    "Volunteer assignment pending for issue %s", issue["number"]
+                )
         for key, login in list(tracked.items()):
             if key in desired or key in protected:
                 continue
@@ -322,11 +314,126 @@ class GitHub:
                 }
         return {"issue": current, "marker": marker, "pending_removals": pending}
 
+    async def _assign_and_observe(self, number: int, login: str) -> GithubIssue:
+        """Observe assignment even when its write response was lost.
+
+        Args:
+            number: Issue receiving the assignment.
+            login: Contributor to assign.
+
+        Returns:
+            A fresh issue, the authority for whether GitHub applied the assignment.
+        """
+        try:
+            await self.assign_issue(number=number, login=login)
+        except Exception:
+            pass
+        return await self.get_issue(number=number)
+
+    async def assign_issue(self, number: int, login: str) -> None:
+        """Request an assignment without assuming GitHub actually applies it.
+
+        Args:
+            number:
+                Issue number.
+            login:
+                Contributor to assign.
+        """
+        await self.request(
+            path=f"/repos/{REPOSITORY}/issues/{number}/assignees",
+            method="POST",
+            body={"assignees": [login]},
+        )
+
+    async def get_issue(self, number: int) -> GithubIssue:
+        """Fetch the current issue, rather than inferring ownership from a cache.
+
+        Args:
+            number:
+                Issue number.
+
+        Returns:
+            Current issue JSON.
+        """
+        return t.cast(
+            GithubIssue, await self.request(path=f"/repos/{REPOSITORY}/issues/{number}")
+        )
+
+    async def _enable_public_assignment(
+        self,
+        redis: Redis,
+        issue: GithubIssue,
+        marker: VolunteerMarker,
+        login: str,
+        identity: WorkerIdentity | None,
+        assert_owned: c.Callable[[], c.Awaitable[None]],
+    ) -> GithubIssue:
+        """Enable only the authenticated volunteer's observed missing assignment.
+
+        Args:
+            redis: Authoritative lease and encrypted grant store.
+            issue: Fresh issue after the ordinary assignment attempt.
+            marker: Signed ownership evidence from reconciliation.
+            login: Contributor whose assignment was attempted.
+            identity: Authenticated worker, if this is a worker request.
+            assert_owned: Caller-held issue mutex fence.
+
+        Returns:
+            The freshly observed issue if a comment enabled assignment.
+        """
+        if (
+            has_issue_assignee(issue=issue, login=login)
+            or identity is None
+            or identity["contributor"].casefold() != login.casefold()
+            or issue["state"] != "open"
+            or not await self._assignee_missing(login=login)
+        ):
+            return issue
+        candidate: MarkerLease | None = None
+        for item in marker["leases"]:
+            if (
+                item["contributor"].casefold() != login.casefold()
+                or item.get("ownership_mode") != "public"
+                or timestamp(value=item["expires_at"]) <= time.time() * 1000
+            ):
+                continue
+            try:
+                await self._assert_comment_fence(
+                    redis=redis,
+                    issue_number=issue["number"],
+                    lease=item,
+                    identity=identity,
+                    assert_owned=assert_owned,
+                )
+            except RuntimeError:
+                continue
+            candidate = item
+            break
+        if candidate is None:
+            return issue
+        confirmed = await UserGrants(
+            http=self.http, redis=redis
+        ).ensure_volunteer_comment(
+            identity=identity,
+            issue_number=issue["number"],
+            assert_owned=lambda: self._assert_comment_fence(
+                redis=redis,
+                issue_number=issue["number"],
+                lease=candidate,
+                identity=identity,
+                assert_owned=assert_owned,
+            ),
+        )
+        if confirmed:
+            await assert_owned()
+            return await self._assign_and_observe(number=issue["number"], login=login)
+        return issue
+
     async def _assert_comment_fence(
         self,
         redis: Redis,
         issue_number: int,
-        lease: c.Mapping[str, object],
+        lease: MarkerLease,
         identity: WorkerIdentity,
         assert_owned: c.Callable[[], c.Awaitable[None]],
     ) -> None:
@@ -353,33 +460,20 @@ class GitHub:
             ):
                 raise RuntimeError
             active = await get_lease_for_issue(
-                redis=redis, issue=issue_number, language=t.cast(str, lease["language"])
+                redis=redis, issue=issue_number, language=lease["language"]
             )
             if (
                 not active
                 or active.get("released")
                 or active.get("lease_id") != lease.get("lease_id")
                 or not isinstance(active.get("contributor"), str)
-                or t.cast(str, active["contributor"]).lower() != contributor.lower()
+                or str(active.get("contributor")).lower() != contributor.lower()
+                or not math.isfinite(timestamp(value=active["expires_at"]))
                 or timestamp(value=active["expires_at"]) <= time.time() * 1000
             ):
                 raise RuntimeError
         except Exception as exc:
             raise RuntimeError("Comment ownership fence lost.") from exc
-
-    async def get_issue(self, number: int) -> GithubIssue:
-        """Fetch the current issue, rather than inferring ownership from a cache.
-
-        Args:
-            number:
-                Issue number.
-
-        Returns:
-            Current issue JSON.
-        """
-        return t.cast(
-            GithubIssue, await self.request(path=f"/repos/{REPOSITORY}/issues/{number}")
-        )
 
     async def _assignee_missing(self, login: str) -> bool:
         """Return true only when GitHub specifically reports an unknown assignee."""
@@ -396,21 +490,6 @@ class GitHub:
             },
         )
         return response.status_code == 404
-
-    async def assign_issue(self, number: int, login: str) -> None:
-        """Request an assignment without assuming GitHub actually applies it.
-
-        Args:
-            number:
-                Issue number.
-            login:
-                Contributor to assign.
-        """
-        await self.request(
-            path=f"/repos/{REPOSITORY}/issues/{number}/assignees",
-            method="POST",
-            body={"assignees": [login]},
-        )
 
     async def patch_issue(self, number: int, body: str) -> None:
         """Replace an issue body after the caller checks its ownership fence.
