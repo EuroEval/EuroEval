@@ -9,8 +9,12 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Added documented Claude 5.5 and Fable 5.2 release/context metadata and preserved
-  native Bedrock Anthropic model IDs through the LiteLLM custom-endpoint seam.
+- Added AWS-qualified OpenAI and xAI model metadata recognition through LiteLLM model IDs.
+- Added GPT-6.1 Sol and Grok 4.3 context/release metadata while retaining native model defaults.
+
+### Fixed
+
+- Recognize Bedrock and Bedrock Mantle vendor-qualified model IDs for model metadata.
 
 ## [v18.5.1] - 2026-12-02
 
