@@ -61,6 +61,7 @@ from euroeval_worker.review import (
 )
 from leaderboards.backup import backup_results
 from leaderboards.canonical_publication import BucketApi, CanonicalPublisher
+from leaderboards.collection_runtime import run as run_collection_runtime
 from leaderboards.constants import (
     MODEL_REQUEST_LABEL,
     MODELS_PY_PATH,
@@ -146,7 +147,12 @@ def main(
     Raises:
         KeyboardInterrupt: If collection is interrupted.
         SystemExit: If a collection or validation step fails.
+        click.ClickException: If invoked without the runtime startup guard.
     """
+    if not os.environ.get("EUROEVAL_COLLECTION_RUNTIME_GUARD"):
+        raise click.ClickException(
+            "Collector must be started by the collection runtime supervisor."
+        )
     report_path = os.environ.get("EUROEVAL_RESULTS_REPORT_PATH")
     report: dict[str, object] = {
         "status": "running",
@@ -1771,4 +1777,11 @@ def verify_leaderboards() -> bool:
 
 
 if __name__ == "__main__":
-    main()
+    if os.environ.get("EUROEVAL_COLLECTION_RUNTIME_GUARD"):
+        main()
+    else:
+        raise SystemExit(
+            run_collection_runtime(
+                root=Path(__file__).resolve().parents[2], args=[__file__, *sys.argv[1:]]
+            )
+        )
