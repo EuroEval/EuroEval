@@ -54,6 +54,14 @@ if ARGV[2] ~= '' and old ~= ARGV[2] then return -1 end;
 redis.call('DEL',KEYS[2],KEYS[3]); return 1
 """
 
+_STAGE_ROTATION = """
+if redis.call('GET',KEYS[1]) ~= ARGV[1] then return 0 end;
+if redis.call('EXISTS',KEYS[2]) == 0 then return -1 end;
+local old=redis.call('GET',KEYS[3]);
+if not old or cjson.decode(old).generation ~= ARGV[2] then return -2 end;
+redis.call('SET',KEYS[4],ARGV[3],'EX',2592000); return 1
+"""
+
 _CLEAR_PENDING = """
 if redis.call('GET',KEYS[1]) == ARGV[1] then
 return redis.call('DEL',KEYS[2]) else return 0 end
@@ -483,96 +491,134 @@ class UserGrants:
     async def _renew_live_grant(
         self, identity: WorkerIdentity, config: _Config, grant: _Grant, lock_token: str
     ) -> _Grant:
-        """Refresh near-expiry authority and persist rotation before using it.
+        """Recover or refresh authority without losing returned rotated credentials.
+
+        Args:
+            identity: Authenticated worker identity.
+            config: Configured App and encryption authority.
+            grant: Existing verified grant.
+            lock_token: Held grant-lock owner.
 
         Returns:
-            Existing or safely rotated grant.
+            Verified, durably persisted authority.
 
         Raises:
-            InvalidGrant: If refresh or identity verification fails.
-            ValueError: If stored grant data is malformed.
+            InvalidGrant: If refresh, identity, or persistence fencing fails.
+            asyncio.CancelledError: After preserving any returned token rotation.
         """
-        if grant["accessExpires"] > time.time() * 1000 + 60_000:
-            return grant
-        response = await self.http.post(
-            "https://github.com/login/oauth/access_token",
-            headers={"accept": "application/json", "content-type": "application/json"},
-            json={
-                "client_id": config.client_id,
-                "client_secret": config.client_secret,
-                "grant_type": "refresh_token",
-                "refresh_token": grant["refresh"],
-            },
-            follow_redirects=False,
-        )
-        try:
-            data = response.json()
-            access, refresh = data["access_token"], data["refresh_token"]
-            access_life, refresh_life = (
-                data["expires_in"],
-                data["refresh_token_expires_in"],
-            )
-            if (
-                not response.is_success
-                or not all(
-                    isinstance(value, (int, float))
-                    and math.isfinite(value)
-                    and value > 0
-                    for value in (access_life, refresh_life)
-                )
-                or not isinstance(access, str)
-                or not access
-                or not isinstance(refresh, str)
-                or not refresh
-            ):
-                raise ValueError()
-        except (ValueError, KeyError, TypeError):
-            raise InvalidGrant() from None
-        user_id, login = await self._verify_user(config=config, access=access)
-        if user_id != grant["userId"] or login.lower() != grant["contributor"].lower():
-            raise InvalidGrant()
-        now = time.time() * 1000
-        rotated: _Grant = {
-            **grant,
-            "generation": secrets.token_urlsafe(nbytes=18),
-            "access": access,
-            "refresh": refresh,
-            "accessExpires": int(now + access_life * 1000),
-            "refreshExpires": int(now + refresh_life * 1000),
-        }
         key = f"{_PREFIX}{identity['hash']}"
-        current = await self.redis.get(key)
+        rotation_key = f"{key}:rotation"
+        pending = await self.redis.get(rotation_key)
+        rotated: _Grant | None = None
+        if isinstance(pending, str):
+            candidate = self._unseal(
+                raw=pending, config=config, credential_hash=identity["hash"]
+            )
+            if candidate["generation"] == grant["generation"]:
+                rotated = candidate
+        if rotated is None and grant["accessExpires"] > time.time() * 1000 + 60_000:
+            return grant
+        if rotated is None:
+            response = await self.http.post(
+                "https://github.com/login/oauth/access_token",
+                headers={
+                    "accept": "application/json",
+                    "content-type": "application/json",
+                },
+                json={
+                    "client_id": config.client_id,
+                    "client_secret": config.client_secret,
+                    "grant_type": "refresh_token",
+                    "refresh_token": grant["refresh"],
+                },
+                follow_redirects=False,
+            )
+            try:
+                data = response.json()
+                access, refresh = data["access_token"], data["refresh_token"]
+                access_life, refresh_life = (
+                    data["expires_in"],
+                    data["refresh_token_expires_in"],
+                )
+                if (
+                    not response.is_success
+                    or not all(
+                        type(value) in (int, float)
+                        and math.isfinite(value)
+                        and value > 0
+                        for value in (access_life, refresh_life)
+                    )
+                    or not isinstance(access, str)
+                    or not access
+                    or not isinstance(refresh, str)
+                    or not refresh
+                ):
+                    raise InvalidGrant()
+            except (ValueError, KeyError, TypeError):
+                raise InvalidGrant() from None
+            now = time.time() * 1000
+            # The staging envelope remains bound to the predecessor generation.
+            # It is never usable for comments until identity verification succeeds.
+            rotated = {
+                **grant,
+                "access": access,
+                "refresh": refresh,
+                "accessExpires": int(now + access_life * 1000),
+                "refreshExpires": int(now + refresh_life * 1000),
+            }
+            operation = asyncio.create_task(
+                self.redis.execute_command(
+                    "EVAL",
+                    _STAGE_ROTATION,
+                    "4",
+                    f"{key}:lock",
+                    f"{_CREDENTIAL}{identity['hash']}",
+                    key,
+                    rotation_key,
+                    lock_token,
+                    grant["generation"],
+                    self._seal(record=rotated, config=config),
+                )
+            )
+            try:
+                outcome = await asyncio.shield(operation)
+            except asyncio.CancelledError:
+                # Finish the bounded Redis write before releasing its owner lock.
+                await operation
+                raise
+            if outcome != 1:
+                raise InvalidGrant()
+        user_id, login = await self._verify_user(
+            config=config, access=rotated["access"]
+        )
         if (
-            not isinstance(current, str)
-            or self._unseal(
-                raw=current, config=config, credential_hash=identity["hash"]
-            )["generation"]
-            != grant["generation"]
+            user_id != grant["userId"]
+            or login.casefold() != grant["contributor"].casefold()
         ):
             raise InvalidGrant()
+        rotated = {**rotated, "generation": secrets.token_urlsafe(nbytes=18)}
+        now = time.time() * 1000
         outcome = await self.redis.execute_command(
-            *[
-                "EVAL",
-                _PERSIST,
-                "3",
-                f"{key}:lock",
-                f"{_CREDENTIAL}{identity['hash']}",
-                key,
-                lock_token,
-                grant["generation"],
-                self._seal(record=rotated, config=config),
-                str(
-                    max(
-                        1,
-                        min(
-                            2592000, math.ceil((rotated["refreshExpires"] - now) / 1000)
-                        ),
-                    )
-                ),
-            ]
+            "EVAL",
+            _PERSIST,
+            "3",
+            f"{key}:lock",
+            f"{_CREDENTIAL}{identity['hash']}",
+            key,
+            lock_token,
+            grant["generation"],
+            self._seal(record=rotated, config=config),
+            str(
+                max(
+                    1, min(2592000, math.ceil((rotated["refreshExpires"] - now) / 1000))
+                )
+            ),
         )
         if outcome != 1:
             raise InvalidGrant()
+        await self._clear_comment_pending(
+            lock_key=f"{key}:lock", lock_token=lock_token, pending_key=rotation_key
+        )
         return rotated
 
     def _seal(self, record: _Grant, config: _Config) -> str:
@@ -942,6 +988,9 @@ class UserGrants:
         pending_key = f"{key}:revocation"
         async with self._lock(key=f"{key}:lock") as token:
             encrypted = await self.redis.get(key)
+            rotation = await self.redis.get(f"{key}:rotation")
+            if isinstance(rotation, str):
+                encrypted = rotation
             if isinstance(encrypted, str):
                 if config is None:
                     await self.redis.set(name=pending_key, value=encrypted, ex=2592000)
@@ -973,7 +1022,9 @@ class UserGrants:
                             value=self._seal(record=pending, config=config),
                             ex=2592000,
                         )
-            await self.redis.delete(f"{_CREDENTIAL}{identity['hash']}")
+            await self.redis.delete(
+                f"{_CREDENTIAL}{identity['hash']}", f"{key}:rotation"
+            )
             removed = await self.redis.execute_command(
                 *[
                     "EVAL",
