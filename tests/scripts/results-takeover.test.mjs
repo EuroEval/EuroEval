@@ -1,8 +1,20 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { createResultsWorkflow } from "../../.pi/extensions/euroeval-results/workflow.mjs";
+
+const ROOT = process.cwd();
+const PID_ROWS = [
+  "100 1 100 400 ttys009 Wed Dec  2 15:31:06 2026 /bin/zsh",
+  "400 100 400 400 ttys009 Wed Dec  2 15:31:06 2026 make leaderboards",
+  "401 400 400 400 ttys009 Wed Dec  2 15:31:06 2026 uv run python src/scripts/collect_evaluation_results.py",
+  "402 401 400 400 ttys009 Wed Dec  2 15:31:06 2026 /venv/bin/python src/scripts/collect_evaluation_results.py",
+].join("\n") + "\n";
+const PROMPT = "Review volunteer submissions before continuing with leaderboard generation? [y/N]: ";
 
 function fixture(respond) {
   return (program, args, options) => {
@@ -26,29 +38,83 @@ function fixture(respond) {
   };
 }
 
-test("legacy running collection is reported without sending terminal input", async () => {
+async function runTakeover({ prompt = PROMPT, changedAfterSend = false, leftoverWriter = false, collecting = false } = {}) {
+  const root = await mkdtemp(join(tmpdir(), "results-takeover-"));
   const keystrokes = [];
+  let paneReads = 0;
+  let psReads = 0;
+  let canceled = false;
   const workflow = createResultsWorkflow({
-    root: process.cwd(),
+    root: ROOT,
+    stateDir: root,
     runId: "takeover-test",
     exec: fixture((program, args) => {
-      if (program === "pgrep") return { stdout: "500 make leaderboards\n" };
-      if (program === "uv") return { stdout: '{"pipelines":[]}\n' };
+      if (program === "pgrep") return { stdout: "500 make leaderboards\n501 uv run python src/scripts/collect_evaluation_results.py\n" };
+      if (program === "uv") return { stdout: collecting ? '{"pipelines":[{"status":"running"}]}' : '{"pipelines":[]}\n' };
       if (program === "tmux" && args[0] === "list-panes")
-        return { stdout: "" };
-      if (program === "ps") return { stdout: "" };
-      if (program === "tmux" && args[0] === "send-keys")
+        return { stdout: `%7|${ROOT}|100|/dev/ttys009\n` };
+      if (program === "ps") {
+        psReads += 1;
+        if (canceled && leftoverWriter)
+          return { stdout: `${PID_ROWS}403 401 400 400 ttys009 Wed Dec  2 15:31:06 2026 writer\n` };
+        if (canceled) return { stdout: `100 1 100 100 ttys009 Wed Dec  2 15:31:06 2026 /bin/zsh\n` };
+        if (changedAfterSend && psReads > 1) return { stdout: PID_ROWS.replace("15:31:06", "15:32:06") };
+        return { stdout: PID_ROWS };
+      }
+      if (program === "tmux" && args[0] === "display-message") {
+        paneReads += 1;
+        return { stdout: `0|${PROMPT.length}|${ROOT}|100|/dev/ttys009\n` };
+      }
+      if (program === "tmux" && args[0] === "capture-pane")
+        return { stdout: paneReads === 1 ? `${PROMPT}\n` : `${prompt}\n` };
+      if (program === "tmux" && args[0] === "send-keys") {
         keystrokes.push(args.at(-1));
+        canceled = true;
+        return { stdout: "" };
+      }
       throw new Error(`Unexpected command: ${program} ${args.join(" ")}`);
     }),
   });
   try {
-    await assert.rejects(
-      workflow.execute({ action: "pipeline-prepare" }),
-      /Legacy|read-only|recovery/i,
-    );
-    assert.deepEqual(keystrokes, []);
+    let result;
+    try {
+      result = await workflow.execute({ action: "pipeline-prepare" });
+    } catch (error) {
+      result = { error };
+    }
+    return { result, keystrokes };
   } finally {
     await workflow.close();
+    await rm(root, { recursive: true, force: true });
   }
+}
+
+test("verified legacy preflight prompt is interrupted and pipeline preparation succeeds", async () => {
+  const { result, keystrokes } = await runTakeover();
+  assert.deepEqual(keystrokes, ["C-c"]);
+  assert.equal(result.prepared, true);
+});
+
+test("changed preflight prompt blocks takeover without terminal input", async () => {
+  const { result, keystrokes } = await runTakeover({ prompt: "Different question? [y/N]: " });
+  assert.deepEqual(keystrokes, []);
+  assert.ok(result.error);
+});
+
+test("changed process start time blocks takeover without terminal input", async () => {
+  const { result, keystrokes } = await runTakeover({ changedAfterSend: true });
+  assert.deepEqual(keystrokes, []);
+  assert.ok(result.error);
+});
+
+test("remaining writer in the legacy process group blocks takeover", async () => {
+  const { result, keystrokes } = await runTakeover({ leftoverWriter: true });
+  assert.deepEqual(keystrokes, ["C-c"]);
+  assert.ok(result.error);
+});
+
+test("genuine result collection is never interrupted", async () => {
+  const { result, keystrokes } = await runTakeover({ collecting: true });
+  assert.deepEqual(keystrokes, []);
+  assert.ok(result.error);
 });
