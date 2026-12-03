@@ -202,6 +202,9 @@ async def _remove_cancelled_assignee(
         mutex: Held issue mutex.
         lease: Lease being cancelled.
         issue_number: Issue associated with the lease.
+
+    Raises:
+        RuntimeError: If GitHub still reports the contributor assigned after removal.
     """
     await mutex.assert_owned()
     issue = await github.get_issue(number=issue_number)
@@ -228,6 +231,13 @@ async def _remove_cancelled_assignee(
             for item in observed.get("assignees", []) or []
         ):
             raise
+        return
+    observed = await _observe(github=github, number=issue_number)
+    if observed is None or any(
+        item["login"].lower() == lease["contributor"].lower()
+        for item in observed.get("assignees", []) or []
+    ):
+        raise RuntimeError("cancelled contributor remains assigned")
 
 
 def _expected(marker: markers.VolunteerMarker) -> set[str]:
