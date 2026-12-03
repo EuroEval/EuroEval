@@ -202,6 +202,7 @@ class ActiveLease:
     finalised_submission_id: str | None = None
     evaluation_failures: int = 0
     release_pending: bool = False
+    release_reason: str | None = None
     managed_image_digest: str | None = None
 
 
@@ -305,6 +306,7 @@ class StateStore:
             finalised_submission_id=submission_id,
             evaluation_failures=active.evaluation_failures,
             release_pending=active.release_pending,
+            release_reason=active.release_reason,
             managed_image_digest=active.managed_image_digest,
         )
 
@@ -348,6 +350,9 @@ class StateStore:
                 or not finalised_submission_id
             ):
                 raise ValueError("finalised_submission_id is malformed")
+            release_reason = raw.get("release_reason")
+            if release_reason is not None and not isinstance(release_reason, str):
+                raise ValueError("release_reason is malformed")
             managed_image_digest = raw.get("managed_image_digest")
             if managed_image_digest is not None and (
                 not isinstance(managed_image_digest, str) or not managed_image_digest
@@ -360,6 +365,7 @@ class StateStore:
                 finalised_submission_id=finalised_submission_id,
                 evaluation_failures=evaluation_failures,
                 release_pending=release_pending,
+                release_reason=release_reason,
                 managed_image_digest=managed_image_digest,
             )
         except (OSError, KeyError, TypeError, ValueError) as error:
@@ -375,6 +381,7 @@ class StateStore:
         finalised_submission_id: str | None = None,
         evaluation_failures: int = 0,
         release_pending: bool = False,
+        release_reason: str | None = None,
         managed_image_digest: str | None = None,
     ) -> None:
         """Atomically save a lease before evaluation or submission starts.
@@ -391,7 +398,9 @@ class StateStore:
             evaluation_failures (optional):
                 Number of failed evaluator attempts retained across restarts.
             release_pending (optional):
-                Whether an exhausted failed job must be released before claiming.
+                Whether an unfinished job must be released before claiming.
+            release_reason (optional):
+                Durable reason to send when retrying a pending release.
             managed_image_digest (optional):
                 Managed container image digest associated with the lease.
 
@@ -416,6 +425,7 @@ class StateStore:
                         finalised_submission_id=finalised_submission_id,
                         evaluation_failures=evaluation_failures,
                         release_pending=release_pending,
+                        release_reason=release_reason,
                         managed_image_digest=managed_image_digest,
                     )
                 ),
@@ -449,7 +459,9 @@ class StateStore:
         temporary.replace(path)
         os.chmod(path, 0o600)
 
-    def mark_release_pending(self, *, lease_id: str, github_login: str) -> bool:
+    def mark_release_pending(
+        self, *, lease_id: str, github_login: str, reason: str = "worker_failed"
+    ) -> bool:
         """Mark only the matching authenticated lease for terminal release.
 
         Args:
@@ -457,6 +469,8 @@ class StateStore:
                 Lease identifier observed by the failing run.
             github_login:
                 Authenticated owner of that lease.
+            reason:
+                Release reason to retain for restart-safe retries.
 
         Returns:
             Whether matching active state was marked.
@@ -472,7 +486,11 @@ class StateStore:
                 return False
             self._atomic_write(
                 self.active_path,
-                _active_dict(dataclasses.replace(active, release_pending=True)),
+                _active_dict(
+                    dataclasses.replace(
+                        active, release_pending=True, release_reason=reason
+                    )
+                ),
             )
             return True
 
@@ -600,6 +618,7 @@ class StateStore:
                 finalised_submission_id=active.finalised_submission_id,
                 evaluation_failures=active.evaluation_failures,
                 release_pending=active.release_pending,
+                release_reason=active.release_reason,
                 managed_image_digest=active.managed_image_digest,
             )
 

@@ -118,6 +118,32 @@ async def release_lease(request: Request) -> JSONResponse:
                     status_code=409, detail="Public lease ownership marker is missing."
                 )
         elif any(item["lease_id"] == lease_id for item in marker["leases"]):
+            if reason in {"cancelled", "user_cancelled"}:
+                _require_slot(lease=lease, marker=marker)
+                tracked = marker.get("public_assignees", [])
+                if lease["contributor"].casefold() not in {
+                    login.casefold() for login in tracked
+                }:
+                    # Explicit cancellation authorises cleanup even for a manual
+                    # assignment. Persist that intent before removing the lease.
+                    marker = markers.sign_volunteer_marker(
+                        issue_number=lease["issue_number"],
+                        marker={
+                            **marker,
+                            "public_assignees": [*tracked, lease["contributor"]],
+                        },
+                    )
+                    await mutex.assert_owned()
+                    await github.patch_issue(
+                        number=lease["issue_number"],
+                        body=markers.replace_volunteer_marker(
+                            body=issue["body"] or "", marker=marker
+                        ),
+                    )
+                    issue = await github.get_issue(number=lease["issue_number"])
+                    marker = _verified(issue=issue)
+                    if marker is None:
+                        raise HTTPException(409, "Cancellation ownership fence lost.")
             await _transition(
                 github=github,
                 redis=redis,
@@ -182,6 +208,34 @@ async def _reconcile(
                 "error": "Public assignment cleanup is pending; retry release.",
                 "code": "release_cleanup_pending",
             },
+        )
+
+
+def _require_slot(lease: Lease, marker: markers.VolunteerMarker) -> None:
+    """Require the exact slot's contributor and ownership mode before removal.
+
+    Args:
+        lease:
+            Authorised lease.
+        marker:
+            Verified signed evidence.
+
+    Raises:
+        HTTPException:
+            If a different identity or mode owns the slot.
+    """
+    slot = next(
+        (item for item in marker["leases"] if item["lease_id"] == lease["lease_id"]),
+        None,
+    )
+    if (
+        not slot
+        or slot["contributor"].lower() != lease["contributor"].lower()
+        or slot.get("ownership_mode", "assignee")
+        != lease.get("ownership_mode", "assignee")
+    ):
+        raise HTTPException(
+            status_code=409, detail="GitHub release ownership fence lost."
         )
 
 
@@ -413,34 +467,6 @@ async def _observe(github: GitHub, number: int) -> GithubIssue | None:
         return await github.get_issue(number=number)
     except Exception:
         return None
-
-
-def _require_slot(lease: Lease, marker: markers.VolunteerMarker) -> None:
-    """Require the exact slot's contributor and ownership mode before removal.
-
-    Args:
-        lease:
-            Authorised lease.
-        marker:
-            Verified signed evidence.
-
-    Raises:
-        HTTPException:
-            If a different identity or mode owns the slot.
-    """
-    slot = next(
-        (item for item in marker["leases"] if item["lease_id"] == lease["lease_id"]),
-        None,
-    )
-    if (
-        not slot
-        or slot["contributor"].lower() != lease["contributor"].lower()
-        or slot.get("ownership_mode", "assignee")
-        != lease.get("ownership_mode", "assignee")
-    ):
-        raise HTTPException(
-            status_code=409, detail="GitHub release ownership fence lost."
-        )
 
 
 def _verified(issue: GithubIssue) -> markers.VolunteerMarker | None:

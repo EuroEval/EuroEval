@@ -231,7 +231,7 @@ class Worker:
     def run(self, once: bool = False, launcher_managed: bool = False) -> int | None:
         """Run the worker with the managed process handoff contract.
 
-        Legacy interrupts and process exits propagate without releasing the lease.
+        Ctrl-C releases the active lease; other process exits propagate unchanged.
 
         Args:
             once (optional):
@@ -243,6 +243,8 @@ class Worker:
             Managed process status, or the legacy result.
 
         Raises:
+            KeyboardInterrupt:
+                If legacy execution is interrupted after attempting lease release.
             ValueError:
                 If legacy execution receives invalid configuration.
         """
@@ -250,6 +252,9 @@ class Worker:
         if not launcher_managed:
             try:
                 return self._run(once=once)
+            except KeyboardInterrupt:
+                self._release_cancelled()
+                raise
             except Exception:
                 self._release_terminal_failure()
                 raise
@@ -258,6 +263,12 @@ class Worker:
                 raise ValueError("managed mode requires --image-digest")
             return self._run(once=once, launcher_managed=True)
         except KeyboardInterrupt:
+            try:
+                self._release_cancelled()
+            except Exception:
+                logger.warning(
+                    "Unable to release cancelled worker lease", exc_info=True
+                )
             return 130
         except BrokerError as error:
             if error.status == 426 and error.code == "worker_update_required":
@@ -269,6 +280,28 @@ class Worker:
             self._release_terminal_failure()
             logger.exception("Managed worker failed")
             return 1
+
+    def _release_cancelled(self) -> None:
+        """Release the authenticated active lease after a user interrupt."""
+        active = self.state.load_active()
+        if (
+            active is None
+            or not self._login
+            or active.github_login != self._login
+            or active.finalised_submission_id is not None
+            or not self.state.mark_release_pending(
+                lease_id=active.lease.lease_id,
+                github_login=self._login,
+                reason="user_cancelled",
+            )
+        ):
+            return
+        self.client.release(
+            credential=self._credential,
+            lease_id=active.lease.lease_id,
+            reason="user_cancelled",
+        )
+        self.state.archive_active()
 
     def _release_terminal_failure(self) -> None:
         """Persist and attempt release of the current unfinished lease."""
@@ -301,7 +334,7 @@ class Worker:
         except Exception:  # cleanup must never replace the worker failure
             logger.warning("Unable to release failed worker lease", exc_info=True)
 
-    def _run(  # noqa: PLR0912
+    def _run(  # noqa: PLR0912, C901
         self, once: bool = False, launcher_managed: bool = False
     ) -> int | None:
         """Run until interrupted, or process one broker response with ``once``.
@@ -355,6 +388,26 @@ class Worker:
                     return 0 if launcher_managed else None
                 continue
             if active is not None and active.release_pending:
+                if active.release_reason in {"user_cancelled", "cancelled"}:
+                    if not _lease_is_valid(active.lease):
+                        self.state.archive_active()
+                        logger.info(
+                            "Cancelled lease expired; preserved its saved outputs"
+                        )
+                        return 130 if launcher_managed else None
+                    try:
+                        self.client.release(
+                            credential=self._credential,
+                            lease_id=active.lease.lease_id,
+                            reason="user_cancelled",
+                        )
+                    except Exception:
+                        logger.warning(
+                            "Unable to release cancelled worker lease", exc_info=True
+                        )
+                        return 1 if launcher_managed else None
+                    self.state.archive_active()
+                    return 130 if launcher_managed else None
                 if self._release_exhausted_evaluation(
                     active=active, once=once or launcher_managed
                 ):
@@ -631,6 +684,7 @@ class Worker:
                 finalised_submission_id=active.finalised_submission_id,
                 evaluation_failures=active.evaluation_failures,
                 release_pending=active.release_pending,
+                release_reason=active.release_reason,
                 managed_image_digest=active.managed_image_digest,
             )
         heartbeat_parameters = inspect.signature(Heartbeat).parameters
@@ -1073,7 +1127,7 @@ class Worker:
             self.client.release(
                 credential=self._credential,
                 lease_id=active.lease.lease_id,
-                reason="evaluation_failed",
+                reason=active.release_reason or "evaluation_failed",
             )
         except (BrokerError, OSError) as error:
             if once or not _recoverable_broker_error(error):

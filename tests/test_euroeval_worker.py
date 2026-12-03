@@ -2450,6 +2450,87 @@ def test_apple_silicon_without_metal_cap_fails_closed(
         discover_hardware(state_dir=tmp_path)
 
 
+@pytest.mark.parametrize("expired", [False, True])
+def test_cancelled_release_retries_without_resuming_evaluation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, expired: bool
+) -> None:
+    """Finish saved cancellation or archive expired work without another claim.
+
+    Args:
+        monkeypatch: Authentication replacement fixture.
+        tmp_path: Isolated worker state.
+        expired: Whether the cancelled lease expires before recovery.
+    """
+    monkeypatch.setattr(
+        runtime, "authenticate", lambda client, state: ("cred", "login")
+    )
+    state = StateStore(tmp_path)
+    record = PendingRecord.from_record(EEERecord({"id": "saved-before-cancel"}))
+    state.save_active(
+        lease=LEASE,
+        records=(record,),
+        github_login="login",
+        managed_image_digest=LEASE.image_digest,
+        release_pending=True,
+        release_reason="user_cancelled",
+    )
+    attempts: list[str] = []
+
+    class RecoveringBroker(Broker):
+        """Model a transient issue-lock failure followed by release recovery."""
+
+        def release(self, credential: str, lease_id: str, reason: str) -> None:
+            """Fail the first release and acknowledge the retry.
+
+            Args:
+                credential: Active worker credential.
+                lease_id: Cancelled lease identifier.
+                reason: Persisted cancellation reason.
+
+            Raises:
+                BrokerError: While the first release cannot reach the broker.
+            """
+            attempts.append(reason)
+            if len(attempts) == 1:
+                raise BrokerError("issue busy", status=503, code="ISSUE_BUSY")
+            super().release(credential=credential, lease_id=lease_id, reason=reason)
+
+    broker = RecoveringBroker()
+    worker = runtime.Worker(
+        client=broker,
+        state=state,
+        hardware_factory=lambda: HARDWARE,
+        image_digest=LEASE.image_digest,
+    )
+    assert worker.run(launcher_managed=True) == 1
+    saved = state.load_active()
+    assert saved is not None and saved.release_reason == "user_cancelled"
+    assert saved.records == (record,)
+    if expired:
+        state.save_active(
+            lease=dataclasses.replace(LEASE, expires_at="2000-01-01T00:00:00Z"),
+            records=saved.records,
+            github_login="login",
+            managed_image_digest=LEASE.image_digest,
+            release_pending=True,
+            release_reason="user_cancelled",
+        )
+    recovered = runtime.Worker(
+        client=broker,
+        state=state,
+        hardware_factory=lambda: HARDWARE,
+        image_digest=LEASE.image_digest,
+    )
+    assert recovered.run(launcher_managed=True) == 130
+    assert state.load_active() is None
+    assert attempts == ["user_cancelled"] * (1 if expired else 2)
+    assert broker.claims == 0 and broker.submissions == 0
+    archived = list(state.archive_dir.glob("*.json"))
+    assert len(archived) == 1
+    preserved = json.loads(archived[0].read_text())
+    assert preserved["records"][0]["record_json"] == record.record_json
+
+
 def test_gb10_contention_caps_reported_free_memory(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2665,23 +2746,28 @@ def test_interruption_resumes_pre_evaluation_lease(
             evaluator=Interrupted(),
             hardware_factory=lambda: HARDWARE,
         ).run(once=True)
-    assert StateStore(tmp_path).load_active() is not None
-    assert broker.releases == []
+    state = StateStore(tmp_path)
+    if exit_requested:
+        assert state.load_active() is not None
+        assert broker.releases == []
+        worker = runtime.Worker(
+            client=broker,
+            state=state,
+            evaluator=OneRecordEvaluator(),
+            hardware_factory=lambda: HARDWARE,
+        )
+        worker.run(once=True)
+        assert broker.claims == 1
+        assert worker.last_submission_id == "submission-1"
+        assert state.load_active() is None
+    else:
+        assert state.load_active() is None
+        assert broker.releases == ["user_cancelled"]
 
-    worker = runtime.Worker(
-        client=broker,
-        state=StateStore(tmp_path),
-        evaluator=OneRecordEvaluator(),
-        hardware_factory=lambda: HARDWARE,
-    )
-    worker.run(once=True)
-    assert broker.claims == 1
-    assert worker.last_submission_id == "submission-1"
-    assert StateStore(tmp_path).load_active() is None
 
-
+@pytest.mark.parametrize("managed", [False, True])
 def test_keyboard_interrupt_releases_lease(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, managed: bool
 ) -> None:
     """Cancellation releases an active lease.
 
@@ -2690,6 +2776,8 @@ def test_keyboard_interrupt_releases_lease(
             Pytest fixture for replacing dependencies during the test.
         tmp_path:
             Temporary directory for files created by the test.
+        managed:
+            Whether the host launcher manages worker lifecycle.
     """
     monkeypatch.setattr(
         runtime, "authenticate", lambda client, state: ("cred", "login")
@@ -2721,11 +2809,15 @@ def test_keyboard_interrupt_releases_lease(
         state=StateStore(tmp_path),
         evaluator=InterruptedEvaluator(),
         hardware_factory=lambda: HARDWARE,
+        image_digest=LEASE.image_digest,
     )
-    with pytest.raises(KeyboardInterrupt):
-        worker.run(once=True)
-    assert broker.releases == []
-    assert StateStore(tmp_path).load_active() is not None
+    if managed:
+        assert worker.run(launcher_managed=True) == 130
+    else:
+        with pytest.raises(KeyboardInterrupt):
+            worker.run(once=True)
+    assert broker.releases == ["user_cancelled"]
+    assert StateStore(tmp_path).load_active() is None
 
 
 def test_lease_loss_releases_without_finalising(
@@ -2928,7 +3020,7 @@ def test_managed_handoff_resumes_exact_records(
         failure_stage:
             Operation whose response is lost before a process restart.
         network_loss:
-            Whether response loss is a retryable transport error or an interrupt.
+            Whether response loss is a retryable transport error or a process exit.
     """
     monkeypatch.setattr(runtime.time, "sleep", lambda seconds: None)
     state = StateStore(directory=tmp_path)
@@ -2967,7 +3059,7 @@ def test_managed_handoff_resumes_exact_records(
             Broker protocol response.
 
         Raises:
-            KeyboardInterrupt:
+            SystemExit:
                 When the selected response is interrupted.
             BrokerError:
                 When the selected response is lost over the transport.
@@ -2981,12 +3073,12 @@ def test_managed_handoff_resumes_exact_records(
                 failed = True
                 if network_loss:
                     raise BrokerError("response lost", status=503)
-                raise KeyboardInterrupt
+                raise SystemExit(23)
         if url.endswith("finalise") and failure_stage == "finalise" and not failed:
             failed = True
             if network_loss:
                 raise BrokerError("response lost", status=503)
-            raise KeyboardInterrupt
+            raise SystemExit(23)
         return {
             "protocol_version": "volunteer-worker/v1",
             "submission_id": "submission-1",
@@ -3000,7 +3092,8 @@ def test_managed_handoff_resumes_exact_records(
         image_digest=LEASE.image_digest,
     )
     if failure_stage is not None and not network_loss:
-        assert worker.run(launcher_managed=True) == 130
+        with pytest.raises(SystemExit):
+            worker.run(launcher_managed=True)
         active = state.load_active()
         assert active is not None
         assert active.managed_image_digest == LEASE.image_digest
@@ -3235,7 +3328,7 @@ def test_nvidia_csv_parser_handles_compute_capability_and_fails_without_gpu() ->
 def test_partial_acknowledgements_survive_restart(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Resume only unacknowledged records after an intentional interruption.
+    """Resume only unacknowledged records after a non-cancellation process exit.
 
     Args:
         monkeypatch:
@@ -3289,12 +3382,12 @@ def test_partial_acknowledgements_survive_restart(
                     Result supplied to the test.
 
             Raises:
-                KeyboardInterrupt:
+                SystemExit:
                     When the second record is interrupted.
             """
             if result.record["id"] == "two" and self.failures < 1:
                 self.failures += 1
-                raise KeyboardInterrupt
+                raise SystemExit(23)
             super().submit_result(credential, lease, result)
 
     broker = FailSecond()
@@ -3304,7 +3397,7 @@ def test_partial_acknowledgements_survive_restart(
         evaluator=TwoRecords(),
         hardware_factory=lambda: HARDWARE,
     )
-    with pytest.raises(KeyboardInterrupt):
+    with pytest.raises(SystemExit):
         worker.run(once=True)
     active = StateStore(tmp_path).load_active()
     assert active is not None
