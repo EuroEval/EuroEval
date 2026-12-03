@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
+import logging
 import typing as t
 
 from fastapi import APIRouter, HTTPException, Request
@@ -26,6 +28,7 @@ from .markers import (
 )
 from .state import acquire_renewable_issue_mutex, lease_ttl, save_lease
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -41,6 +44,7 @@ async def heartbeat(request: Request) -> dict[str, object]:
 
     Raises:
         HTTPException: If authentication, lease ownership, or renewal fails.
+        asyncio.CancelledError: If the caller cancels the heartbeat.
     """
     identity = await authenticate(request=request)
     redis = await get_redis(request=request)
@@ -129,19 +133,29 @@ async def heartbeat(request: Request) -> dict[str, object]:
         ):
             raise HTTPException(status_code=409, detail="GitHub heartbeat fence lost.")
         require_lease_ownership(issue=fenced_issue, lease=lease)
-        if lease.get("ownership_mode") == "public":
-            await github.reconcile_public_assignments(
-                redis=redis,
-                issue=fenced_issue,
-                marker=fenced,
-                assert_owned=mutex.assert_owned,
-            )
         lease["expires_at"] = expires_at
         if not await save_lease(redis=redis, lease=lease):
             raise HTTPException(
                 status_code=409,
                 detail="Lease was replaced or expired before it could be renewed.",
             )
+        if lease.get("ownership_mode") == "public":
+            worker_identity = identity
+            try:
+                async with asyncio.timeout(3):
+                    await github.reconcile_public_assignments(
+                        redis=redis,
+                        issue=fenced_issue,
+                        marker=fenced,
+                        assert_owned=mutex.assert_owned,
+                        identity=worker_identity,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Public assignment projection is pending: %s", type(exc).__name__
+                )
         return {
             "protocol_version": PROTOCOL_VERSION,
             "lease_id": lease_id,

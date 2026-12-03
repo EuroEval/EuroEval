@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import collections.abc as c
+import logging
 import math
 import re
 import secrets
@@ -65,6 +66,7 @@ from .state import (
     worker_declined,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 _GLOBAL_CLAIM_MUTEX = 9_007_199_254_740_991
 
@@ -557,6 +559,8 @@ class _Claim:
         Raises:
             HTTPException:
                 If GitHub ownership is lost after persistence.
+            asyncio.CancelledError:
+                If the caller cancels persistence.
         """
         async with self._io():
             await global_mutex.assert_owned()
@@ -628,15 +632,26 @@ class _Claim:
                 raise HTTPException(
                     status_code=409, detail="GitHub ownership fence lost during claim."
                 )
-            await self.github.reconcile_public_assignments(
-                redis=self.redis,
-                issue=after,
-                marker=observed,
-                assert_owned=mutex.assert_owned,
-            )
         except BaseException:
             await self._compensate(snapshot=snapshot, lease=lease, mutex=mutex)
             raise
+        try:
+            async with asyncio.timeout(
+                max(0.001, min(3, self.response_deadline - time.monotonic()))
+            ):
+                await self.github.reconcile_public_assignments(
+                    redis=self.redis,
+                    issue=after,
+                    marker=observed,
+                    assert_owned=mutex.assert_owned,
+                    identity=self.identity,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "Public assignment projection is pending: %s", type(exc).__name__
+            )
         return lease
 
     async def _compensate(

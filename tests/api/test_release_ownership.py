@@ -23,12 +23,26 @@ from euroeval_api.state import get_lease_by_id, put_lease, worker_declined
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("reason", "public_assignees", "deletion", "concurrent"),
+    [
+        ("unsafe_model", ["worker-login"], "applied", False),
+        ("user_cancelled", [], "applied", False),
+        ("user_cancelled", [], "silent_noop", False),
+        ("user_cancelled", [], "lost_response", False),
+        ("user_cancelled", [], "applied", True),
+    ],
+)
 async def test_release_removes_only_owned_assignment(
     native_redis_client: Redis,
     valid_app_configuration: None,
     monkeypatch: pytest.MonkeyPatch,
+    reason: str,
+    public_assignees: list[str],
+    deletion: str,
+    concurrent: bool,
 ) -> None:
-    """Release worker-owned assignment while retaining manual assignment and fence."""
+    """Release worker assignment while retaining manual assignment and fence."""
     monkeypatch.setenv("GITHUB_TOKEN", "test-github")
     monkeypatch.setenv("VOLUNTEER_MARKER_SECRET", "marker-secret")
     credential = "release-credential"
@@ -71,13 +85,16 @@ async def test_release_removes_only_owned_assignment(
         },
     )
     assert await put_lease(redis=native_redis_client, lease=lease)
+    other: Lease = {**lease, "lease_id": "same-user-concurrent", "language": "sv"}
+    if concurrent:
+        assert await put_lease(redis=native_redis_client, lease=other)
     marker = sign_volunteer_marker(
         issue_number=741,
         marker={
             "protocol_version": PROTOCOL_VERSION,
             "coordinator": "coordinator",
             "submission": "active",
-            "public_assignees": ["worker-login"],
+            "public_assignees": public_assignees,
             "leases": [
                 {
                     "lease_id": lease["lease_id"],
@@ -90,6 +107,21 @@ async def test_release_removes_only_owned_assignment(
             ],
         },
     )
+    if concurrent:
+        marker["leases"].append(
+            {
+                "lease_id": other["lease_id"],
+                "language": "sv",
+                "worker": "worker-id",
+                "contributor": "worker-login",
+                "expires_at": other["expires_at"],
+                "ownership_mode": "public",
+            }
+        )
+        marker = sign_volunteer_marker(issue_number=741, marker=marker)
+    expected_assignees = (
+        ["worker-login", "manual-user"] if concurrent else ["manual-user"]
+    )
     issue: GithubIssue = {
         "number": 741,
         "title": "[MODEL EVALUATION REQUEST] org/model",
@@ -99,7 +131,8 @@ async def test_release_removes_only_owned_assignment(
         "assignees": [{"login": "worker-login"}, {"login": "manual-user"}],
     }
 
-    failed_reads = 3
+    failed_reads = 3 if reason == "unsafe_model" else 0
+    removal_failures = 1 if deletion != "applied" else 0
 
     def provider(request: httpx.Request) -> httpx.Response:
         """Model GitHub reads and apply actual issue/assignment mutations.
@@ -113,19 +146,28 @@ async def test_release_removes_only_owned_assignment(
         Raises:
             AssertionError: If an unexpected operation is attempted.
             httpx.ConnectError: For the first three issue reads.
+            httpx.ReadError: If an applied deletion loses its response.
         """
-        nonlocal failed_reads
+        nonlocal failed_reads, removal_failures
         path = request.url.path
         if path.endswith("/issues/741") and request.method == "GET" and failed_reads:
             failed_reads -= 1
             raise httpx.ConnectError("temporary GitHub failure", request=request)
         if path.endswith("/assignees") and request.method == "DELETE":
+            fail = removal_failures > 0
+            removal_failures = max(0, removal_failures - 1)
+            if fail and deletion == "silent_noop":
+                return httpx.Response(200, json=issue)
             payload = json.loads(request.content)
             issue["assignees"] = [
                 item
                 for item in issue["assignees"]
                 if item["login"] not in payload["assignees"]
             ]
+            if fail and deletion == "lost_response":
+                raise httpx.ReadError(
+                    "assignment deletion response lost", request=request
+                )
             return httpx.Response(200, json=issue)
         if path.endswith("/issues/741"):
             if request.method == "PATCH":
@@ -145,36 +187,59 @@ async def test_release_removes_only_owned_assignment(
         release_request = {
             "protocol_version": PROTOCOL_VERSION,
             "lease_id": lease["lease_id"],
-            "reason": "unsafe_model",
+            "reason": reason,
         }
         response = await client.post(
             "/api/worker/release",
             headers={"Authorization": f"Bearer {credential}"},
             json=release_request,
         )
-        assert response.status_code >= 500, response.text
-        assert await worker_declined(
-            redis=native_redis_client,
-            worker=lease["worker"],
-            model_id="org/model",
-            revision="a" * 40,
-        )
-        response = await client.post(
-            "/api/worker/release",
-            headers={"Authorization": f"Bearer {alternate_credential}"},
-            json=release_request,
-        )
+        if reason == "unsafe_model":
+            assert response.status_code >= 500, response.text
+            assert await worker_declined(
+                redis=native_redis_client,
+                worker=lease["worker"],
+                model_id="org/model",
+                revision="a" * 40,
+            )
+        if reason == "unsafe_model" or deletion != "applied":
+            if deletion != "applied":
+                assert response.status_code >= 500, response.text
+            response = await client.post(
+                "/api/worker/release",
+                headers={"Authorization": f"Bearer {alternate_credential}"},
+                json=release_request,
+            )
         assert response.status_code == 200, response.text
-        assert [item["login"] for item in issue["assignees"]] == ["manual-user"]
+        assert [item["login"] for item in issue["assignees"]] == expected_assignees
         signed = parse_volunteer_marker(body=issue["body"])
         assert signed is not None
         assert verify_volunteer_marker(issue_number=741, marker=signed)
-        assert "worker-login" not in signed.get("public_assignees", [])
-        assert not signed["leases"]
+        assert ("worker-login" in signed.get("public_assignees", [])) == concurrent
+        assert [item["lease_id"] for item in signed["leases"]] == (
+            [other["lease_id"]] if concurrent else []
+        )
+        if concurrent:
+            retained = await get_lease_by_id(
+                redis=native_redis_client, lease_id=other["lease_id"]
+            )
+            assert retained is not None and not retained.get("released", False)
         released = await get_lease_by_id(
             redis=native_redis_client, lease_id=lease["lease_id"]
         )
         assert released is not None and released.get("released") is True
+        if reason == "user_cancelled":
+            repeated = await client.post(
+                "/api/worker/release",
+                headers={"Authorization": f"Bearer {credential}"},
+                json=release_request,
+            )
+            assert repeated.status_code == 200, repeated.text
+            assert [item["login"] for item in issue["assignees"]] == expected_assignees
+            released_again = await get_lease_by_id(
+                redis=native_redis_client, lease_id=lease["lease_id"]
+            )
+            assert released_again is not None and released_again.get("released") is True
         heartbeat = await client.post(
             "/api/worker/heartbeat",
             headers={"Authorization": f"Bearer {credential}"},
