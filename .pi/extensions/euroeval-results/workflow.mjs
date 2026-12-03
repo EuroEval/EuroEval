@@ -87,6 +87,8 @@ export function createResultsWorkflow({
   let ownedSession = false;
   let decisionUncertain = false;
   let attempt = null;
+  let workRevision = 0;
+  let attemptWorkRevision = -1;
   let reviewListed = false;
   let pausedPipelineStopped = false;
   let exclusionHarvestWritten = false;
@@ -345,6 +347,7 @@ export function createResultsWorkflow({
     }
     if (!write && excluded.models.length) exclusionPreviewSafe = true;
     if (write && excluded.models.length) exclusionHarvestWritten = true;
+    if (write) workRevision++;
     return report;
   }
 
@@ -529,6 +532,7 @@ export function createResultsWorkflow({
     attempt = `EUROEVAL_EXIT_${randomUUID().replaceAll("-", "")}`;
     const commandText = `EUROEVAL_RESULTS_LOCAL_REVIEW=1 EUROEVAL_RESULTS_REPORT_PATH=${shellQuote(collectorReport)} make leaderboards; printf '\\n${attempt}:%s\\n' "$?"`;
     ownedPipeline = true;
+    attemptWorkRevision = workRevision;
     await sendOwned(name, commandText);
     pausedPipelineStopped = false;
     await startWatcher(name);
@@ -565,7 +569,11 @@ export function createResultsWorkflow({
     const lines = cleanOutput(output.stdout).split("\n");
     if (!/^\d+$/.test(y) || !/^\d+$/.test(x) || cwd !== project || pid !== pane[2] || tty !== pane[3] || lines.slice(Number(y) + 1).some((line) => line.trim()) || Number(x) < (lines[Number(y)]?.trimEnd().length ?? 0)) return null;
     const joined = await checked("tmux", ["capture-pane", "-J", "-p", "-t", pane[0]]);
-    await adoptionReceipt();
+    const final = await adoptionReceipt();
+    const latest = await processSnapshot();
+    const currentChild = latest.find((row) => row.pid === child.pid);
+    const currentShell = latest.find((row) => row.pid === shell.pid);
+    if (!final.live || final.exited || final.phase === "production" || !currentChild || !currentShell || JSON.stringify(currentChild) !== JSON.stringify(child) || JSON.stringify(currentShell) !== JSON.stringify(shell)) return null;
     return { pane: pane[0], output: cleanOutput(joined.stdout), token: token(output.stdout + cursor.stdout + joined.stdout) };
   }
 
@@ -852,6 +860,7 @@ export function createResultsWorkflow({
       );
     }
     await rm(decisionJournal);
+    if (action === "review-approve") workRevision++;
     decisions.set(sid, {
       outcome: action === "review-approve" ? "accepted" : "rejected",
       reasons: input.reasons,
@@ -1225,6 +1234,7 @@ export function createResultsWorkflow({
     if ((!ownedPipeline || !attempt) && !adoptedPipeline)
       throw new Error("Cannot finalize without an owned pipeline or a verified adopted collection.");
     await assertNoLegacyWriters();
+    if (workRevision > attemptWorkRevision && workRevision > 0) throw new Error("Accepted work or harvest writes require a new successful serialized collection before finalization.");
     const adoption = adoptedPipeline || completedAdoption ? await adoptionReceipt() : null;
     if (adoption) await assertAdoptionScope(adoption);
     let collection = adoptedPipeline ? adoption.report : await readCollectionReport();

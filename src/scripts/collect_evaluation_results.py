@@ -197,6 +197,7 @@ def main(
         harvested = _harvest_results(issues)
         manual_lines = _load_manual_results()
         if runtime is not None:
+            _check_manual_results_scope(manual_lines=manual_lines)
             manual_models = [
                 plain_model_id(identity_from_eee_record(record=json.loads(line))[0])
                 for line in manual_lines
@@ -268,6 +269,38 @@ def main(
             _collection_report(runtime=runtime, report_path=report_path, report=report)
         finally:
             stack.close()
+
+
+def _check_manual_results_scope(manual_lines: list[str]) -> None:
+    """Reject unsafe manual ingestion before any canonical publication.
+
+    Args:
+        manual_lines: Exact manual result records about to be consumed.
+
+    Raises:
+        RuntimeError: If exclusions are unavailable or a manual model is unresolved.
+    """
+    if not manual_lines:
+        return
+    if not os.environ.get("HF_STAGING_BUCKET"):
+        raise RuntimeError(
+            "Manual ingestion requires a verified volunteer review scope"
+        )
+    reviewer = reviewer_from_environment()
+    excluded = set(reviewer.list_rejected_models())
+    for submission_id, _, _, _ in reviewer.list_pending_submissions():
+        report = reviewer.show(submission_id=submission_id)
+        if not report.model_id:
+            raise RuntimeError("Pending submission has no trusted model identity")
+        excluded.add(report.model_id)
+    excluded_bases = {
+        plain_model_id(model).split("@")[0].split("#")[0].casefold()
+        for model in excluded
+    }
+    for line in manual_lines:
+        model = plain_model_id(identity_from_eee_record(record=json.loads(line))[0])
+        if model.split("@")[0].split("#")[0].casefold() in excluded_bases:
+            raise RuntimeError(f"Manual model {model} is rejected or pending review")
 
 
 def _collection_phase(runtime: CollectionRuntime | None, phase: str) -> None:

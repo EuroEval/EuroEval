@@ -143,6 +143,9 @@ test("instrumented active collection is adopted without terminal input", async (
     "501 500 400 400 ttys009 Wed Dec  2 15:31:06 2026 python src/scripts/collect_evaluation_results.py",
   ].join("\n") + "\n";
   const calls = [];
+  let metadataActive = false;
+  let exitDuringCapture = false;
+  const metadataPrompt = "Is 'org/model' commercially licensed? (https://hf.co/org/model) [y/n] ";
   const workflow = createResultsWorkflow({
     root: ROOT,
     stateDir: root,
@@ -153,6 +156,7 @@ test("instrumented active collection is adopted without terminal input", async (
       if (program === "pgrep")
         return { stdout: "500 make leaderboards\n501 uv run python src/scripts/collect_evaluation_results.py\n" };
       if (program === "ps") return { stdout: processRows };
+      if (program === "uv" && args.includes("src/scripts/harvest.py")) return { stdout: '{"ok":true}' };
       if (program === "uv" && args.includes("excluded-models")) return { stdout: "[]" };
       if (program === "uv" && args.at(-1) === "list") return { stdout: "Pending volunteer submissions:\nNo pending volunteer submissions found.\n" };
       if (program === "uv" && args.includes("leaderboards.collection_runtime")) {
@@ -160,7 +164,12 @@ test("instrumented active collection is adopted without terminal input", async (
         Object.assign(record, { local_only: true, owner_run_id: "fixture", owner_pid: process.pid, owner_start: "worker-start", live: true, consumed_manual_models: [] });
         return { stdout: JSON.stringify({ adopted: true, pipeline: record }) };
       }
-      if (program === "tmux" && args[0] === "list-panes") return { stdout: "" };
+      if (program === "tmux" && args[0] === "list-panes") return { stdout: metadataActive ? "%7|" + ROOT + "|100|/dev/ttys009\n" : "" };
+      if (program === "tmux" && args[0] === "display-message") return { stdout: "0|" + metadataPrompt.length + "|" + ROOT + "|100|/dev/ttys009\n" };
+      if (program === "tmux" && args[0] === "capture-pane") {
+        if (exitDuringCapture && args.includes("-J")) Object.assign(record, { exited: true, live: false, exit_code: 0, phase: "completed", report: { status: "completed" } });
+        return { stdout: metadataPrompt + "\n" };
+      }
       throw new Error(`Unexpected command: ${program} ${args.join(" ")}`);
     }),
   });
@@ -175,6 +184,16 @@ test("instrumented active collection is adopted without terminal input", async (
     await workflow.execute({ action: "review-list" });
     await assert.rejects(workflow.execute({ action: "harvest-write" }), /remain|deferred/);
     await assert.rejects(workflow.execute({ action: "review-approve", submission_id: "pending" }), /remain|deferred/);
+    metadataActive = true;
+    record.tty = "/dev/ttys009";
+    const waiting = await workflow.execute({ action: "pipeline-inspect" });
+    assert.equal(waiting.state, "waiting");
+    exitDuringCapture = true;
+    await assert.rejects(workflow.execute({ action: "answer-prompt", prompt: waiting.prompt, prompt_token: waiting.prompt_token, answer: "yes" }), /changed/);
+    Object.assign(record, { exited: false, live: true, exit_code: null, phase: "collecting" });
+    delete record.tty;
+    metadataActive = false;
+    exitDuringCapture = false;
     record.owner_run_id = "changed-owner";
     await assert.rejects(workflow.execute({ action: "pipeline-inspect" }), /identity|owner/);
     record.owner_run_id = "fixture";
@@ -184,6 +203,10 @@ test("instrumented active collection is adopted without terminal input", async (
     record.report = { status: "completed", has_new_results: false };
     processRows = "";
     await assert.rejects(workflow.execute({ action: "finalize" }), /not exited successfully/);
+    record.exit_code = 0;
+    record.phase = "completed";
+    await workflow.execute({ action: "harvest-write" });
+    await assert.rejects(workflow.execute({ action: "finalize" }), /new successful serialized collection/);
     assert.equal(calls.some(([program, args]) => program === "tmux" && args[0] === "send-keys"), false);
   } finally {
     await workflow.close();

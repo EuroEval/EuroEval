@@ -840,6 +840,13 @@ def test_local_review_report_describes_canonical_result_changes(
         monkeypatch.setattr(collect_evaluation_results, "REPO_ROOT", tmp_path)
         runtime = Mock(spec=collect_evaluation_results.CollectionRuntime)
         runtime.enter_production.return_value = False
+        service = Mock()
+        service.list_rejected_models.return_value = []
+        service.list_pending_submissions.return_value = []
+        monkeypatch.setenv("HF_STAGING_BUCKET", "private/staging")
+        monkeypatch.setattr(
+            collect_evaluation_results, "reviewer_from_environment", lambda: service
+        )
         runtime.update_report.side_effect = lambda report: report_path.write_text(
             json.dumps(report), encoding="utf-8"
         )
