@@ -131,17 +131,15 @@ MODEL_MAX_LENGTH_MAPPING = {
         r"(?:bedrock(?:_mantle)?/)?(?:(?:global|us|us-gov|in)\.)?openai\."
         r"gpt-6\.1-sol"
     ): 1_000_000,
-    (
-        r"(?:bedrock(?:_mantle)?/)?(?:(?:global|us|us-gov|in)\.)?openai\."
-        r"gpt-6-(?:sol|luna)"
-    ): 524_288,
-    (
-        r"(?:bedrock(?:_mantle)?/)?(?:(?:global|us|us-gov|in)\.)?openai\."
-        r"gpt-5\.[45].*"
-    ): 400_000,
     OPENAI_METADATA_PREFIX + r"gpt-6-(astra|sol|luna)": 1_050_000,
     OPENAI_METADATA_PREFIX + r"gpt-6\.2-(sol|astra)": 1_050_000,
     OPENAI_METADATA_PREFIX + r"gpt-6\.1-sol": 1_050_000,
+    OPENAI_METADATA_PREFIX + r"gpt-6\.1-terra": 1_050_000,
+    OPENAI_METADATA_PREFIX + r"gpt-oss-(?:120b|20b)(?:-1:0)?": 131_072,
+    OPENAI_METADATA_PREFIX + r"gpt-oss-safeguard-(?:120b|20b)": 131_072,
+    OPENAI_METADATA_PREFIX + r"gpt-(?:5\.6|6)-cyber": 1_050_000,
+    OPENAI_METADATA_PREFIX
+    + r"gpt-daybreak-blue-(?:5\.6-sol|6-(?:sol|luna))": 1_050_000,
     OPENAI_METADATA_PREFIX + r"gpt-5\.6(-(?:sol|terra|luna))?": 1_050_000,
     OPENAI_METADATA_PREFIX + r"gpt-5\.4-(mini|nano).*": 400_000,
     OPENAI_METADATA_PREFIX + r"gpt-5\.[45].*": 1_050_000,
@@ -179,7 +177,9 @@ MODEL_MAX_LENGTH_MAPPING = {
     r"(gemini/)?gemini-1\.5-pro.*": 2_097_152,
     r"(gemini/)?gemini-(?:2(?:\.[05])?|3(?:\.0)?)-(flash|pro).*": 1_048_576,
     # xAI models
-    XAI_METADATA_PREFIX + r"grok-4\.(3|5|6|7)": 500_000,
+    (r"(?:bedrock(?:_mantle)?/)?(?:(?:global|us)\.)?xai\.grok-4\.7"): 524_288,
+    XAI_METADATA_PREFIX + r"grok-4\.3": 1_000_000,
+    XAI_METADATA_PREFIX + r"grok-4\.(5|6|7)": 500_000,
     # DeepSeek models
     # Source: HF `deepseek-ai/DeepSeek-V4.1-Flash` `config.json` (context length).
     r"deepseek/deepseek-flash.*": 1_048_576,
@@ -261,6 +261,14 @@ MODEL_RELEASE_DATE_MAPPING = {
     OPENAI_METADATA_PREFIX + r"gpt-6-astra": "2026-09-03",
     OPENAI_METADATA_PREFIX + r"gpt-6-(?:sol|luna)": "2026-09-22",
     OPENAI_METADATA_PREFIX + r"gpt-6\.2-(?:sol|astra)": "2026-11-17",
+    OPENAI_METADATA_PREFIX + r"gpt-6\.1-sol": "2026-09-29",
+    OPENAI_METADATA_PREFIX + r"gpt-6\.1-terra": "2026-10-26",
+    OPENAI_METADATA_PREFIX + r"gpt-oss-(?:120b|20b)(?:-1:0)?": "2025-08-05",
+    OPENAI_METADATA_PREFIX + r"gpt-oss-safeguard-(?:120b|20b)": "2025-10-29",
+    OPENAI_METADATA_PREFIX + r"gpt-5\.6-cyber": "2026-08-12",
+    OPENAI_METADATA_PREFIX + r"gpt-daybreak-blue-5\.6-sol": "2026-08-12",
+    OPENAI_METADATA_PREFIX + r"gpt-6-cyber": "2026-12-01",
+    OPENAI_METADATA_PREFIX + r"gpt-daybreak-blue-6-(?:sol|luna)": "2026-12-01",
     # Anthropic
     r"(anthropic/)?claude-3-opus": "2024-03-04",
     r"(anthropic/)?claude-3-sonnet": "2024-03-04",
@@ -320,6 +328,7 @@ MODEL_RELEASE_DATE_MAPPING = {
     XAI_METADATA_PREFIX + r"grok-3(?:-beta)?": "2025-02-19",
     XAI_METADATA_PREFIX + r"grok-3-mini.*": "2025-04-09",
     XAI_METADATA_PREFIX + r"grok-4": "2025-07-09",
+    XAI_METADATA_PREFIX + r"grok-4\.3": "2026-06-15",
     XAI_METADATA_PREFIX + r"grok-4-fast.*": "2025-09-19",
     XAI_METADATA_PREFIX + r"grok-4\.1.*": "2025-11-17",
     XAI_METADATA_PREFIX + r"grok-4\.20.*": "2026-03-10",
@@ -333,7 +342,10 @@ MODEL_RELEASE_DATE_MAPPING = {
 }
 
 REASONING_MODELS = [
-    OPENAI_METADATA_PREFIX + r"gpt-6\.2-(?:sol|astra)",
+    OPENAI_METADATA_PREFIX + r"gpt-6(?:\.[12])?-(?:astra|sol|luna|terra|cyber)",
+    OPENAI_METADATA_PREFIX + r"gpt-5\.(?:4|5|6)(?:-(?:sol|terra|luna|cyber))?",
+    OPENAI_METADATA_PREFIX + r"gpt-daybreak-blue-(?:5\.6-sol|6-(?:sol|luna))",
+    XAI_METADATA_PREFIX + r"grok-4\.(?:3|6|7)",
     OPENAI_METADATA_PREFIX + r"gpt-5.4-.*",
     OPENAI_METADATA_PREFIX + r"o[1-9](-mini|-preview)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?",
     r"(gemini/)?gemini.*thinking.*",
@@ -360,6 +372,7 @@ BASE_DECODER_MODELS = [
 CUSTOM_INFERENCE_API_PREFIXES = [
     "deepseek/",
     "bedrock/",
+    "bedrock_mantle/",
     "huggingface/",
     "hosted_vllm/",
     "vllm/",
@@ -2629,6 +2642,14 @@ def clean_model_id(model_id: str, benchmark_config: BenchmarkConfig) -> str:
         The cleaned model ID.
     """
     new_model_id = deepcopy(model_id)
+    if re.fullmatch(
+        pattern=(
+            r"bedrock/(?:(?:global|us|us-gov|in)\.)?"
+            r"(?:openai\.gpt-.*|xai\.grok-4\.[67])"
+        ),
+        string=new_model_id,
+    ):
+        new_model_id = "bedrock/converse/" + new_model_id.removeprefix("bedrock/")
 
     # Remove unofficial prefixes
     for unofficial_prefix in UNOFFICIAL_INFERENCE_API_PREFIXES:
@@ -2709,6 +2730,24 @@ def set_up_benchmark_config_for_model(
         model_id:
             The model ID.
     """
+    if (
+        benchmark_config.api_base is None
+        and re.fullmatch(
+            pattern=r"bedrock_mantle/(?:openai\.gpt-[56].*|xai\.grok-4\.[36])",
+            string=model_id,
+        )
+        is not None
+    ):
+        region = (
+            os.getenv("BEDROCK_MANTLE_REGION")
+            or os.getenv("AWS_REGION_NAME")
+            or os.getenv("AWS_REGION")
+            or "us-east-1"
+        )
+        benchmark_config.api_base = (
+            os.getenv("BEDROCK_MANTLE_API_BASE")
+            or f"https://bedrock-mantle.{region}.api.aws/openai/v1"
+        )
     if model_id.startswith("ordbogen/"):
         benchmark_config.api_key = os.getenv("ORDBOGEN_API_KEY")
         benchmark_config.api_base = "https://api.ordbogen.ai/v1"

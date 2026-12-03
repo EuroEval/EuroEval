@@ -2322,6 +2322,163 @@ def test_base_generation_kwargs_use_text_completion_stop_tokens(
     assert mock_text_completion.call_args.kwargs["stop"] == ["\n\n"]
 
 
+@pytest.mark.parametrize(
+    ("model_id", "api_base", "expected_model", "expected_base"),
+    [
+        (
+            "bedrock/global.openai.gpt-5.5",
+            None,
+            "bedrock/converse/global.openai.gpt-5.5",
+            None,
+        ),
+        ("bedrock/us.xai.grok-4.7", None, "bedrock/converse/us.xai.grok-4.7", None),
+        (
+            "bedrock_mantle/openai.gpt-6.2-sol",
+            None,
+            "bedrock_mantle/openai.gpt-6.2-sol",
+            "https://bedrock-mantle.eu-west-1.api.aws/openai/v1",
+        ),
+        (
+            "bedrock_mantle/xai.grok-4.3",
+            None,
+            "bedrock_mantle/xai.grok-4.3",
+            "https://bedrock-mantle.eu-west-1.api.aws/openai/v1",
+        ),
+        (
+            "bedrock_mantle/openai.gpt-6.2-sol",
+            "https://custom.example.com/openai/v1",
+            "bedrock_mantle/openai.gpt-6.2-sol",
+            "https://custom.example.com/openai/v1",
+        ),
+    ],
+)
+def test_bedrock_discovery_uses_supported_transport(
+    model_id: str,
+    api_base: str | None,
+    expected_model: str,
+    expected_base: str | None,
+    benchmark_config: BenchmarkConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Discovery selects a supported transport without registry metadata.
+
+    Args:
+        model_id:
+            Published model or inference profile identifier.
+        api_base:
+            Optional endpoint override.
+        expected_model:
+            Expected outbound LiteLLM routing identifier.
+        expected_base:
+            Expected outbound endpoint.
+        benchmark_config:
+            Benchmark configuration fixture.
+        monkeypatch:
+            Environment isolation fixture.
+    """
+    monkeypatch.delenv("BEDROCK_MANTLE_REGION", raising=False)
+    monkeypatch.delenv("BEDROCK_MANTLE_API_BASE", raising=False)
+    monkeypatch.setenv("AWS_REGION_NAME", "eu-west-1")
+    benchmark_config = dataclasses.replace(benchmark_config, api_base=api_base)
+    with (
+        patch("euroeval.benchmark_modules.litellm.litellm.model_list", []),
+        patch("euroeval.benchmark_modules.litellm.litellm.completion") as completion,
+    ):
+        assert (
+            LiteLLMModel.model_exists(
+                model_id=model_id, benchmark_config=benchmark_config
+            )
+            is True
+        )
+    assert completion.call_args.kwargs["model"] == expected_model
+    assert completion.call_args.kwargs["api_base"] == expected_base
+
+
+@pytest.mark.parametrize(
+    ("model_id", "context_length", "release_date"),
+    [
+        ("bedrock/global.openai.gpt-6.2-astra", 1_050_000, "2026-11-17"),
+        ("bedrock/us.openai.gpt-6.2-sol", 1_050_000, "2026-11-17"),
+        ("bedrock/global.openai.gpt-6-astra", 1_050_000, "2026-09-03"),
+        ("bedrock/global.openai.gpt-6-sol", 1_050_000, "2026-09-22"),
+        ("bedrock/global.openai.gpt-6-luna", 1_050_000, "2026-09-22"),
+        ("bedrock/global.openai.gpt-6.1-sol", 1_000_000, "2026-09-29"),
+        ("bedrock_mantle/openai.gpt-6.1-terra", 1_050_000, "2026-10-26"),
+        ("bedrock/global.openai.gpt-5.6-sol", 1_050_000, "2026-07-09"),
+        ("bedrock/in.openai.gpt-5.6-terra", 1_050_000, "2026-07-09"),
+        ("bedrock/us-gov.openai.gpt-5.6-luna", 1_050_000, "2026-07-09"),
+        ("bedrock/global.openai.gpt-5.5", 1_050_000, "2026-04-23"),
+        ("bedrock/global.openai.gpt-5.4", 1_050_000, "2026-03-05"),
+        ("bedrock/openai.gpt-oss-120b-1:0", 131_072, "2025-08-05"),
+        ("bedrock/openai.gpt-oss-20b-1:0", 131_072, "2025-08-05"),
+        ("bedrock_mantle/openai.gpt-oss-120b", 131_072, "2025-08-05"),
+        ("bedrock_mantle/openai.gpt-oss-20b", 131_072, "2025-08-05"),
+        ("bedrock/openai.gpt-oss-safeguard-120b", 131_072, "2025-10-29"),
+        ("bedrock_mantle/openai.gpt-oss-safeguard-20b", 131_072, "2025-10-29"),
+        ("bedrock/global.openai.gpt-5.6-cyber", 1_050_000, "2026-08-12"),
+        ("bedrock/global.openai.gpt-daybreak-blue-5.6-sol", 1_050_000, "2026-08-12"),
+        ("bedrock/global.openai.gpt-6-cyber", 1_050_000, "2026-12-01"),
+        ("bedrock/global.openai.gpt-daybreak-blue-6-sol", 1_050_000, "2026-12-01"),
+        ("bedrock/global.openai.gpt-daybreak-blue-6-luna", 1_050_000, "2026-12-01"),
+        ("bedrock_mantle/xai.grok-4.3", 1_000_000, "2026-06-15"),
+        ("bedrock/us.xai.grok-4.6", 500_000, "2026-08-12"),
+        ("bedrock/global.xai.grok-4.7", 524_288, "2026-09-17"),
+    ],
+)
+def test_bedrock_openai_and_grok_metadata(
+    model_id: str,
+    context_length: int,
+    release_date: str,
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+) -> None:
+    """Catalog identifiers expose metadata and retain provider routing.
+
+    Args:
+        model_id:
+            Published model or inference profile identifier.
+        context_length:
+            Documented context limit for this deployment.
+        release_date:
+            Known model release date.
+        dataset_config:
+            Dataset configuration fixture.
+        benchmark_config:
+            Benchmark configuration fixture.
+    """
+    benchmark_config = dataclasses.replace(
+        benchmark_config,
+        max_context_length=None,
+        generative_type=None,
+        api_base="https://example.invalid/v1",
+    )
+    config = LiteLLMModel.get_model_config(
+        model_id=model_id, benchmark_config=benchmark_config
+    )
+    with patch(
+        "euroeval.benchmark_modules.litellm.supports_reasoning", return_value=False
+    ):
+        model = LiteLLMModel(
+            model_config=config,
+            dataset_config=dataset_config,
+            benchmark_config=benchmark_config,
+            log_metadata=False,
+        )
+        assert model.generative_type == GenerativeType.REASONING
+    assert config.model_id == model_id
+    assert config.release_date == release_date
+    assert model.model_max_length == context_length
+    expected_transport_id = (
+        "bedrock/converse/" + model_id.removeprefix("bedrock/")
+        if model_id.startswith("bedrock/")
+        else model_id
+    )
+    assert (
+        clean_model_id(model_id=model_id, benchmark_config=benchmark_config)
+        == expected_transport_id
+    )
+
+
 @pytest.mark.parametrize("api_base", [None, "https://bedrock.example.com"])
 @pytest.mark.parametrize(
     "model_id",
