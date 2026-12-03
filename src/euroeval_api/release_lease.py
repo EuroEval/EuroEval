@@ -135,6 +135,13 @@ async def release_lease(request: Request) -> JSONResponse:
                 issue=issue,
                 marker=marker,
             )
+        if reason in {"cancelled", "user_cancelled"}:
+            await _remove_cancelled_assignee(
+                github=github,
+                mutex=mutex,
+                lease=lease,
+                issue_number=lease["issue_number"],
+            )
         await state.delete_lease(redis=redis, lease=lease)
     finally:
         await mutex.release()
@@ -183,6 +190,112 @@ async def _reconcile(
                 "code": "release_cleanup_pending",
             },
         )
+
+
+async def _remove_cancelled_assignee(
+    *, github: GitHub, mutex: state.IssueMutex, lease: Lease, issue_number: int
+) -> None:
+    """Remove a cancelled contributor unless retained work still entitles them.
+
+    Args:
+        github: Authenticated GitHub client.
+        mutex: Held issue mutex.
+        lease: Lease being cancelled.
+        issue_number: Issue associated with the lease.
+    """
+    await mutex.assert_owned()
+    issue = await github.get_issue(number=issue_number)
+    marker = _verified(issue=issue)
+    if marker is not None and lease["contributor"].lower() in _expected(marker=marker):
+        return
+    login = next(
+        (
+            assignee["login"]
+            for assignee in issue.get("assignees", []) or []
+            if assignee["login"].lower() == lease["contributor"].lower()
+        ),
+        None,
+    )
+    if login is None:
+        return
+    await mutex.assert_owned()
+    try:
+        await github.unassign_issue(number=issue_number, login=login)
+    except Exception:
+        observed = await _observe(github=github, number=issue_number)
+        if observed is None or any(
+            item["login"].lower() == lease["contributor"].lower()
+            for item in observed.get("assignees", []) or []
+        ):
+            raise
+
+
+def _expected(marker: markers.VolunteerMarker) -> set[str]:
+    """Project legacy assignments required by leases and retained submissions.
+
+    Args:
+        marker:
+            Verified signed evidence.
+
+    Returns:
+        Required lower-case GitHub logins.
+    """
+    return {
+        item["contributor"].lower()
+        for item in marker["leases"]
+        if item.get("ownership_mode") != "public"
+    } | {
+        item["verified_contributor"].lower()
+        for item in marker.get("submissions", [])
+        if item["status"] in {"submitted", "accepted"}
+        and item.get("ownership_mode") != "public"
+    }
+
+
+async def _observe(github: GitHub, number: int) -> GithubIssue | None:
+    """Observe an ambiguous mutation without treating an outage as success.
+
+    Args:
+        github:
+            Issue provider.
+        number:
+            Issue identity.
+
+    Returns:
+        Observed issue, or none if observation failed.
+    """
+    try:
+        return await github.get_issue(number=number)
+    except Exception:
+        return None
+
+
+def _verified(issue: GithubIssue) -> markers.VolunteerMarker | None:
+    """Accept genuinely absent evidence but reject malformed or unsigned markers.
+
+    Args:
+        issue:
+            Observed issue.
+
+    Returns:
+        Verified evidence or no marker.
+
+    Raises:
+        HTTPException:
+            If marker syntax exists without valid signed evidence.
+    """
+    marker = markers.parse_volunteer_marker(body=issue["body"])
+    if (marker is None and markers.has_volunteer_marker(body=issue["body"])) or (
+        marker is not None
+        and not markers.verify_volunteer_marker(
+            issue_number=issue["number"], marker=marker
+        )
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="GitHub ownership marker is missing, unsigned, or malformed.",
+        )
+    return marker
 
 
 async def _transition(
@@ -337,28 +450,6 @@ async def _transition(
         )
 
 
-def _expected(marker: markers.VolunteerMarker) -> set[str]:
-    """Project legacy assignments required by leases and retained submissions.
-
-    Args:
-        marker:
-            Verified signed evidence.
-
-    Returns:
-        Required lower-case GitHub logins.
-    """
-    return {
-        item["contributor"].lower()
-        for item in marker["leases"]
-        if item.get("ownership_mode") != "public"
-    } | {
-        item["verified_contributor"].lower()
-        for item in marker.get("submissions", [])
-        if item["status"] in {"submitted", "accepted"}
-        and item.get("ownership_mode") != "public"
-    }
-
-
 def _has_public(marker: markers.VolunteerMarker) -> bool:
     """Allow unrelated assignments when signed public ownership is present.
 
@@ -397,24 +488,6 @@ def _matches(issue: GithubIssue, expected: set[str], allow_extra: bool) -> bool:
     return expected <= actual and (allow_extra or expected == actual)
 
 
-async def _observe(github: GitHub, number: int) -> GithubIssue | None:
-    """Observe an ambiguous mutation without treating an outage as success.
-
-    Args:
-        github:
-            Issue provider.
-        number:
-            Issue identity.
-
-    Returns:
-        Observed issue, or none if observation failed.
-    """
-    try:
-        return await github.get_issue(number=number)
-    except Exception:
-        return None
-
-
 def _require_slot(lease: Lease, marker: markers.VolunteerMarker) -> None:
     """Require the exact slot's contributor and ownership mode before removal.
 
@@ -441,31 +514,3 @@ def _require_slot(lease: Lease, marker: markers.VolunteerMarker) -> None:
         raise HTTPException(
             status_code=409, detail="GitHub release ownership fence lost."
         )
-
-
-def _verified(issue: GithubIssue) -> markers.VolunteerMarker | None:
-    """Accept genuinely absent evidence but reject malformed or unsigned markers.
-
-    Args:
-        issue:
-            Observed issue.
-
-    Returns:
-        Verified evidence or no marker.
-
-    Raises:
-        HTTPException:
-            If marker syntax exists without valid signed evidence.
-    """
-    marker = markers.parse_volunteer_marker(body=issue["body"])
-    if (marker is None and markers.has_volunteer_marker(body=issue["body"])) or (
-        marker is not None
-        and not markers.verify_volunteer_marker(
-            issue_number=issue["number"], marker=marker
-        )
-    ):
-        raise HTTPException(
-            status_code=409,
-            detail="GitHub ownership marker is missing, unsigned, or malformed.",
-        )
-    return marker

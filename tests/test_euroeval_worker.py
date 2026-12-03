@@ -2665,19 +2665,23 @@ def test_interruption_resumes_pre_evaluation_lease(
             evaluator=Interrupted(),
             hardware_factory=lambda: HARDWARE,
         ).run(once=True)
-    assert StateStore(tmp_path).load_active() is not None
-    assert broker.releases == []
-
-    worker = runtime.Worker(
-        client=broker,
-        state=StateStore(tmp_path),
-        evaluator=OneRecordEvaluator(),
-        hardware_factory=lambda: HARDWARE,
-    )
-    worker.run(once=True)
-    assert broker.claims == 1
-    assert worker.last_submission_id == "submission-1"
-    assert StateStore(tmp_path).load_active() is None
+    state = StateStore(tmp_path)
+    if exit_requested:
+        assert state.load_active() is not None
+        assert broker.releases == []
+        worker = runtime.Worker(
+            client=broker,
+            state=state,
+            evaluator=OneRecordEvaluator(),
+            hardware_factory=lambda: HARDWARE,
+        )
+        worker.run(once=True)
+        assert broker.claims == 1
+        assert worker.last_submission_id == "submission-1"
+        assert state.load_active() is None
+    else:
+        assert state.load_active() is None
+        assert broker.releases == ["user_cancelled"]
 
 
 def test_keyboard_interrupt_releases_lease(
@@ -2724,8 +2728,8 @@ def test_keyboard_interrupt_releases_lease(
     )
     with pytest.raises(KeyboardInterrupt):
         worker.run(once=True)
-    assert broker.releases == []
-    assert StateStore(tmp_path).load_active() is not None
+    assert broker.releases == ["user_cancelled"]
+    assert StateStore(tmp_path).load_active() is None
 
 
 def test_lease_loss_releases_without_finalising(

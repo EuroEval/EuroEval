@@ -231,7 +231,7 @@ class Worker:
     def run(self, once: bool = False, launcher_managed: bool = False) -> int | None:
         """Run the worker with the managed process handoff contract.
 
-        Legacy interrupts and process exits propagate without releasing the lease.
+        Ctrl-C releases the active lease; other process exits propagate unchanged.
 
         Args:
             once (optional):
@@ -243,6 +243,8 @@ class Worker:
             Managed process status, or the legacy result.
 
         Raises:
+            KeyboardInterrupt:
+                If legacy execution is interrupted after attempting lease release.
             ValueError:
                 If legacy execution receives invalid configuration.
         """
@@ -250,6 +252,9 @@ class Worker:
         if not launcher_managed:
             try:
                 return self._run(once=once)
+            except KeyboardInterrupt:
+                self._release_cancelled()
+                raise
             except Exception:
                 self._release_terminal_failure()
                 raise
@@ -258,6 +263,7 @@ class Worker:
                 raise ValueError("managed mode requires --image-digest")
             return self._run(once=once, launcher_managed=True)
         except KeyboardInterrupt:
+            self._release_cancelled()
             return 130
         except BrokerError as error:
             if error.status == 426 and error.code == "worker_update_required":
@@ -269,6 +275,26 @@ class Worker:
             self._release_terminal_failure()
             logger.exception("Managed worker failed")
             return 1
+
+    def _release_cancelled(self) -> None:
+        """Release the authenticated active lease after a user interrupt."""
+        active = self.state.load_active()
+        if (
+            active is None
+            or not self._login
+            or active.github_login != self._login
+            or active.finalised_submission_id is not None
+            or not self.state.mark_release_pending(
+                lease_id=active.lease.lease_id, github_login=self._login
+            )
+        ):
+            return
+        self.client.release(
+            credential=self._credential,
+            lease_id=active.lease.lease_id,
+            reason="user_cancelled",
+        )
+        self.state.archive_active()
 
     def _release_terminal_failure(self) -> None:
         """Persist and attempt release of the current unfinished lease."""
