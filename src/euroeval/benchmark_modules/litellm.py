@@ -146,9 +146,9 @@ MODEL_MAX_LENGTH_MAPPING = {
     # Bedrock IDs retain their transport prefix; these patterns are metadata-only.
     (
         r"(?:bedrock/)?(?:global\.|us\.|eu\.|au\.|jp\.|ca\.)?"
-        r"anthropic\.claude-(?:opus|sonnet|haiku)-5-5.*"
+        r"anthropic\.claude-(?:opus|sonnet|haiku)-5-5"
     ): 1_000_000,
-    r"(?:bedrock/)?(?:global\.|us\.)?anthropic\.claude-fable-5-2.*": 1_000_000,
+    r"(?:bedrock/)?(?:global\.|us\.)?anthropic\.claude-fable-5-2": 1_000_000,
     r"(anthropic/)?claude-opus-4-8": 1_000_000,
     r"(anthropic/)?claude-sonnet-4-6": 1_000_000,
     r"(anthropic/)?claude-haiku-4-5": 200_000,
@@ -268,17 +268,17 @@ MODEL_RELEASE_DATE_MAPPING = {
     r"(anthropic/)?claude-fable-5-2": "2026-11-09",
     (
         r"(?:bedrock/)?(?:global\.|us\.|eu\.|au\.|jp\.|ca\.)?"
-        r"anthropic\.claude-opus-5-5.*"
+        r"anthropic\.claude-opus-5-5"
     ): "2026-09-22",
     (
         r"(?:bedrock/)?(?:global\.|us\.|eu\.|au\.|jp\.|ca\.)?"
-        r"anthropic\.claude-sonnet-5-5.*"
+        r"anthropic\.claude-sonnet-5-5"
     ): "2026-09-28",
     (
         r"(?:bedrock/)?(?:global\.|us\.|eu\.|au\.|jp\.|ca\.)?"
-        r"anthropic\.claude-haiku-5-5.*"
+        r"anthropic\.claude-haiku-5-5"
     ): "2026-10-07",
-    r"(?:bedrock/)?(?:global\.|us\.)?anthropic\.claude-fable-5-2.*": "2026-11-09",
+    r"(?:bedrock/)?(?:global\.|us\.)?anthropic\.claude-fable-5-2": "2026-11-09",
     r"(anthropic/)?claude-(?:fable|mythos)-5-1": "2026-09-01",
     # Google
     r"(gemini/)?gemini-1\.5-pro.*": "2024-02-15",
@@ -323,6 +323,10 @@ REASONING_MODELS = [
     r"(xai/)?grok-3-mini.*",
     r"deepseek/deepseek-flash.*",
     r".*gpt-oss.*",
+    r"(anthropic/)?claude-(?:opus|sonnet|haiku)-5-5",
+    r"(anthropic/)?claude-fable-5-2",
+    r"(?:bedrock/)?(?:global\.|us\.|eu\.|au\.|jp\.|ca\.)?anthropic\.claude-(?:opus|sonnet|haiku)-5-5",
+    r"(?:bedrock/)?(?:global\.|us\.)?anthropic\.claude-fable-5-2",
     r"(ordbogen/)?odin-.*",
 ]
 
@@ -337,6 +341,7 @@ BASE_DECODER_MODELS = [
 
 CUSTOM_INFERENCE_API_PREFIXES = [
     "deepseek/",
+    "bedrock/",
     "huggingface/",
     "hosted_vllm/",
     "vllm/",
@@ -2615,7 +2620,6 @@ def clean_model_id(model_id: str, benchmark_config: BenchmarkConfig) -> str:
 
     if benchmark_config.api_base is not None and not (
         any(new_model_id.startswith(prefix) for prefix in CUSTOM_INFERENCE_API_PREFIXES)
-        or new_model_id.startswith(("anthropic.claude-", "bedrock/"))
     ):
         if benchmark_config.generative_type == GenerativeType.BASE:
             prefix = "text-completion-openai/"
