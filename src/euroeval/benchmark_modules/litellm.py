@@ -89,23 +89,39 @@ if t.TYPE_CHECKING:
     from transformers.trainer import Trainer
 
 
+OPENAI_METADATA_PREFIX = (
+    r"(?:openai/|(?:bedrock(?:_mantle)?/)?(?:(?:global|us|us-gov|in)\.)?openai\.)?"
+)
+XAI_METADATA_PREFIX = (
+    r"(?:xai/|(?:bedrock(?:_mantle)?/)?(?:(?:global|us|us-gov|in)\.)?xai\.)?"
+)
+
+
+ANTHROPIC_METADATA_PREFIX = (
+    r"(?:anthropic/|(?:bedrock(?:_mantle)?/)?"
+    r"(?:(?:global|us|eu|au|jp|ca)\.)?anthropic\.)?"
+)
+
+
 VOCAB_SIZE_MAPPING = {
     # OpenAI models
-    r"(openai/)?gpt-5\..*": -1,
-    r"(openai/)?gpt-5-.*": 100_256,
-    r"(openai/)?gpt-4-(32k)?(-[0-9]{4})?": 100_256,
-    r"(openai/)?gpt-4-[0-9]{4}-preview": 100_256,
-    r"(openai/)?gpt-4-turbo(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 100_256,
-    r"(openai/)?gpt-4-(vision|turbo)(-preview)?": 100_256,
-    r"(openai/)?gpt-3\.5-turbo-instruct(-[0-9]{4})?": 100_256,
-    r"(openai/)?gpt-4o(-mini)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 200_019,
-    r"(openai/)?o[1-9](-mini|-preview)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": -1,
+    OPENAI_METADATA_PREFIX + r"gpt-5\..*": -1,
+    OPENAI_METADATA_PREFIX + r"gpt-5-.*": 100_256,
+    OPENAI_METADATA_PREFIX + r"gpt-4-(32k)?(-[0-9]{4})?": 100_256,
+    OPENAI_METADATA_PREFIX + r"gpt-4-[0-9]{4}-preview": 100_256,
+    OPENAI_METADATA_PREFIX + r"gpt-4-turbo(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 100_256,
+    OPENAI_METADATA_PREFIX + r"gpt-4-(vision|turbo)(-preview)?": 100_256,
+    OPENAI_METADATA_PREFIX + r"gpt-3\.5-turbo-instruct(-[0-9]{4})?": 100_256,
+    OPENAI_METADATA_PREFIX + r"gpt-4o(-mini)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 200_019,
+    OPENAI_METADATA_PREFIX
+    + r"o[1-9](-mini|-preview)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": -1,
     # Anthropic models
-    r"(anthropic/)?claude-[1-9](-[1-9])?-(opus|sonnet|haiku)-[0-9]{8}": -1,
+    ANTHROPIC_METADATA_PREFIX
+    + r"claude-[1-9](-[1-9])?-(opus|sonnet|haiku)-[0-9]{8}": -1,
     # Gemini models
     r"(gemini/)?gemini-[1-9](\.[0-9])?-(flash|pro).*": 256_128,
     # xAI models
-    r"(xai/)?grok.*": -1,
+    XAI_METADATA_PREFIX + r"grok.*": -1,
     # DeepSeek models
     # Source: HF `deepseek-ai/DeepSeek-V4.1-Flash` `config.json` (vocab size).
     r"deepseek/deepseek-flash.*": 129_280,
@@ -115,14 +131,6 @@ VOCAB_SIZE_MAPPING = {
     # ALX models
     r"(alx/)?qwen3\.5-397b.*": 248_320,
 }
-
-
-OPENAI_METADATA_PREFIX = (
-    r"(?:openai/|(?:bedrock(?:_mantle)?/)?(?:(?:global|us|us-gov|in)\.)?openai\.)?"
-)
-XAI_METADATA_PREFIX = (
-    r"(?:xai/|(?:bedrock(?:_mantle)?/)?(?:(?:global|us|us-gov|in)\.)?xai\.)?"
-)
 
 
 MODEL_MAX_LENGTH_MAPPING = {
@@ -159,17 +167,18 @@ MODEL_MAX_LENGTH_MAPPING = {
     + r"o[2-9](-mini|-preview)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": 200_000,
     OPENAI_METADATA_PREFIX + r"gpt-4\.1.*": 1_047_576,
     # Anthropic models
-    r"(anthropic/)?claude-(opus|sonnet)-5": 1_000_000,
-    r"(anthropic/)?claude-(fable|mythos)-5(?:-1)?": 1_000_000,
+    ANTHROPIC_METADATA_PREFIX + r"claude-(opus|sonnet)-5": 1_000_000,
+    ANTHROPIC_METADATA_PREFIX + r"claude-(fable|mythos)-5(?:-1)?": 1_000_000,
     (
-        r"(?:anthropic/|(?:bedrock/)?(?:(?:global|us|eu|au|jp|ca)\.)?anthropic\.)?"
-        r"claude-(?:(?:opus|sonnet|haiku)-5-5|fable-5-2)"
+        ANTHROPIC_METADATA_PREFIX + r"claude-(?:(?:opus|sonnet|haiku)-5-5|fable-5-2)"
     ): 1_000_000,
-    r"(anthropic/)?claude-opus-4-8": 1_000_000,
-    r"(anthropic/)?claude-sonnet-4-6": 1_000_000,
-    r"(anthropic/)?claude-haiku-4-5": 200_000,
-    r"(anthropic/)?claude-[1-9](-[1-9])?-(opus|sonnet|haiku)-[0-9]{8}": 200_000,
-    r"(anthropic/)?claude-(opus|sonnet|haiku)-[1-9](-[1-9])?-[0-9]{8}": 200_000,
+    ANTHROPIC_METADATA_PREFIX + r"claude-opus-4-8": 1_000_000,
+    ANTHROPIC_METADATA_PREFIX + r"claude-sonnet-4-6": 1_000_000,
+    ANTHROPIC_METADATA_PREFIX + r"claude-haiku-4-5": 200_000,
+    ANTHROPIC_METADATA_PREFIX
+    + r"claude-[1-9](-[1-9])?-(opus|sonnet|haiku)-[0-9]{8}": 200_000,
+    ANTHROPIC_METADATA_PREFIX
+    + r"claude-(opus|sonnet|haiku)-[1-9](-[1-9])?-[0-9]{8}": 200_000,
     # Gemini models
     r"(gemini/)?gemini-3\.1-(pro-preview(?:-customtools)?|flash-lite)": 1_048_576,
     r"(gemini/)?gemini-3\.(?:5-(?:flash|flash-lite)|[678]-flash)": 1_048_576,
@@ -198,7 +207,7 @@ NUM_PARAMS_MAPPING = {
     OPENAI_METADATA_PREFIX
     + r"o[1-9](-mini|-preview)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?": -1,
     # Anthropic models
-    r"(anthropic/)?claude-*": -1,
+    ANTHROPIC_METADATA_PREFIX + r"claude-*": -1,
     # Gemini models
     r"(gemini/)?gemini-1.5-flash-8b": 8_000_000_000,
     r"(gemini/)?gemini-1.5-flash-[0-9]+": -1,
@@ -270,42 +279,30 @@ MODEL_RELEASE_DATE_MAPPING = {
     OPENAI_METADATA_PREFIX + r"gpt-6-cyber": "2026-12-01",
     OPENAI_METADATA_PREFIX + r"gpt-daybreak-blue-6-(?:sol|luna)": "2026-12-01",
     # Anthropic
-    r"(anthropic/)?claude-3-opus": "2024-03-04",
-    r"(anthropic/)?claude-3-sonnet": "2024-03-04",
-    r"(anthropic/)?claude-3-haiku": "2024-03-13",
-    r"(anthropic/)?claude-3-5-sonnet": "2024-06-20",
-    r"(anthropic/)?claude-3-5-haiku": "2024-11-04",
-    r"(anthropic/)?claude-3-7-sonnet": "2025-02-24",
-    r"(anthropic/)?claude-(?:opus|sonnet)-4": "2025-05-22",
-    r"(anthropic/)?claude-opus-4-1": "2025-08-05",
-    r"(anthropic/)?claude-sonnet-4-5": "2025-09-29",
-    r"(anthropic/)?claude-haiku-4-5": "2025-10-15",
-    r"(anthropic/)?claude-opus-4-5": "2025-11-24",
-    r"(anthropic/)?claude-opus-4-6": "2026-02-05",
-    r"(anthropic/)?claude-sonnet-4-6": "2026-02-17",
-    r"(anthropic/)?claude-opus-4-7": "2026-04-16",
-    r"(anthropic/)?claude-mythos-preview": "2026-04-07",
-    r"(anthropic/)?claude-opus-4-8": "2026-05-28",
-    r"(anthropic/)?claude-(?:fable|mythos)-5": "2026-06-09",
-    r"(anthropic/)?claude-sonnet-5": "2026-06-30",
-    r"(anthropic/)?claude-opus-5": "2026-07-24",
-    (
-        r"(?:anthropic/|(?:bedrock/)?(?:(?:global|us|eu|au|jp|ca)\.)?anthropic\.)?"
-        r"claude-opus-5-5"
-    ): "2026-09-22",
-    (
-        r"(?:anthropic/|(?:bedrock/)?(?:(?:global|us|eu|au|jp|ca)\.)?anthropic\.)?"
-        r"claude-sonnet-5-5"
-    ): "2026-09-28",
-    (
-        r"(?:anthropic/|(?:bedrock/)?(?:(?:global|us|eu|au|jp|ca)\.)?anthropic\.)?"
-        r"claude-haiku-5-5"
-    ): "2026-10-07",
-    (
-        r"(?:anthropic/|(?:bedrock/)?(?:(?:global|us|eu|au|jp|ca)\.)?anthropic\.)?"
-        r"claude-fable-5-2"
-    ): "2026-11-09",
-    r"(anthropic/)?claude-(?:fable|mythos)-5-1": "2026-09-01",
+    ANTHROPIC_METADATA_PREFIX + r"claude-3-opus": "2024-03-04",
+    ANTHROPIC_METADATA_PREFIX + r"claude-3-sonnet": "2024-03-04",
+    ANTHROPIC_METADATA_PREFIX + r"claude-3-haiku": "2024-03-13",
+    ANTHROPIC_METADATA_PREFIX + r"claude-3-5-sonnet": "2024-06-20",
+    ANTHROPIC_METADATA_PREFIX + r"claude-3-5-haiku": "2024-11-04",
+    ANTHROPIC_METADATA_PREFIX + r"claude-3-7-sonnet": "2025-02-24",
+    ANTHROPIC_METADATA_PREFIX + r"claude-(?:opus|sonnet)-4": "2025-05-22",
+    ANTHROPIC_METADATA_PREFIX + r"claude-opus-4-1": "2025-08-05",
+    ANTHROPIC_METADATA_PREFIX + r"claude-sonnet-4-5": "2025-09-29",
+    ANTHROPIC_METADATA_PREFIX + r"claude-haiku-4-5": "2025-10-15",
+    ANTHROPIC_METADATA_PREFIX + r"claude-opus-4-5": "2025-11-24",
+    ANTHROPIC_METADATA_PREFIX + r"claude-opus-4-6": "2026-02-05",
+    ANTHROPIC_METADATA_PREFIX + r"claude-sonnet-4-6": "2026-02-17",
+    ANTHROPIC_METADATA_PREFIX + r"claude-opus-4-7": "2026-04-16",
+    ANTHROPIC_METADATA_PREFIX + r"claude-mythos-preview": "2026-04-07",
+    ANTHROPIC_METADATA_PREFIX + r"claude-opus-4-8": "2026-05-28",
+    ANTHROPIC_METADATA_PREFIX + r"claude-(?:fable|mythos)-5": "2026-06-09",
+    ANTHROPIC_METADATA_PREFIX + r"claude-sonnet-5": "2026-06-30",
+    ANTHROPIC_METADATA_PREFIX + r"claude-opus-5": "2026-07-24",
+    (ANTHROPIC_METADATA_PREFIX + r"claude-opus-5-5"): "2026-09-22",
+    (ANTHROPIC_METADATA_PREFIX + r"claude-sonnet-5-5"): "2026-09-28",
+    (ANTHROPIC_METADATA_PREFIX + r"claude-haiku-5-5"): "2026-10-07",
+    (ANTHROPIC_METADATA_PREFIX + r"claude-fable-5-2"): "2026-11-09",
+    ANTHROPIC_METADATA_PREFIX + r"claude-(?:fable|mythos)-5-1": "2026-09-01",
     # Google
     r"(gemini/)?gemini-1\.5-pro.*": "2024-02-15",
     r"(gemini/)?gemini-1\.5-flash.*": "2024-05-14",
@@ -353,20 +350,17 @@ REASONING_MODELS = [
     XAI_METADATA_PREFIX + r"grok-3-mini.*",
     r"deepseek/deepseek-flash.*",
     r".*gpt-oss.*",
-    (
-        r"(?:anthropic/|(?:bedrock/)?(?:(?:global|us|eu|au|jp|ca)\.)?anthropic\.)?"
-        r"claude-(?:(?:opus|sonnet|haiku)-5-5|fable-5-2)"
-    ),
+    (ANTHROPIC_METADATA_PREFIX + r"claude-(?:(?:opus|sonnet|haiku)-5-5|fable-5-2)"),
     r"(ordbogen/)?odin-.*",
 ]
 
 BASE_DECODER_MODELS = [
-    r"(openai/)?gpt-3.5-turbo-instruct.*",
-    r"(openai/)?ada-[0-9]{3}",
-    r"(openai/)?babbage-[0-9]{3}",
-    r"(openai/)?curie-[0-9]{3}",
-    r"(openai/)?davinci-[0-9]{3}",
-    r"(openai/)?text-davinci-[0-9]{3}",
+    OPENAI_METADATA_PREFIX + r"gpt-3.5-turbo-instruct.*",
+    OPENAI_METADATA_PREFIX + r"ada-[0-9]{3}",
+    OPENAI_METADATA_PREFIX + r"babbage-[0-9]{3}",
+    OPENAI_METADATA_PREFIX + r"curie-[0-9]{3}",
+    OPENAI_METADATA_PREFIX + r"davinci-[0-9]{3}",
+    OPENAI_METADATA_PREFIX + r"text-davinci-[0-9]{3}",
 ]
 
 CUSTOM_INFERENCE_API_PREFIXES = [
@@ -394,14 +388,14 @@ class LiteLLMModel(BenchmarkModule):
     high_priority = False
     allowed_params: dict[re.Pattern[str], list[str]] = {
         # OpenAI models
-        re.compile(r"(openai/)?gpt-6\.2-(sol|astra)"): [
+        re.compile(OPENAI_METADATA_PREFIX + r"gpt-6\.2-(sol|astra)"): [
             "low",
             "medium",
             "high",
             "xhigh",
             "max",
         ],
-        re.compile(r"(openai/)?gpt-5.*"): [
+        re.compile(OPENAI_METADATA_PREFIX + r"gpt-5.*"): [
             "none",
             "minimal",
             "low",
@@ -410,11 +404,15 @@ class LiteLLMModel(BenchmarkModule):
             "xhigh",
         ],
         re.compile(
-            r"(openai/)?o[1-9](-mini|-preview)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?"
+            OPENAI_METADATA_PREFIX
+            + r"o[1-9](-mini|-preview)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?"
         ): ["low", "medium", "high"],
         # Anthropic models
-        re.compile(r"(anthropic/)?claude-3-7-sonnet.*"): ["no-thinking", "thinking"],
-        re.compile(r"(anthropic/)?claude-(sonnet|opus)-4.*"): [
+        re.compile(ANTHROPIC_METADATA_PREFIX + r"claude-3-7-sonnet.*"): [
+            "no-thinking",
+            "thinking",
+        ],
+        re.compile(ANTHROPIC_METADATA_PREFIX + r"claude-(sonnet|opus)-4.*"): [
             "no-thinking",
             "thinking",
         ],
@@ -422,7 +420,11 @@ class LiteLLMModel(BenchmarkModule):
         re.compile(r"(gemini/)?gemini-2\.5-flash-lite.*"): ["no-thinking", "thinking"],
         re.compile(r"(gemini/)?gemini-(2\.5|3)-flash.*"): ["no-thinking", "thinking"],
         # xAI models
-        re.compile(r"(xai/)?grok-3-mini(-fast)?(-beta)?"): ["low", "medium", "high"],
+        re.compile(XAI_METADATA_PREFIX + r"grok-3-mini(-fast)?(-beta)?"): [
+            "low",
+            "medium",
+            "high",
+        ],
         # DeepSeek models
         re.compile(r"deepseek/.*"): ["no-thinking", "thinking", "low", "high", "max"],
     }

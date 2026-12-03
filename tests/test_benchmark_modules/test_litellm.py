@@ -2622,6 +2622,58 @@ def test_current_claude_metadata(
 
 
 @pytest.mark.parametrize(
+    ("name", "prefix", "release_date", "context_length"),
+    [
+        ("gpt-4o", "openai.", "2024-05-13", 128_000),
+        ("claude-sonnet-4-6", "anthropic.", "2026-02-17", 1_000_000),
+        ("grok-3-mini", "xai.", "2025-04-09", -1),
+    ],
+)
+@pytest.mark.parametrize("route", ["bedrock/", "bedrock_mantle/"])
+def test_shared_provider_prefix_metadata(
+    name: str,
+    prefix: str,
+    release_date: str,
+    context_length: int,
+    route: str,
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+) -> None:
+    """All three providers share metadata across direct and AWS naming schemes.
+
+    Args:
+        name:
+            Model name within the provider.
+        prefix:
+            AWS vendor prefix.
+        release_date:
+            Expected original release date.
+        context_length:
+            Expected context length, or unknown sentinel.
+        route:
+            LiteLLM AWS provider route.
+        dataset_config:
+            Dataset configuration fixture.
+        benchmark_config:
+            Benchmark configuration fixture.
+    """
+    model_id = f"{route}{prefix}{name}"
+    benchmark_config = dataclasses.replace(benchmark_config, max_context_length=None)
+    config = LiteLLMModel.get_model_config(
+        model_id=model_id, benchmark_config=benchmark_config
+    )
+    model = LiteLLMModel(
+        model_config=config,
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+        log_metadata=False,
+    )
+    assert config.model_id == model_id
+    assert config.release_date == release_date
+    assert model.model_max_length == context_length
+
+
+@pytest.mark.parametrize(
     "model_id",
     [
         "bedrock/global.anthropic.claude-opus-5-50",
