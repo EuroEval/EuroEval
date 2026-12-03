@@ -17,12 +17,49 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi import HTTPException
 from redis.asyncio import Redis
 
+from euroeval_api.github import GitHub as GithubClient
+from euroeval_api.github import GithubIssue
 from euroeval_api.grants import UserGrants, WorkerIdentity
+from euroeval_api.markers import MarkerLease, VolunteerMarker, sign_volunteer_marker
+from euroeval_api.state import LeaseRecord, put_lease
 
 _USER = {"id": 4, "login": "volunteer"}
 _HASH = hashlib.sha256(b"credential").hexdigest()
 _CREDENTIAL_KEY = f"euroeval:worker:credential:{_HASH}"
 _GRANT_KEY = f"euroeval:worker:user-grant:{_HASH}"
+
+
+async def retain(
+    grants: UserGrants, redis: Redis, access_seconds: int = 3600
+) -> WorkerIdentity:
+    """Issue the credential prerequisite and retain authority via the public method.
+
+    Args:
+        grants:
+            Public grant manager.
+        redis:
+            Official SDK client.
+        access_seconds (optional):
+            Access lifetime, allowing immediate rotation tests.
+
+    Returns:
+        Verified identity.
+    """
+    await redis.set(
+        name=_CREDENTIAL_KEY,
+        value=json.dumps({"contributor": "volunteer", "grant_mode": "app"}),
+        ex=3600,
+    )
+    now = int(time.time() * 1000)
+    await grants.retain_user_grant(
+        access_token="access.token",
+        refresh_token="refresh.token",
+        access_expires=now + access_seconds * 1000,
+        refresh_expires=now + 86400000,
+        credential="credential",
+        expected_login="volunteer",
+    )
+    return {"hash": _HASH, "contributor": "volunteer"}
 
 
 class GitHub:
@@ -200,38 +237,6 @@ class GitHub:
 
 
 @pytest.fixture
-def github(monkeypatch: pytest.MonkeyPatch) -> GitHub:
-    """Configure a fake App with real cryptographic keys and no live credentials.
-
-    Args:
-        monkeypatch:
-            Isolated environment editor.
-
-    Returns:
-        In-memory provider.
-    """
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    values = {
-        "VOLUNTEER_GITHUB_APP_CLIENT_ID": "client",
-        "VOLUNTEER_GITHUB_APP_CLIENT_SECRET": "secret",
-        "VOLUNTEER_GITHUB_APP_ID": "1",
-        "VOLUNTEER_GITHUB_APP_PRIVATE_KEY": key.private_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PrivateFormat.PKCS8,
-            encryption_algorithm=serialization.NoEncryption(),
-        ).decode(),
-        "VOLUNTEER_GITHUB_APP_INSTALLATION_ID": "2",
-        "VOLUNTEER_GITHUB_APP_REPOSITORY_ID": "386992479",
-        "VOLUNTEER_GITHUB_APP_TOKEN_ENCRYPTION_KEY": base64.b64encode(
-            bytes(range(32))
-        ).decode(),
-    }
-    for name, value in values.items():
-        monkeypatch.setenv(name=name, value=value)
-    return GitHub(key=key)
-
-
-@pytest.fixture
 async def grants(
     github: GitHub, native_redis_client: Redis
 ) -> c.AsyncIterator[UserGrants]:
@@ -272,39 +277,6 @@ async def test_ambiguous_comment_write_is_confirmed_without_reposting(
         identity=identity, issue_number=7, assert_owned=assert_owned
     )
     assert len(github.comments) == 1
-
-
-async def retain(
-    grants: UserGrants, redis: Redis, access_seconds: int = 3600
-) -> WorkerIdentity:
-    """Issue the credential prerequisite and retain authority via the public method.
-
-    Args:
-        grants:
-            Public grant manager.
-        redis:
-            Official SDK client.
-        access_seconds (optional):
-            Access lifetime, allowing immediate rotation tests.
-
-    Returns:
-        Verified identity.
-    """
-    await redis.set(
-        name=_CREDENTIAL_KEY,
-        value=json.dumps({"contributor": "volunteer", "grant_mode": "app"}),
-        ex=3600,
-    )
-    now = int(time.time() * 1000)
-    await grants.retain_user_grant(
-        access_token="access.token",
-        refresh_token="refresh.token",
-        access_expires=now + access_seconds * 1000,
-        refresh_expires=now + 86400000,
-        credential="credential",
-        expected_login="volunteer",
-    )
-    return {"hash": _HASH, "contributor": "volunteer"}
 
 
 @pytest.mark.anyio
@@ -479,3 +451,120 @@ async def test_mismatched_configuration_preserves_retryable_revocation(
     await grants.revoke_user_grant(identity=identity)
     assert github.revoked
     assert await native_redis_client.get(f"{_GRANT_KEY}:revocation") is None
+
+
+@pytest.mark.anyio
+async def test_reconciliation_assigns_missing_volunteer_after_comment(
+    grants: UserGrants,
+    github: GitHub,
+    native_redis_client: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Repair assignment only after the retained volunteer authors confirmation."""
+    monkeypatch.setenv("VOLUNTEER_MARKER_SECRET", "fabricated-marker-secret")
+    monkeypatch.setenv("GITHUB_TOKEN", "fabricated-github-token")
+    identity = await retain(grants=grants, redis=native_redis_client)
+
+    lease = {
+        "issue_number": 7,
+        "language": "da",
+        "lease_id": "current-volunteer",
+        "contributor": "volunteer",
+        "expires_at": "2099-01-01T00:00:00Z",
+    }
+    assert await put_lease(redis=native_redis_client, lease=lease)
+    current: MarkerLease = {
+        "lease_id": "current-volunteer",
+        "language": "da",
+        "worker": "worker-da",
+        "contributor": "volunteer",
+        "expires_at": "2099-01-01T00:00:00Z",
+        "ownership_mode": "public",
+    }
+    stale: MarkerLease = {
+        "lease_id": "stale-swedish",
+        "language": "sv",
+        "worker": "worker-sv",
+        "contributor": "OTHER-contributor",
+        "expires_at": "2000-01-01T00:00:00Z",
+        "ownership_mode": "public",
+    }
+    marker: VolunteerMarker = {
+        "protocol_version": "volunteer-worker/v1",
+        "coordinator": "broker",
+        "submission": "active",
+        "leases": [current, stale],
+    }
+    signed = sign_volunteer_marker(issue_number=7, marker=marker)
+    issue: GithubIssue = {
+        "number": 7,
+        "title": "Evaluation",
+        "body": "<!-- euroeval-volunteer-worker:v1 " + json.dumps(signed) + " -->",
+        "state": "open",
+        "assignees": [],
+    }
+
+    class IssueHTTP:
+        async def __call__(self, request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if path == "/repos/EuroEval/EuroEval/issues/7":
+                if request.method == "GET":
+                    return httpx.Response(200, json=issue)
+                if request.method == "PATCH":
+                    issue["body"] = json.loads(request.content)["body"]
+                    return httpx.Response(200, json=issue)
+            if path == "/repos/EuroEval/EuroEval/issues/7/assignees":
+                if request.method == "POST" and github.comments:
+                    issue["assignees"] = [{"login": "volunteer"}]
+                    return httpx.Response(200, json=issue)
+            if path == "/repos/EuroEval/EuroEval/assignees/volunteer":
+                return httpx.Response(404)
+            return await github(request)
+
+    async def assert_owned() -> None:
+        return None
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(IssueHTTP())) as client:
+        await GithubClient(http=client).reconcile_public_assignments(
+            redis=native_redis_client,
+            issue=issue,
+            marker=signed,
+            assert_owned=assert_owned,
+            identity=identity,
+        )
+    assert issue["assignees"] == [{"login": "volunteer"}]
+    assert signed.get("public_assignees", []) == []
+    assert len(github.comments) == 1
+    assert github.comments[0]["user"] == {"id": 4, "login": "volunteer"}
+
+
+@pytest.fixture
+def github(monkeypatch: pytest.MonkeyPatch) -> GitHub:
+    """Configure a fake App with real cryptographic keys and no live credentials.
+
+    Args:
+        monkeypatch:
+            Isolated environment editor.
+
+    Returns:
+        In-memory provider.
+    """
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    values = {
+        "VOLUNTEER_GITHUB_APP_CLIENT_ID": "client",
+        "VOLUNTEER_GITHUB_APP_CLIENT_SECRET": "secret",
+        "VOLUNTEER_GITHUB_APP_ID": "1",
+        "VOLUNTEER_GITHUB_APP_PRIVATE_KEY": key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        ).decode(),
+        "VOLUNTEER_GITHUB_APP_INSTALLATION_ID": "2",
+        "VOLUNTEER_GITHUB_APP_REPOSITORY_ID": "386992479",
+        "VOLUNTEER_GITHUB_APP_TOKEN_ENCRYPTION_KEY": base64.b64encode(
+            bytes(range(32))
+        ).decode(),
+    }
+    for name, value in values.items():
+        monkeypatch.setenv(name=name, value=value)
+    return GitHub(key=key)
