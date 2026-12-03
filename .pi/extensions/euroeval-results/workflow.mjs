@@ -169,6 +169,42 @@ export function createResultsWorkflow({
     }
   }
 
+  async function recoverLegacyPreflight() {
+    const panes = await command("tmux", ["list-panes", "-a", "-F", "#{pane_id}\\t#{session_name}\\t#{pane_current_path}\\t#{pane_pid}\\t#{pane_current_command}\\t#{pane_tty}"]);
+    if (panes.code !== 0) return false;
+    const candidates = panes.stdout.trim().split("\\n").map((line) => line.split("\\t"));
+    const processList = await command("ps", ["-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "tpgid=", "-o", "tty=", "-o", "lstart=", "-o", "command="]);
+    if (processList.code !== 0) return false;
+    const processes = processList.stdout.split("\\n").map((line) => {
+      const match = line.trim().match(/^(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\S+)\\s+(.{24})\\s+(.+)$/);
+      return match && { pid: match[1], ppid: match[2], pgid: match[3], tpgid: match[4], tty: match[5], start: match[6], command: match[7] };
+    }).filter(Boolean);
+    const chains = processes.filter((p) => /make (?:-f .* )?(?:force-)?leaderboards(?:\\s|$)/.test(p.command) && p.command.includes("leaderboards"));
+    if (chains.length !== 1) return false;
+    const make = chains[0];
+    const descendants = processes.filter((p) => p.ppid === make.pid || p.ppid === make.ppid);
+    const collector = descendants.find((p) => p.command.includes("collect_evaluation_results.py"));
+    const uv = collector && processes.find((p) => p.ppid === collector.ppid && /\\buv\\b/.test(p.command));
+    if (!collector || !uv || !collector.command.includes(project) || !uv.command.includes(project)) return false;
+    const pane = candidates.find((parts) => parts.length === 6 && parts[2] === project && parts[3] === make.ppid);
+    if (!pane) return false;
+    const [paneId, , , shellPid, shellName, tty] = pane;
+    const shell = processes.find((p) => p.pid === shellPid);
+    if (!shell || shell.tty !== tty.replace(/^\//, "") || shell.pgid !== collector.pgid || collector.tpgid !== collector.pgid || !SHELLS.has(shellName.replace(/^-/, ""))) return false;
+    const output = await command("tmux", ["capture-pane", "-p", "-t", paneId, "-S", "-1"]);
+    if (output.code !== 0 || !/^Review volunteer submissions before continuing with leaderboard generation\\? \\[y\\/N\\]:$|^External volunteer review complete\\? \\[y\\/N\\]:$/.test(output.stdout.trim())) return false;
+    const verify = await command("ps", ["-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "tpgid=", "-o", "tty=", "-o", "lstart=", "-o", "command="]);
+    if (verify.code !== 0 || !verify.stdout.includes(`${collector.pid} ${collector.ppid}`)) return false;
+    await command("tmux", ["send-keys", "-t", paneId, "C-c"]);
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const current = await command("ps", ["-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "tpgid=", "-o", "tty=", "-o", "lstart=", "-o", "command="]);
+      if (current.code === 0 && !current.stdout.includes("collect_evaluation_results.py")) return true;
+      await delay(100);
+    }
+    throw new Error("Legacy preflight was interrupted, but writer processes remain; pipeline preparation is blocked.");
+  }
+
   async function pipelinePrepare() {
     requireRunId();
     if (prepared) return { prepared: true, adopted: Boolean(adoptedPipeline) };
@@ -179,7 +215,10 @@ export function createResultsWorkflow({
     if (!Array.isArray(snapshot?.pipelines)) throw new Error("Collection runtime inventory is invalid.");
     const live = snapshot.pipelines.filter((item) => !item.exited);
     if (live.length > 1) throw new Error(`Multiple live collection pipelines require manual resolution: ${live.map((item) => `${item.instance_id} (${item.phase}, pid ${item.pid})`).join("; ")}`);
-    if (legacyLines.length && live.length === 0) throw new Error(`Legacy/uninstrumented collection detected; read-only status only, no safe receipt or automatic recovery is available: ${legacyLines.join("; ")}`);
+    if (legacyLines.length && live.length === 0) {
+      const recovered = await recoverLegacyPreflight();
+      if (!recovered) throw new Error(`Legacy/uninstrumented collection detected; read-only status only, no safe receipt or automatic recovery is available: ${legacyLines.join("; ")}`);
+    }
     if (live.length === 1) {
       const item = live[0];
       if (item.repo_root !== project) throw new Error(`Live collection belongs to a different repository root: ${item.repo_root}.`);
@@ -199,7 +238,15 @@ export function createResultsWorkflow({
     return { prepared: true, adopted: Boolean(adoptedPipeline), pipeline: adoptedPipeline };
   }
 
+  async function assertNoLegacyWriters() {
+    const result = await command("pgrep", ["-fl", "collect_evaluation_results.py|make (force-)?leaderboards|generate_leaderboards.py"]);
+    if (![0, 1].includes(result.code)) throw new Error("Could not safely inspect collection processes.");
+    const lines = result.code === 0 ? result.stdout.split("\\n").filter(Boolean).filter((line) => !line.includes("workflow.mjs") && !line.includes("run.mjs")) : [];
+    if (lines.length) throw new Error(`Collection processes are still present; writes and pipeline start are blocked: ${lines.join("; ")}`);
+  }
+
   async function harvest(write) {
+    if (write) await assertNoLegacyWriters();
     await refreshDurableRejections();
     if (decisionUncertain)
       throw new Error("Comment harvest is blocked by an uncertain review decision.");
@@ -403,6 +450,7 @@ export function createResultsWorkflow({
 
   async function pipelineStart() {
     requireRunId();
+    await assertNoLegacyWriters();
     if (!prepared) throw new Error("Run pipeline-prepare before starting a collection pipeline.");
     if (adoptedPipeline) throw new Error("An existing collection was adopted; do not start a concurrent pipeline.");
     if (decisionUncertain)
