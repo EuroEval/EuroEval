@@ -253,34 +253,25 @@ async def grants(
 
 
 @pytest.mark.anyio
-async def test_config_loss_still_revokes_local_authority(
-    grants: UserGrants,
-    github: GitHub,
-    native_redis_client: Redis,
-    monkeypatch: pytest.MonkeyPatch,
+async def test_ambiguous_comment_write_is_confirmed_without_reposting(
+    grants: UserGrants, github: GitHub, native_redis_client: Redis
 ) -> None:
-    """Retain encrypted cleanup when configuration disappears during revocation.
-
-    Args:
-        grants:
-            Public grant manager.
-        github:
-            Provider's observable revocation state.
-        native_redis_client:
-            Real Redis SDK.
-        monkeypatch:
-            Simulated partial configuration loss.
-    """
+    """A lost POST response reserves the action until history confirms its effect."""
     identity = await retain(grants=grants, redis=native_redis_client)
-    monkeypatch.delenv("VOLUNTEER_GITHUB_APP_ID")
-    await grants.revoke_user_grant(identity=identity)
-    assert await native_redis_client.get(_CREDENTIAL_KEY) is None
-    assert await native_redis_client.get(_GRANT_KEY) is None
-    assert isinstance(await native_redis_client.get(f"{_GRANT_KEY}:revocation"), str)
-    assert not github.revoked
-    monkeypatch.setenv("VOLUNTEER_GITHUB_APP_ID", "1")
-    await grants.revoke_user_grant(identity=identity)
-    assert github.revoked
+
+    async def assert_owned() -> None:
+        return None
+
+    github.lost_comment = True
+    with pytest.raises(httpx.ReadError):
+        await grants.ensure_volunteer_comment(
+            identity=identity, issue_number=7, assert_owned=assert_owned
+        )
+    assert len(github.comments) == 1
+    assert await grants.ensure_volunteer_comment(
+        identity=identity, issue_number=7, assert_owned=assert_owned
+    )
+    assert len(github.comments) == 1
 
 
 async def retain(
@@ -314,6 +305,37 @@ async def retain(
         expected_login="volunteer",
     )
     return {"hash": _HASH, "contributor": "volunteer"}
+
+
+@pytest.mark.anyio
+async def test_config_loss_still_revokes_local_authority(
+    grants: UserGrants,
+    github: GitHub,
+    native_redis_client: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retain encrypted cleanup when configuration disappears during revocation.
+
+    Args:
+        grants:
+            Public grant manager.
+        github:
+            Provider's observable revocation state.
+        native_redis_client:
+            Real Redis SDK.
+        monkeypatch:
+            Simulated partial configuration loss.
+    """
+    identity = await retain(grants=grants, redis=native_redis_client)
+    monkeypatch.delenv("VOLUNTEER_GITHUB_APP_ID")
+    await grants.revoke_user_grant(identity=identity)
+    assert await native_redis_client.get(_CREDENTIAL_KEY) is None
+    assert await native_redis_client.get(_GRANT_KEY) is None
+    assert isinstance(await native_redis_client.get(f"{_GRANT_KEY}:revocation"), str)
+    assert not github.revoked
+    monkeypatch.setenv("VOLUNTEER_GITHUB_APP_ID", "1")
+    await grants.revoke_user_grant(identity=identity)
+    assert github.revoked
 
 
 @pytest.mark.anyio
@@ -378,6 +400,29 @@ async def test_encrypted_retention_and_retryable_revoke(
     await grants.revoke_user_grant(identity=identity)
     assert github.revoked
     assert await native_redis_client.get(f"{_GRANT_KEY}:revocation") is None
+
+
+@pytest.mark.anyio
+async def test_ensure_volunteer_comment_posts_once_and_confirms_history(
+    grants: UserGrants, github: GitHub, native_redis_client: Redis
+) -> None:
+    """Use retained identity to enable assignment and confirm an existing comment."""
+    identity = await retain(grants=grants, redis=native_redis_client)
+    ownership_checks = 0
+
+    async def assert_owned() -> None:
+        nonlocal ownership_checks
+        ownership_checks += 1
+
+    assert await grants.ensure_volunteer_comment(
+        identity=identity, issue_number=7, assert_owned=assert_owned
+    )
+    assert len(github.comments) == 1
+    assert ownership_checks >= 2
+    assert await grants.ensure_volunteer_comment(
+        identity=identity, issue_number=7, assert_owned=assert_owned
+    )
+    assert len(github.comments) == 1
 
 
 @pytest.mark.anyio
