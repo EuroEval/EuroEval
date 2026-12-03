@@ -7,6 +7,11 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Added documented Claude 5.5 and Fable 5.2 release/context metadata and preserved
+  native Bedrock Anthropic model IDs through the LiteLLM custom-endpoint seam.
+
 ## [v18.5.1] - 2026-12-02
 
 ### Fixed
