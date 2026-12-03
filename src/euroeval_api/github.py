@@ -253,7 +253,13 @@ class GitHub:
                         ).ensure_volunteer_comment(
                             identity=identity,
                             issue_number=issue["number"],
-                            assert_owned=assert_owned,
+                            assert_owned=lambda: self._assert_comment_fence(
+                                redis=redis,
+                                issue_number=issue["number"],
+                                lease=lease,
+                                identity=identity,
+                                assert_owned=assert_owned,
+                            ),
                         )
                         if confirmed:
                             await self.assign_issue(number=issue["number"], login=login)
@@ -316,11 +322,73 @@ class GitHub:
                 }
         return {"issue": current, "marker": marker, "pending_removals": pending}
 
+    async def _assert_comment_fence(
+        self,
+        redis: Redis,
+        issue_number: int,
+        lease: c.Mapping[str, object],
+        identity: WorkerIdentity,
+        assert_owned: c.Callable[[], c.Awaitable[None]],
+    ) -> None:
+        """Revalidate all ownership evidence immediately before a comment write.
+
+        Raises:
+            RuntimeError: If any ownership fence is lost.
+        """
+        try:
+            await assert_owned()
+            fresh = await self.get_issue(number=issue_number)
+            marker = parse_volunteer_marker(body=fresh.get("body"))
+            contributor = identity["contributor"]
+            if (
+                fresh["state"] != "open"
+                or marker is None
+                or not verify_volunteer_marker(issue_number=issue_number, marker=marker)
+                or not any(
+                    item.get("lease_id") == lease.get("lease_id")
+                    and item.get("ownership_mode") == "public"
+                    and item.get("contributor", "").lower() == contributor.lower()
+                    for item in marker["leases"]
+                )
+            ):
+                raise RuntimeError
+            active = await get_lease_for_issue(
+                redis=redis, issue=issue_number, language=t.cast(str, lease["language"])
+            )
+            if (
+                not active
+                or active.get("released")
+                or active.get("lease_id") != lease.get("lease_id")
+                or not isinstance(active.get("contributor"), str)
+                or t.cast(str, active["contributor"]).lower() != contributor.lower()
+                or timestamp(value=active["expires_at"]) <= time.time() * 1000
+            ):
+                raise RuntimeError
+        except Exception as exc:
+            raise RuntimeError("Comment ownership fence lost.") from exc
+
+    async def get_issue(self, number: int) -> GithubIssue:
+        """Fetch the current issue, rather than inferring ownership from a cache.
+
+        Args:
+            number:
+                Issue number.
+
+        Returns:
+            Current issue JSON.
+        """
+        return t.cast(
+            GithubIssue, await self.request(path=f"/repos/{REPOSITORY}/issues/{number}")
+        )
+
     async def _assignee_missing(self, login: str) -> bool:
         """Return true only when GitHub specifically reports an unknown assignee."""
         response = await fetch_with_retry(
             http=self.http,
-            url=f"https://api.github.com/repos/{REPOSITORY}/assignees/{quote(login, safe='')}",
+            url=(
+                f"https://api.github.com/repos/{REPOSITORY}/assignees/"
+                f"{quote(login, safe='')}"
+            ),
             headers={
                 "accept": "application/vnd.github+json",
                 "x-github-api-version": "2022-11-28",
@@ -342,20 +410,6 @@ class GitHub:
             path=f"/repos/{REPOSITORY}/issues/{number}/assignees",
             method="POST",
             body={"assignees": [login]},
-        )
-
-    async def get_issue(self, number: int) -> GithubIssue:
-        """Fetch the current issue, rather than inferring ownership from a cache.
-
-        Args:
-            number:
-                Issue number.
-
-        Returns:
-            Current issue JSON.
-        """
-        return t.cast(
-            GithubIssue, await self.request(path=f"/repos/{REPOSITORY}/issues/{number}")
         )
 
     async def patch_issue(self, number: int, body: str) -> None:
