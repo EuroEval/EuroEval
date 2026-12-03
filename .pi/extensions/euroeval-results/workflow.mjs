@@ -80,6 +80,8 @@ export function createResultsWorkflow({
   let closed = false;
   let actionSignal;
   let ownedPipeline = false;
+  let adoptedPipeline = null;
+  let prepared = false;
   let ownedSession = false;
   let decisionUncertain = false;
   let attempt = null;
@@ -158,22 +160,36 @@ export function createResultsWorkflow({
       );
   }
 
-  async function pipelineActive() {
-    const result = await command("pgrep", [
-      "-fl",
-      "collect_evaluation_results.py|make (force-)?leaderboards|generate_leaderboards.py",
-    ]);
-    if (result.code === 1) return [];
-    if (result.code !== 0)
-      throw new Error(
-        `Could not safely inspect active collection processes: ${result.stderr}`,
-      );
-    return result.stdout
-      .split("\n")
-      .filter(Boolean)
-      .filter(
-        (line) => !line.includes("workflow.mjs") && !line.includes("run.mjs"),
-      );
+  async function runtime(args) {
+    const result = await checked("uv", ["run", "python", "-m", "leaderboards.collection_runtime", ...args]);
+    try {
+      return JSON.parse(result.stdout);
+    } catch {
+      throw new Error("Collection runtime returned invalid JSON.");
+    }
+  }
+
+  async function pipelinePrepare() {
+    requireRunId();
+    if (prepared) return { prepared: true, adopted: Boolean(adoptedPipeline) };
+    const legacy = await command("pgrep", ["-fl", "collect_evaluation_results.py|make (force-)?leaderboards|generate_leaderboards.py"]);
+    if (![0, 1].includes(legacy.code)) throw new Error("Could not safely inspect legacy collection processes.");
+    const legacyLines = legacy.code === 0 ? legacy.stdout.split("\n").filter(Boolean).filter((line) => !line.includes("workflow.mjs") && !line.includes("run.mjs")) : [];
+    const snapshot = await runtime(["inspect", "--root", project]);
+    if (!Array.isArray(snapshot?.pipelines)) throw new Error("Collection runtime inventory is invalid.");
+    const live = snapshot.pipelines.filter((item) => !item.exited);
+    if (live.length > 1) throw new Error(`Multiple live collection pipelines require manual resolution: ${live.map((item) => `${item.instance_id} (${item.phase}, pid ${item.pid})`).join("; ")}`);
+    if (legacyLines.length && live.length === 0) throw new Error(`Legacy/uninstrumented collection detected; read-only status only, no safe receipt or automatic recovery is available: ${legacyLines.join("; ")}`);
+    if (live.length === 1) {
+      const item = live[0];
+      if (item.repo_root !== project) throw new Error(`Live collection belongs to a different repository root: ${item.repo_root}.`);
+      if (!item.local_only) throw new Error("Existing collection has not confirmed local-only mode; refusing to attach or continue.");
+      const adopted = await runtime(["adopt", "--root", project, "--instance", item.instance_id, "--owner", id, "--owner-pid", String(process.pid)]);
+      if (adopted?.adopted !== true || adopted.pipeline?.instance_id !== item.instance_id) throw new Error("Collection runtime did not confirm the requested adoption.");
+      adoptedPipeline = adopted.pipeline;
+    }
+    prepared = true;
+    return { prepared: true, adopted: Boolean(adoptedPipeline), pipeline: adoptedPipeline };
   }
 
   async function harvest(write) {
@@ -201,10 +217,9 @@ export function createResultsWorkflow({
       throw new Error(
         "Owned pipeline still has a foreground job or writer children; harvest writes are unsafe.",
       );
-    if (write && (await pipelineActive()).length)
-      throw new Error(
-        "Refusing to write harvested results while any collection pipeline is active.",
-      );
+    if (write && !prepared) throw new Error("Run pipeline-prepare before harvest writes.");
+    if (write && adoptedPipeline && !(await adoptedPipelineFinished()))
+      throw new Error("Harvest writes are deferred until the adopted collection and writer children finish.");
     if (excluded.models.length) {
       if (write) exclusionHarvestWritten = false;
       else exclusionPreviewSafe = false;
@@ -381,13 +396,10 @@ export function createResultsWorkflow({
 
   async function pipelineStart() {
     requireRunId();
+    if (!prepared) throw new Error("Run pipeline-prepare before starting a collection pipeline.");
+    if (adoptedPipeline) throw new Error("An existing collection was adopted; do not start a concurrent pipeline.");
     if (decisionUncertain)
       throw new Error("Uncertain review decision blocks pipeline restart.");
-    const active = await pipelineActive();
-    if (active.length)
-      throw new Error(
-        "An evaluation-results pipeline is active; refusing to start another.",
-      );
     const name = `${session}-pipeline`;
     const existing = await command("tmux", ["has-session", "-t", name]);
     if (existing.code === 0) {
@@ -431,6 +443,13 @@ export function createResultsWorkflow({
   }
 
   async function inspectPipeline() {
+    if (adoptedPipeline) {
+      const snapshot = await runtime(["inspect", "--root", project, "--instance", adoptedPipeline.instance_id]);
+      const item = snapshot?.pipelines?.find((candidate) => candidate.instance_id === adoptedPipeline.instance_id);
+      if (!item) return { state: "blocked", blocker: "Adopted collection receipt is unavailable." };
+      if (item.exited) return { state: item.exit_code === 0 && item.phase === "completed" && item.local_only && item.report?.status === "completed" ? "completed" : "failed", exit_code: item.exit_code, report: item.report, instance_id: item.instance_id };
+      return { state: "running", phase: item.phase, instance_id: item.instance_id, local_only: item.local_only };
+    }
     if (!ownedPipeline || !attempt)
       throw new Error("No pipeline owned by this workflow.");
     const name = `${session}-pipeline`;
@@ -486,6 +505,13 @@ export function createResultsWorkflow({
         ...details,
       };
     return { state: "running", ...details };
+  }
+
+  async function adoptedPipelineFinished() {
+    if (!adoptedPipeline) return true;
+    const snapshot = await runtime(["inspect", "--root", project, "--instance", adoptedPipeline.instance_id]);
+    const item = snapshot?.pipelines?.find((candidate) => candidate.instance_id === adoptedPipeline.instance_id);
+    return Boolean(item?.exited && item.exit_code === 0 && item.phase === "completed" && item.local_only && item.report?.status === "completed");
   }
 
   async function readCollectionReport() {
@@ -1023,16 +1049,15 @@ export function createResultsWorkflow({
       throw new Error(
         "Cannot finalize after an uncertain terminal review decision.",
       );
-    if (!ownedPipeline || !attempt)
-      throw new Error(
-        "Cannot finalize without an owned pipeline successfully finished by this workflow.",
-      );
-    const collection = await readCollectionReport();
+    if ((!ownedPipeline || !attempt) && !adoptedPipeline)
+      throw new Error("Cannot finalize without a successfully completed collection pipeline.");
+    const collection = adoptedPipeline ? (await runtime(["inspect", "--root", project, "--instance", adoptedPipeline.instance_id])).pipelines?.[0]?.report : await readCollectionReport();
+    if (adoptedPipeline && !(await adoptedPipelineFinished())) throw new Error("Adopted collection has not exited successfully with a completed local-only report.");
     if (!collection || collection.status !== "completed")
       throw new Error(
         "Cannot finalize without a successful collection report for this run.",
       );
-    if (ownedPipeline) {
+    if (ownedPipeline && !adoptedPipeline) {
       const pipeline = await inspectPipeline();
       if (pipeline.state !== "completed")
         throw new Error(
@@ -1087,6 +1112,8 @@ export function createResultsWorkflow({
     actionSignal = signal;
     try {
       switch (input.action) {
+        case "pipeline-prepare":
+          return await pipelinePrepare();
         case "harvest-preview":
           return await harvest(false);
         case "harvest-write":
@@ -1223,25 +1250,7 @@ export function createResultsWorkflow({
 
   async function close() {
     closed = true;
-    if (ownedPipeline && ownedSession) {
-      try {
-        const options = {
-          allowClosed: true,
-          signal: AbortSignal.timeout(2000),
-        };
-        await verifyOwned(`${session}-pipeline`, options);
-        if ((await foreground(`${session}-pipeline`, options)).child) {
-          await verifyOwned(`${session}-pipeline`, options);
-          await checked(
-            "tmux",
-            ["send-keys", "-t", `${session}-pipeline:0.0`, "C-c"],
-            options,
-          );
-        }
-      } catch {
-        /* Best-effort cancellation only for our still-marked session. */
-      }
-    }
+    // Collection processes are durable user work and must survive workflow shutdown.
     // A successful preview deliberately survives worker shutdown.
   }
 
