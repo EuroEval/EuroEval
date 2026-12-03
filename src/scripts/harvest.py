@@ -16,6 +16,7 @@ import urllib.request
 from http.client import HTTPMessage
 from pathlib import Path
 
+from leaderboards.collection_runtime import writer_lock
 from leaderboards.constants import (
     MODEL_REQUEST_LABEL,
     NEW_RESULTS_PATH,
@@ -234,13 +235,14 @@ def collect_results(  # noqa: C901, PLR0912
         report["staged"] = len(additions)
         report["ok"] = True
         if write and additions:
-            failure = _write_records(
-                staging=staging,
-                additions=additions,
-                baseline=baseline,
-                baseline_exists=baseline_exists,
-                baseline_stat=baseline_stat,
-            )
+            with writer_lock(root):
+                failure = _write_records(
+                    staging=staging,
+                    additions=additions,
+                    baseline=baseline,
+                    baseline_exists=baseline_exists,
+                    baseline_stat=baseline_stat,
+                )
             if failure:
                 report.update(ok=False, errors=[failure])
                 return report
