@@ -104,6 +104,7 @@ async function terminalFixture(
     return sessions.get(target?.replace(/:0\.0$/, ""));
   }
   const exec = processAdapter(async (program, args) => {
+    if (program === "uv" && args.includes("leaderboards.collection_runtime")) return { stdout: '{"pipelines":[]}' };
     if (program === "bash") return {}; // Detached idle watcher, not a pane child.
     if (program === "pgrep") {
       if (args[0] === "-P")
@@ -242,6 +243,7 @@ async function terminalFixture(
       }),
   });
   t.after(() => workflow.close());
+  await workflow.execute({ action: "pipeline-prepare" });
   return { workflow, terminal, root, stateDir };
 }
 
@@ -536,6 +538,7 @@ test(
     review: review.respond,
   });
   await workflow.execute({ action: "pipeline-start" });
+  await workflow.execute({ action: "pipeline-stop-paused" });
   await workflow.execute({ action: "review-list" });
   const shown = await workflow.execute({
     action: "review-show",
@@ -557,7 +560,8 @@ test(
     ],
   });
   await workflow.execute({ action: "review-show", submission_id: "other456" });
-  const current = await workflow.execute({ action: "pipeline-inspect" });
+  terminal.prompts.push(EXTERNAL);
+  const current = await workflow.execute({ action: "pipeline-start" });
   await assert.rejects(answer(workflow, current, "yes"), /stop at the pause/);
   await workflow.execute({ action: "pipeline-stop-paused" });
   await workflow.execute({ action: "harvest-preview" });
@@ -660,6 +664,7 @@ test("a failed terminal review blocks all later decisions, continuation, harvest
     review: review.respond,
   });
   const current = await workflow.execute({ action: "pipeline-start" });
+  await workflow.execute({ action: "pipeline-stop-paused" });
   await workflow.execute({ action: "review-list" });
   const shown = await workflow.execute({
     action: "review-show",
@@ -1002,7 +1007,7 @@ test(
         if (program === "bash")
           return processAdapter(() => ({}))(program, args, options); // No detached long-lived watcher in the fixture.
         if (program === "uv")
-          return processAdapter((_program, uvArgs) => uvArgs.includes("excluded-models") ? ({ stdout: "[]" }) : ({
+          return processAdapter((_program, uvArgs) => uvArgs.includes("leaderboards.collection_runtime") ? ({ stdout: '{"pipelines":[]}' }) : uvArgs.includes("excluded-models") ? ({ stdout: "[]" }) : ({
             stderr:
               "Pending volunteer submissions:\nNo pending volunteer submissions found.\n",
           }))(program, args, options);
@@ -1010,6 +1015,7 @@ test(
       },
     });
     t.after(() => workflow.close());
+    await workflow.execute({ action: "pipeline-prepare" });
     let current = await workflow.execute({ action: "pipeline-start" });
     assert.equal(current.prompt_kind, "external-review");
     await workflow.execute({ action: "review-list" });

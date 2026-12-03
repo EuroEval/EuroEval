@@ -25,6 +25,7 @@ HF_TOKEN            A Hugging Face token with write access to upload results.
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import hashlib
 import json
@@ -61,6 +62,7 @@ from euroeval_worker.review import (
 )
 from leaderboards.backup import backup_results
 from leaderboards.canonical_publication import BucketApi, CanonicalPublisher
+from leaderboards.collection_runtime import CollectionRuntime, writer_lock
 from leaderboards.collection_runtime import run as run_collection_runtime
 from leaderboards.constants import (
     MODEL_REQUEST_LABEL,
@@ -80,6 +82,7 @@ from leaderboards.leaderboard_visibility import (
 )
 from leaderboards.progress import action_progress
 from leaderboards.queue_parsing import extract_model_id
+from leaderboards.records import plain_model_id
 from leaderboards.result_conflict_prompt import (
     collect_model_conflicts,
     resolve_result_interactively,
@@ -147,23 +150,22 @@ def main(
     Raises:
         KeyboardInterrupt: If collection is interrupted.
         SystemExit: If a collection or validation step fails.
-        click.ClickException: If invoked without the runtime startup guard.
     """
-    if not os.environ.get("EUROEVAL_COLLECTION_RUNTIME_GUARD"):
-        raise click.ClickException(
-            "Collector must be started by the collection runtime supervisor."
-        )
+    runtime = CollectionRuntime.from_environment(root=REPO_ROOT)
     report_path = os.environ.get("EUROEVAL_RESULTS_REPORT_PATH")
+    _collection_phase(runtime=runtime, phase="initial-preflight")
     report: dict[str, object] = {
         "status": "running",
         "has_new_results": False,
         "newly_added_models": [],
         "updated_models": [],
     }
-    if report_path:
-        _write_collection_report(path=Path(report_path), report=report)
+    _collection_report(runtime=runtime, report_path=report_path, report=report)
+    stack = contextlib.ExitStack()
     try:
-        before = _result_inventory() if report_path else {}
+        if runtime is not None:
+            stack.enter_context(writer_lock(root=REPO_ROOT))
+        before = _result_inventory() if (report_path or runtime is not None) else {}
         configure_colours(no_colour=no_colour)
         check_required_env_vars()
         accepted_results: dict[ResultIdentity, str] = {}
@@ -189,10 +191,17 @@ def main(
                 report["status"] = "blocked"
                 return
 
+        _collection_phase(runtime=runtime, phase="collecting")
         with action_progress(description="Fetching evaluation requests"):
             issues = _fetch_issues()
         harvested = _harvest_results(issues)
         manual_lines = _load_manual_results()
+        if runtime is not None:
+            manual_models = [
+                plain_model_id(identity_from_eee_record(record=json.loads(line))[0])
+                for line in manual_lines
+            ]
+            runtime.record_manual_models(models=manual_models)
         all_lines = [line for _, lines in harvested for line in lines] + manual_lines
 
         if not all_lines:
@@ -209,11 +218,13 @@ def main(
         ):
             sys.exit(1)
 
+        _collection_phase(runtime=runtime, phase="generating")
         if not regenerate_leaderboards(force=force):
             logger.error(
                 "Aborting: not closing issues because leaderboard regeneration failed."
             )
             sys.exit(1)
+        _collection_phase(runtime=runtime, phase="validating")
         if not verify_leaderboards():
             logger.error(
                 "Aborting: leaderboard validation failed. "
@@ -221,11 +232,14 @@ def main(
             )
             sys.exit(1)
 
-        if local_review:
+        local_only = local_review or (
+            runtime is not None and not runtime.enter_production()
+        )
+        if local_only:
             backup_path = backup_results()
             if backup_path:
                 logger.info("Created backup at %s.", backup_path)
-            after = _result_inventory() if report_path else {}
+            after = _result_inventory() if (report_path or runtime is not None) else {}
             added, updated = _summarise_inventory(before=before, after=after)
             report.update(
                 status="completed",
@@ -236,7 +250,7 @@ def main(
             return
 
         _run_production_tail(harvested=harvested)
-        if report_path:
+        if report_path or runtime is not None:
             after = _result_inventory()
             added, updated = _summarise_inventory(before=before, after=after)
             report.update(
@@ -250,8 +264,47 @@ def main(
             report["status"] = "failed"
         raise
     finally:
-        if report_path:
-            _write_collection_report(path=Path(report_path), report=report)
+        try:
+            _collection_report(runtime=runtime, report_path=report_path, report=report)
+        finally:
+            stack.close()
+
+
+def _collection_phase(runtime: CollectionRuntime | None, phase: str) -> None:
+    """Publish the current collector phase when this process is supervised.
+
+    Args:
+        runtime: Bound runtime, or None for in-process interactive callers.
+        phase: The phase about to start.
+    """
+    if runtime is not None:
+        runtime.phase(value=phase)
+
+
+def _collection_report(
+    runtime: CollectionRuntime | None,
+    report_path: str | None,
+    report: dict[str, object],
+) -> None:
+    """Publish the same collection outcome to the runtime and explicit caller.
+
+    Args:
+        runtime: Bound runtime, if this process was supervised.
+        report_path: Optional caller-provided report path.
+        report: The current collection outcome.
+    """
+    if runtime is not None:
+        runtime.update_report(report=report)
+    if report_path:
+        _write_collection_report(path=Path(report_path), report=report)
+
+
+def _write_collection_report(*, path: Path, report: dict[str, object]) -> None:
+    """Atomically replace the machine-readable collection report."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(report, sort_keys=True) + "\n", encoding="utf-8")
+    temporary.replace(path)
 
 
 def _fetch_issues() -> list[dict]:
@@ -656,14 +709,6 @@ def _summarise_inventory(
     return sorted(new_models), sorted(updated_models - new_models)
 
 
-def _write_collection_report(*, path: Path, report: dict[str, object]) -> None:
-    """Atomically replace the machine-readable collection report."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(report, sort_keys=True) + "\n", encoding="utf-8")
-    temporary.replace(path)
-
-
 def check_required_env_vars() -> None:
     """Verify that the required tokens are set, exiting cleanly otherwise.
 
@@ -722,6 +767,10 @@ def preflight_volunteer_review(
         logger.info("Continuing without reviewing volunteer submissions.")
         return True
 
+    _collection_phase(
+        runtime=CollectionRuntime.from_environment(root=REPO_ROOT),
+        phase="volunteer-review",
+    )
     try:
         logger.info("Checking volunteer review submissions; this may take a while.")
         reviewer = reviewer_from_environment()
@@ -1777,7 +1826,7 @@ def verify_leaderboards() -> bool:
 
 
 if __name__ == "__main__":
-    if os.environ.get("EUROEVAL_COLLECTION_RUNTIME_GUARD"):
+    if CollectionRuntime.from_environment(root=REPO_ROOT) is not None:
         main()
     else:
         raise SystemExit(

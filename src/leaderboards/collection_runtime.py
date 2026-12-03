@@ -69,12 +69,14 @@ def adopt(root: Path, instance: str, owner: str, owner_pid: int) -> dict[str, ob
         record = _read_record(path, instance, root)
         if record.get("exited") or record.get("phase") == "production":
             raise RuntimeError("collection is terminal or production has started")
-        if (
-            not _live(owner_pid, process_start(owner_pid))
-            or os.getpgid(owner_pid) != record.get("pgid")
-            or (record.get("tty") and _process_tty(owner_pid) != record.get("tty"))
+        if not _live(owner_pid, process_start(owner_pid)):
+            raise RuntimeError("owner process is not live")
+        if not _live(
+            int(str(record["pid"])), str(record["process_start"])
+        ) or not _live(
+            int(str(record["supervisor_pid"])), str(record["supervisor_start"])
         ):
-            raise RuntimeError("owner process is not bound to this live collection")
+            raise RuntimeError("collection process identity changed")
         if record.get("local_only") and record.get("owner_run_id") != owner:
             old_pid_value = record.get("owner_pid")
             old_pid = old_pid_value if isinstance(old_pid_value, int) else 0
@@ -137,6 +139,7 @@ def run(root: Path, args: list[str]) -> int:
     path = state_dir / f"{identity}.json"
     start = process_start(os.getpid())
     record: dict[str, object] = {
+        "protocol_version": 1,
         "instance_id": identity,
         "repo_root": str(root),
         "pid": 0,
@@ -146,7 +149,9 @@ def run(root: Path, args: list[str]) -> int:
         "tty": os.ttyname(0) if os.isatty(0) else None,
         "pgid": os.getpgrp(),
         "phase": "starting",
-        "local_only": os.environ.get("EUROEVAL_COLLECTION_LOCAL_ONLY") == "1",
+        "local_only": os.environ.get("EUROEVAL_RESULTS_LOCAL_REVIEW", "").lower()
+        in {"1", "true", "yes"}
+        or "--local-review" in args,
         "owner_run_id": None,
         "owner_pid": None,
         "owner_start": None,
@@ -165,7 +170,11 @@ def run(root: Path, args: list[str]) -> int:
         pid=child.pid, process_start=process_start(child.pid), phase="initial-preflight"
     )
     _save(path, record)
-    code = child.wait()
+    try:
+        code = child.wait()
+    except KeyboardInterrupt:
+        # The terminal already delivered SIGINT to the entire foreground job.
+        code = child.wait()
     with _locked(_lock_path(root)):
         record = _read_record(path, identity, root)
         record.update(
@@ -189,8 +198,12 @@ def _lock_path(root: Path) -> Path:
 
 
 @contextlib.contextmanager
-def _locked(path: Path) -> Iterator[None]:
-    """Acquire the state lock without waiting indefinitely.
+def _locked(path: Path, blocking: bool = True) -> Iterator[None]:
+    """Serialise short receipt updates or refuse overlapping result writers.
+
+    Args:
+        path: The dedicated state or writer lock file.
+        blocking: Wait for short state updates, but not long-running writers.
 
     Raises:
         RuntimeError: If the lock is unsafe or busy.
@@ -201,7 +214,7 @@ def _locked(path: Path) -> Iterator[None]:
     try:
         os.fchmod(descriptor, 0o600)
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(descriptor, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
         except BlockingIOError as exc:
             raise RuntimeError("collection state is busy") from exc
         yield
@@ -223,6 +236,7 @@ def _read_record(path: Path, identity: str, root: Path) -> dict[str, object]:
     record = json.loads(path.read_text(encoding="utf-8"))
     if (
         not isinstance(record, dict)
+        or record.get("protocol_version") != 1
         or record.get("instance_id") != identity
         or record.get("repo_root") != str(root)
     ):
@@ -262,24 +276,13 @@ def _state_dir(root: Path) -> Path:
     if pi.is_symlink():
         raise RuntimeError("runtime parent must not be a symlink")
     pi.mkdir(mode=0o700, exist_ok=True)
+    _lock_path(root)
     directory = pi / "euroeval-results" / "collectors"
     if directory.is_symlink():
         raise RuntimeError("runtime directory must not be a symlink")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     directory.chmod(0o700)
     return directory
-
-
-def _process_tty(pid: int) -> str | None:
-    """Return a process's controlling terminal path when available."""
-    result = subprocess.run(
-        ["ps", "-p", str(pid), "-o", "tty="],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    tty = result.stdout.strip()
-    return f"/dev/{tty}" if result.returncode == 0 and tty and tty != "??" else None
 
 
 def _valid_id(value: str) -> bool:
@@ -312,7 +315,22 @@ def inspect(root: Path, instance: str | None = None) -> dict[str, object]:
                 record = _read_record(path, path.stem, root)
             except (OSError, ValueError, RuntimeError):
                 continue
-            if instance is not None or not record.get("exited"):
+            record["live"] = _live(
+                int(str(record.get("pid", 0))), str(record.get("process_start", ""))
+            ) and _live(
+                int(str(record.get("supervisor_pid", 0))),
+                str(record.get("supervisor_start", "")),
+            )
+            if instance is not None or (
+                not record.get("exited")
+                and _live(
+                    int(str(record.get("pid", 0))), str(record.get("process_start", ""))
+                )
+                and _live(
+                    int(str(record.get("supervisor_pid", 0))),
+                    str(record.get("supervisor_start", "")),
+                )
+            ):
                 records.append(record)
     return {"pipelines": records}
 
@@ -326,7 +344,12 @@ class CollectionRuntime:
         Args:
             root: Repository root.
             instance: Exact runtime instance identifier.
+
+        Raises:
+            RuntimeError: If the instance identifier is unsafe.
         """
+        if not _valid_id(instance):
+            raise RuntimeError("invalid collection identifier")
         self.root = root.resolve(strict=True)
         self.instance = instance
         self.directory = _state_dir(self.root)
@@ -354,11 +377,16 @@ class CollectionRuntime:
             root: Repository root expected for the collection.
 
         Returns:
-            A bound runtime, or ``None`` for an ordinary unsupervised process.
+            A bound runtime, or None for an ordinary unsupervised process.
+
+        Raises:
+            RuntimeError: If the runtime environment is invalid or stale.
         """
         instance = os.environ.get(_INSTANCE_ENV)
         if not instance:
             return None
+        if not _valid_id(instance):
+            raise RuntimeError("invalid runtime environment identifier")
         canonical = root.resolve(strict=True)
         directory = _state_dir(canonical)
         deadline = time.monotonic() + 10
@@ -374,6 +402,7 @@ class CollectionRuntime:
                 supervisor_start = str(record.get("supervisor_start", ""))
                 if (
                     record.get("repo_root") == str(canonical)
+                    and supervisor == os.getppid()
                     and _live(supervisor, supervisor_start)
                     and record.get("pid") == os.getpid()
                     and record.get("process_start") == process_start(os.getpid())
@@ -382,7 +411,9 @@ class CollectionRuntime:
             except (OSError, ValueError, RuntimeError):
                 pass
             if time.monotonic() >= deadline:
-                return None
+                raise RuntimeError(
+                    "collection runtime environment is not bound to this process"
+                )
             time.sleep(0.02)
 
     @property
@@ -425,6 +456,18 @@ class CollectionRuntime:
         self._merge({"report": report})
 
 
+def _process_tty(pid: int) -> str | None:
+    """Return a process's controlling terminal path when available."""
+    result = subprocess.run(
+        ["ps", "-p", str(pid), "-o", "tty="],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    tty = result.stdout.strip()
+    return f"/dev/{tty}" if result.returncode == 0 and tty and tty != "??" else None
+
+
 def writer_lock(root: Path) -> contextlib.AbstractContextManager[None]:
     """Return the shared exclusive lock for result-file writers.
 
@@ -437,9 +480,9 @@ def writer_lock(root: Path) -> contextlib.AbstractContextManager[None]:
 
     @contextlib.contextmanager
     def acquire() -> Iterator[None]:
-        path = _lock_path(root)
-        with path.open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        """Hold the dedicated writer lock, never the runtime-state lock."""
+        path = _lock_path(root).with_name("writer.lock")
+        with _locked(path=path, blocking=False):
             yield
 
     return acquire()

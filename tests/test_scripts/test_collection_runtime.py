@@ -7,7 +7,6 @@ import signal
 import subprocess
 import sys
 import textwrap
-import threading
 import uuid
 from pathlib import Path
 
@@ -46,7 +45,7 @@ _SUPERVISOR = textwrap.dedent(
     from pathlib import Path
     from leaderboards.collection_runtime import run
 
-    args = ["-c", sys.argv[2], sys.argv[1], sys.argv[3]]
+    args = ["-c", sys.argv[2], sys.argv[1], sys.argv[3], sys.argv[4]]
     raise SystemExit(run(Path(sys.argv[1]), args))
     """
 )
@@ -195,20 +194,13 @@ def test_report_does_not_mask_actual_child_failure(tmp_path: Path) -> None:
         stop_collection(process)
 
 
-def test_writer_lock_serialises_overlapping_writers(tmp_path: Path) -> None:
-    """An overlapping writer waits until the held lock is released."""
+def test_writer_lock_refuses_overlapping_writers(tmp_path: Path) -> None:
+    """An overlapping writer refuses safely, and the lock is reusable afterward."""
     root = tmp_path / "repo"
     root.mkdir()
-    acquired = threading.Event()
-
-    def acquire_after_release() -> None:
-        with writer_lock(root=root):
-            acquired.set()
-
     with writer_lock(root=root):
-        waiter = threading.Thread(target=acquire_after_release)
-        waiter.start()
-        assert not acquired.wait(timeout=0.1)
-    waiter.join(timeout=5)
-    assert acquired.is_set()
-    assert not waiter.is_alive()
+        with pytest.raises(RuntimeError):
+            with writer_lock(root=root):
+                pytest.fail("overlapping writer was allowed")
+    with writer_lock(root=root):
+        assert root.is_dir()

@@ -81,6 +81,8 @@ export function createResultsWorkflow({
   let actionSignal;
   let ownedPipeline = false;
   let adoptedPipeline = null;
+  let completedAdoption = null;
+  const decisionJournal = resolve(project, ".pi/euroeval-results/review-decision.pending.json");
   let prepared = false;
   let ownedSession = false;
   let decisionUncertain = false;
@@ -169,44 +171,74 @@ export function createResultsWorkflow({
     }
   }
 
+  async function processSnapshot() {
+    const result = await checked("ps", ["-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "tpgid=", "-o", "tty=", "-o", "lstart=", "-o", "command="]);
+    return result.stdout.split("\n").flatMap((line) => {
+      const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(\S+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.+)$/);
+      return match ? [{ pid: match[1], ppid: match[2], pgid: match[3], tpgid: match[4], tty: match[5], start: match[6], command: match[7] }] : [];
+    });
+  }
+
+  function terminalName(value) {
+    return value.replace(/^\/dev\//, "").replace(/^tty/, "");
+  }
+
+  async function initialPrompt(pane) {
+    const cursor = await checked("tmux", ["display-message", "-p", "-t", pane, "#{cursor_y}|#{cursor_x}|#{pane_current_path}|#{pane_pid}|#{pane_tty}"]);
+    const output = await checked("tmux", ["capture-pane", "-p", "-t", pane]);
+    const [y, x, cwd, shellPid, tty] = cursor.stdout.trim().split("|");
+    const lines = cleanOutput(output.stdout).split("\n");
+    if (!/^\d+$/.test(y) || !/^\d+$/.test(x) || !/^\d+$/.test(shellPid)) return null;
+    if (cwd !== project || lines.slice(Number(y) + 1).some((line) => line.trim())) return null;
+    const current = lines.slice(0, Number(y) + 1).map((line) => line.trimEnd()).join("").trimEnd();
+    if (!current.endsWith("Review volunteer submissions before continuing with leaderboard generation? [y/N]:") && !current.endsWith("External volunteer review complete? [y/N]:")) return null;
+    if (Number(x) < (lines[Number(y)]?.trimEnd().length ?? 0)) return null;
+    return { token: token(output.stdout + cursor.stdout), shellPid, tty };
+  }
+
   async function recoverLegacyPreflight() {
-    const panes = await command("tmux", ["list-panes", "-a", "-F", "#{pane_id}\\t#{session_name}\\t#{pane_current_path}\\t#{pane_pid}\\t#{pane_current_command}\\t#{pane_tty}"]);
+    const panes = await command("tmux", ["list-panes", "-a", "-F", "#{pane_id}|#{pane_current_path}|#{pane_pid}|#{pane_tty}"]);
     if (panes.code !== 0) return false;
-    const candidates = panes.stdout.trim().split("\\n").map((line) => line.split("\\t"));
-    const processList = await command("ps", ["-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "tpgid=", "-o", "tty=", "-o", "lstart=", "-o", "command="]);
-    if (processList.code !== 0) return false;
-    const processes = processList.stdout.split("\\n").map((line) => {
-      const match = line.trim().match(/^(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\S+)\\s+(.{24})\\s+(.+)$/);
-      return match && { pid: match[1], ppid: match[2], pgid: match[3], tpgid: match[4], tty: match[5], start: match[6], command: match[7] };
-    }).filter(Boolean);
-    const chains = processes.filter((p) => /make (?:-f .* )?(?:force-)?leaderboards(?:\\s|$)/.test(p.command) && p.command.includes("leaderboards"));
-    if (chains.length !== 1) return false;
-    const make = chains[0];
-    const descendants = processes.filter((p) => p.ppid === make.pid || p.ppid === make.ppid);
-    const collector = descendants.find((p) => p.command.includes("collect_evaluation_results.py"));
-    const uv = collector && processes.find((p) => p.ppid === collector.ppid && /\\buv\\b/.test(p.command));
-    if (!collector || !uv || !collector.command.includes(project) || !uv.command.includes(project)) return false;
-    const pane = candidates.find((parts) => parts.length === 6 && parts[2] === project && parts[3] === make.ppid);
+    const before = await processSnapshot();
+    const collectors = before.filter((item) => /(?:^|\/)python(?:[\d.]+)?\s+/.test(item.command) && /(?:^|\s)(?:\S+\/)?src\/scripts\/collect_evaluation_results\.py(?:\s+--(?:force|no-colour|local-review))*\s*$/.test(item.command));
+    const leaves = collectors.filter((item) => !collectors.some((child) => child.ppid === item.pid));
+    if (leaves.length !== 1) return false;
+    const collector = leaves[0];
+    let supervisor = collector;
+    while (collectors.some((item) => item.pid === supervisor.ppid)) supervisor = collectors.find((item) => item.pid === supervisor.ppid);
+    const uv = before.find((item) => item.pid === supervisor.ppid && /(?:^|\/)uv\s+run\s+python\s+/.test(item.command));
+    const make = uv && before.find((item) => item.pid === uv.ppid && /(?:^|\/)(?:gnu)?make\s+(?:force-)?leaderboards\s*$/.test(item.command));
+    const shell = make && before.find((item) => item.pid === make.ppid && SHELLS.has(item.command.split(/\s/)[0].split("/").at(-1).replace(/^-/, "")));
+    if (!shell || collector.pgid !== make.pgid || uv.pgid !== make.pgid || shell.tpgid !== make.pgid || shell.pgid === make.pgid) return false;
+    if (before.some((item) => item.ppid === shell.pid && item.pid !== make.pid)) return false;
+    const pane = panes.stdout.split("\n").map((line) => line.split("|")).find((parts) => parts[1] === project && parts[2] === shell.pid && terminalName(parts[3] ?? "") === terminalName(collector.tty));
     if (!pane) return false;
-    const [paneId, , , shellPid, shellName, tty] = pane;
-    const shell = processes.find((p) => p.pid === shellPid);
-    if (!shell || shell.tty !== tty.replace(/^\//, "") || shell.pgid !== collector.pgid || collector.tpgid !== collector.pgid || !SHELLS.has(shellName.replace(/^-/, ""))) return false;
-    const output = await command("tmux", ["capture-pane", "-p", "-t", paneId, "-S", "-1"]);
-    if (output.code !== 0 || !/^Review volunteer submissions before continuing with leaderboard generation\\? \\[y\\/N\\]:$|^External volunteer review complete\\? \\[y\\/N\\]:$/.test(output.stdout.trim())) return false;
-    const verify = await command("ps", ["-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "tpgid=", "-o", "tty=", "-o", "lstart=", "-o", "command="]);
-    if (verify.code !== 0 || !verify.stdout.includes(`${collector.pid} ${collector.ppid}`)) return false;
-    await command("tmux", ["send-keys", "-t", paneId, "C-c"]);
-    const deadline = Date.now() + 5000;
-    while (Date.now() < deadline) {
-      const current = await command("ps", ["-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "tpgid=", "-o", "tty=", "-o", "lstart=", "-o", "command="]);
-      if (current.code === 0 && !current.stdout.includes("collect_evaluation_results.py")) return true;
-      await delay(100);
+    const original = await initialPrompt(pane[0]);
+    if (!original || original.shellPid !== shell.pid || terminalName(original.tty) !== terminalName(collector.tty)) return false;
+    const latest = await processSnapshot();
+    for (const prior of [shell, make, uv, ...collectors]) {
+      const now = latest.find((item) => item.pid === prior.pid);
+      if (!now || JSON.stringify(now) !== JSON.stringify(prior)) return false;
     }
-    throw new Error("Legacy preflight was interrupted, but writer processes remain; pipeline preparation is blocked.");
+    const current = await initialPrompt(pane[0]);
+    if (!current || current.token !== original.token) return false;
+    await checked("tmux", ["send-keys", "-t", pane[0], "C-c"]);
+    const deadline = Date.now() + 5000;
+    do {
+      const remaining = await processSnapshot();
+      const now = remaining.find((item) => item.pid === shell.pid && item.start === shell.start);
+      if (now && now.pgid === now.tpgid && !remaining.some((item) => item.pgid === make.pgid || item.ppid === shell.pid)) {
+        findings.push("Recovered an existing pipeline at its initial volunteer-review prompt; staged results and the original tmux session were preserved.");
+        return true;
+      }
+      await delay(100);
+    } while (Date.now() < deadline);
+    throw new Error("Initial preflight was interrupted but its process family has not stopped; no writer or replacement was started.");
   }
 
   async function pipelinePrepare() {
     requireRunId();
+    await assertDecisionCertain();
     if (prepared) return { prepared: true, adopted: Boolean(adoptedPipeline) };
     const legacy = await command("pgrep", ["-fl", "collect_evaluation_results.py|make (force-)?leaderboards|generate_leaderboards.py"]);
     if (![0, 1].includes(legacy.code)) throw new Error("Could not safely inspect legacy collection processes.");
@@ -219,18 +251,33 @@ export function createResultsWorkflow({
       const recovered = await recoverLegacyPreflight();
       if (!recovered) throw new Error(`Legacy/uninstrumented collection detected; read-only status only, no safe receipt or automatic recovery is available: ${legacyLines.join("; ")}`);
     }
-    if (live.length === 1) {
+    if (live.length === 1 && live[0].phase === "initial-preflight") {
+      if (!(await recoverLegacyPreflight())) throw new Error("Existing initial preflight is not freshly verified; no interruption or adoption was attempted.");
+    } else if (live.length === 1) {
       const item = live[0];
+      const processes = await processSnapshot();
+      const covered = new Set([String(item.pid), String(item.supervisor_pid)]);
+      let parent = processes.find((row) => row.pid === String(item.supervisor_pid));
+      while (parent && !covered.has(parent.ppid)) {
+        covered.add(parent.ppid);
+        parent = processes.find((row) => row.pid === parent.ppid);
+      }
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const row of processes) if (covered.has(row.ppid) && !covered.has(row.pid) && Number(row.pgid) === item.pgid) { covered.add(row.pid); changed = true; }
+      }
+      if (legacyLines.some((line) => !covered.has(line.trim().split(/\s+/)[0]))) throw new Error("An additional unbound results pipeline is active; adoption is blocked.");
       if (item.repo_root !== project) throw new Error(`Live collection belongs to a different repository root: ${item.repo_root}.`);
       const adopted = await runtime(["adopt", "--root", project, "--instance", item.instance_id, "--owner", id, "--owner-pid", String(process.pid)]);
       if (
         adopted?.adopted !== true ||
         adopted.pipeline?.instance_id !== item.instance_id ||
-        adopted.pipeline?.owner !== id ||
+        adopted.pipeline?.owner_run_id !== id ||
         adopted.pipeline?.repo_root !== project ||
         adopted.pipeline?.local_only !== true ||
         adopted.pipeline?.pid !== item.pid ||
-        adopted.pipeline?.pid_start !== item.pid_start
+        adopted.pipeline?.process_start !== item.process_start
       ) throw new Error("Collection runtime did not confirm the exact requested adoption.");
       adoptedPipeline = adopted.pipeline;
     }
@@ -239,10 +286,13 @@ export function createResultsWorkflow({
   }
 
   async function assertNoLegacyWriters() {
+    await assertDecisionCertain();
+    const bound = adoptedPipeline ?? completedAdoption;
+    if (bound && (await processSnapshot()).some((item) => Number(item.pgid) === bound.pgid)) throw new Error("Adopted collection process-family members remain; writes are deferred.");
     const result = await command("pgrep", ["-fl", "collect_evaluation_results.py|make (force-)?leaderboards|generate_leaderboards.py"]);
     if (![0, 1].includes(result.code)) throw new Error("Could not safely inspect collection processes.");
-    const lines = result.code === 0 ? result.stdout.split("\\n").filter(Boolean).filter((line) => !line.includes("workflow.mjs") && !line.includes("run.mjs")) : [];
-    if (lines.length) throw new Error(`Collection processes are still present; writes and pipeline start are blocked: ${lines.join("; ")}`);
+    const lines = result.code === 0 ? result.stdout.split("\n").filter(Boolean).filter((line) => !line.includes("workflow.mjs") && !line.includes("run.mjs")) : [];
+    if (lines.length) throw new Error(`An active collection or writer process is still present; writes and pipeline start are blocked: ${lines.join("; ")}`);
   }
 
   async function harvest(write) {
@@ -254,10 +304,6 @@ export function createResultsWorkflow({
     if (excluded.unknown.length)
       throw new Error(
         `Cannot safely exclude unresolved submissions without a trusted model ID: ${excluded.unknown.join(", ")}.`,
-      );
-    if (write && excluded.models.length && !pausedPipelineStopped)
-      throw new Error(
-        "Stop the pipeline at its external-review pause before writing the exclusion-filtered comment harvest.",
       );
     if (write && excluded.models.length && !exclusionPreviewSafe)
       throw new Error(
@@ -452,7 +498,12 @@ export function createResultsWorkflow({
     requireRunId();
     await assertNoLegacyWriters();
     if (!prepared) throw new Error("Run pipeline-prepare before starting a collection pipeline.");
-    if (adoptedPipeline) throw new Error("An existing collection was adopted; do not start a concurrent pipeline.");
+    if (adoptedPipeline) {
+      if (!(await adoptedPipelineFinished())) throw new Error("An adopted collection is still running or has not completed safely.");
+      completedAdoption = await adoptionReceipt();
+      await assertAdoptionScope(completedAdoption);
+      adoptedPipeline = null;
+    }
     if (decisionUncertain)
       throw new Error("Uncertain review decision blocks pipeline restart.");
     const name = `${session}-pipeline`;
@@ -497,12 +548,34 @@ export function createResultsWorkflow({
     return current;
   }
 
+  async function adoptedTerminal() {
+    const item = await adoptionReceipt();
+    if (!item.live || item.exited || item.phase === "production" || !item.tty) return null;
+    const panes = await checked("tmux", ["list-panes", "-a", "-F", "#{pane_id}|#{pane_current_path}|#{pane_pid}|#{pane_tty}"]);
+    const matches = panes.stdout.split("\n").map((line) => line.split("|")).filter((pane) => pane[1] === project && terminalName(pane[3] ?? "") === terminalName(item.tty));
+    if (matches.length !== 1) return null;
+    const pane = matches[0];
+    const processes = await processSnapshot();
+    const child = processes.find((row) => row.pid === String(item.pid));
+    const shell = processes.find((row) => row.pid === pane[2]);
+    if (!child || !shell || Number(child.pgid) !== item.pgid || child.tpgid !== child.pgid || shell.tpgid !== child.pgid || shell.pgid === child.pgid) return null;
+    const cursor = await checked("tmux", ["display-message", "-p", "-t", pane[0], "#{cursor_y}|#{cursor_x}|#{pane_current_path}|#{pane_pid}|#{pane_tty}"]);
+    const output = await checked("tmux", ["capture-pane", "-p", "-t", pane[0]]);
+    const [y, x, cwd, pid, tty] = cursor.stdout.trim().split("|");
+    const lines = cleanOutput(output.stdout).split("\n");
+    if (!/^\d+$/.test(y) || !/^\d+$/.test(x) || cwd !== project || pid !== pane[2] || tty !== pane[3] || lines.slice(Number(y) + 1).some((line) => line.trim()) || Number(x) < (lines[Number(y)]?.trimEnd().length ?? 0)) return null;
+    const joined = await checked("tmux", ["capture-pane", "-J", "-p", "-t", pane[0]]);
+    await adoptionReceipt();
+    return { pane: pane[0], output: cleanOutput(joined.stdout), token: token(output.stdout + cursor.stdout + joined.stdout) };
+  }
+
   async function inspectPipeline() {
     if (adoptedPipeline) {
-      const snapshot = await runtime(["inspect", "--root", project, "--instance", adoptedPipeline.instance_id]);
-      const item = snapshot?.pipelines?.find((candidate) => candidate.instance_id === adoptedPipeline.instance_id);
-      if (!item) return { state: "blocked", blocker: "Adopted collection receipt is unavailable." };
+      const item = await adoptionReceipt();
       if (item.exited) return { state: item.exit_code === 0 && item.phase === "completed" && item.local_only && item.report?.status === "completed" ? "completed" : "failed", exit_code: item.exit_code, report: item.report, instance_id: item.instance_id };
+      const terminal = await adoptedTerminal();
+      const prompt = terminal ? discoverPrompt(terminal.output) : null;
+      if (prompt && prompt.prompt_kind !== "external-review") return { state: "waiting", ...prompt, prompt_token: terminal.token, instance_id: item.instance_id, output: terminal.output.slice(-6000) };
       return { state: "running", phase: item.phase, instance_id: item.instance_id, local_only: item.local_only };
     }
     if (!ownedPipeline || !attempt)
@@ -562,11 +635,39 @@ export function createResultsWorkflow({
     return { state: "running", ...details };
   }
 
+  async function adoptionReceipt() {
+    const bound = adoptedPipeline ?? completedAdoption;
+    if (!bound) throw new Error("No adopted collection is bound to this workflow.");
+    const snapshot = await runtime(["inspect", "--root", project, "--instance", bound.instance_id]);
+    const item = snapshot?.pipelines?.find((candidate) => candidate.instance_id === bound.instance_id);
+    if (!item || item.repo_root !== project || item.owner_run_id !== id || item.owner_pid !== process.pid || item.owner_start !== bound.owner_start || item.pid !== bound.pid || item.process_start !== bound.process_start || item.supervisor_pid !== bound.supervisor_pid || item.supervisor_start !== bound.supervisor_start || item.local_only !== true) throw new Error("Adopted collection identity, owner, or irreversible local-only receipt changed.");
+    return item;
+  }
+
   async function adoptedPipelineFinished() {
     if (!adoptedPipeline) return true;
-    const snapshot = await runtime(["inspect", "--root", project, "--instance", adoptedPipeline.instance_id]);
-    const item = snapshot?.pipelines?.find((candidate) => candidate.instance_id === adoptedPipeline.instance_id);
-    return Boolean(item?.exited && item.exit_code === 0 && item.phase === "completed" && item.local_only && item.report?.status === "completed");
+    const item = await adoptionReceipt();
+    return Boolean(item.exited && item.exit_code === 0 && item.phase === "completed" && item.report?.status === "completed");
+  }
+
+  async function assertAdoptionScope(item) {
+    await refreshDurableRejections();
+    const excluded = excludedReviewModels();
+    if (!reviewListed || [...listedSubmissions].some((sid) => !reviewedSubmissions.has(sid)) || excluded.unknown.length) throw new Error("List and show all pending volunteer submissions before completing adopted work.");
+    if (!Array.isArray(item.consumed_manual_models)) throw new Error("Adopted collection lacks its consumed manual-model inventory.");
+    const conflicts = item.consumed_manual_models.filter((model) => excluded.models.includes(exclusionModelId(model)));
+    if (conflicts.length) throw new Error("Adopted collection consumed excluded or unresolved manual results; manual resolution is required: " + conflicts.join(", "));
+  }
+
+  async function assertDecisionCertain() {
+    try {
+      await lstat(decisionJournal);
+    } catch (error) {
+      if (error.code === "ENOENT") return;
+      throw error;
+    }
+    decisionUncertain = true;
+    throw new Error("An earlier terminal review decision has an uncertain durable outcome; do not retry it automatically.");
   }
 
   async function readCollectionReport() {
@@ -671,6 +772,9 @@ export function createResultsWorkflow({
   }
 
   async function reviewDecision(action, input) {
+    await assertDecisionCertain();
+    await assertNoLegacyWriters();
+    if (adoptedPipeline && !(await adoptedPipelineFinished())) throw new Error("Terminal review decisions are deferred until the adopted collection finishes.");
     if (decisionUncertain)
       throw new Error(
         "A previous terminal review decision had an uncertain outcome; no further decisions are allowed.",
@@ -732,6 +836,8 @@ export function createResultsWorkflow({
       ...input.reasons.flatMap((reason) => ["--reason", reason.trim()]),
       "--quiet",
     );
+    await mkdir(resolve(project, ".pi/euroeval-results"), { recursive: true, mode: 0o700 });
+    await writeFile(decisionJournal, JSON.stringify({ run_id: id, submission_id: sid, action, fingerprint: shown.fingerprint }), { flag: "wx", mode: 0o600 });
     let result;
     try {
       result = await command("uv", args);
@@ -745,6 +851,7 @@ export function createResultsWorkflow({
         `Review decision outcome is uncertain; do not retry. ${(result.stderr || result.stdout).slice(-3000)}`,
       );
     }
+    await rm(decisionJournal);
     decisions.set(sid, {
       outcome: action === "review-approve" ? "accepted" : "rejected",
       reasons: input.reasons,
@@ -975,7 +1082,18 @@ export function createResultsWorkflow({
   }
 
   async function answerPrompt(input) {
-    if (!ownedPipeline) throw new Error("No pipeline owned by this workflow.");
+    if (adoptedPipeline) {
+      if (decisionUncertain) throw new Error("Uncertain review decision blocks prompt answers.");
+      const current = await inspectPipeline();
+      if (current.state !== "waiting" || current.prompt_kind === "external-review" || current.prompt !== input.prompt || current.prompt_token !== input.prompt_token || !current.choices.includes(input.answer)) throw new Error("The adopted metadata prompt or foreground process changed; no response was sent.");
+      const fresh = await adoptedTerminal();
+      if (!fresh || fresh.token !== input.prompt_token || discoverPrompt(fresh.output)?.prompt !== input.prompt) throw new Error("Adopted prompt changed; no response was sent.");
+      const value = { yes: "y", no: "n", null: "0", base: "1", instruction_tuned: "2", reasoning: "3" }[input.answer];
+      await checked("tmux", ["send-keys", "-t", fresh.pane, "-l", "--", value]);
+      await checked("tmux", ["send-keys", "-t", fresh.pane, "Enter"]);
+      return { state: "answered", answer: input.answer };
+    }
+    if (!ownedPipeline && !decisionUncertain) throw new Error("No pipeline owned by this workflow.");
     if (decisionUncertain)
       throw new Error(
         "An uncertain review decision blocks pipeline continuation.",
@@ -1105,8 +1223,15 @@ export function createResultsWorkflow({
         "Cannot finalize after an uncertain terminal review decision.",
       );
     if ((!ownedPipeline || !attempt) && !adoptedPipeline)
-      throw new Error("Cannot finalize without a successfully completed collection pipeline.");
-    const collection = adoptedPipeline ? (await runtime(["inspect", "--root", project, "--instance", adoptedPipeline.instance_id])).pipelines?.[0]?.report : await readCollectionReport();
+      throw new Error("Cannot finalize without an owned pipeline or a verified adopted collection.");
+    await assertNoLegacyWriters();
+    const adoption = adoptedPipeline || completedAdoption ? await adoptionReceipt() : null;
+    if (adoption) await assertAdoptionScope(adoption);
+    let collection = adoptedPipeline ? adoption.report : await readCollectionReport();
+    if (completedAdoption && collection?.status === "completed") {
+      const reports = [adoption.report, collection];
+      collection = { status: "completed", has_new_results: reports.some((report) => report.has_new_results), newly_added_models: [...new Set(reports.flatMap((report) => report.newly_added_models ?? []))], updated_models: [...new Set(reports.flatMap((report) => report.updated_models ?? []))] };
+    }
     if (adoptedPipeline && !(await adoptedPipelineFinished())) throw new Error("Adopted collection has not exited successfully with a completed local-only report.");
     if (!collection || collection.status !== "completed")
       throw new Error(

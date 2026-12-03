@@ -773,6 +773,7 @@ def test_local_review_replaces_stale_report_with_failure(
         ("new-model", ["new/model"], [], True),
     ],
 )
+@pytest.mark.parametrize("adopted", [False, True])
 def test_local_review_report_describes_canonical_result_changes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -780,8 +781,9 @@ def test_local_review_report_describes_canonical_result_changes(
     expected_added: list[str],
     expected_updated: list[str],
     expected_new: bool,
+    adopted: bool,
 ) -> None:
-    """The local CLI reports meaningful result changes and avoids deployment."""
+    """Explicit and adopted local collection report changes without deployment."""
     results_dir = tmp_path / "results"
     results_dir.mkdir()
     monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results_dir)
@@ -833,12 +835,33 @@ def test_local_review_report_describes_canonical_result_changes(
     monkeypatch.setattr(collect_evaluation_results, "upload_results_to_hf", upload)
     report_path = tmp_path / "report.json"
     monkeypatch.setenv("EUROEVAL_RESULTS_REPORT_PATH", str(report_path))
+    if adopted:
+        monkeypatch.delenv("EUROEVAL_RESULTS_REPORT_PATH")
+        monkeypatch.setattr(collect_evaluation_results, "REPO_ROOT", tmp_path)
+        runtime = Mock(spec=collect_evaluation_results.CollectionRuntime)
+        runtime.enter_production.return_value = False
+        runtime.update_report.side_effect = lambda report: report_path.write_text(
+            json.dumps(report), encoding="utf-8"
+        )
+        monkeypatch.setattr(
+            collect_evaluation_results.CollectionRuntime,
+            "from_environment",
+            lambda **kwargs: runtime,
+        )
+        monkeypatch.setattr(
+            collect_evaluation_results,
+            "preflight_volunteer_review",
+            lambda **kwargs: True,
+        )
     result = CliRunner().invoke(
-        collect_evaluation_results.main, ["--local-review"], input="y\n"
+        collect_evaluation_results.main,
+        [] if adopted else ["--local-review"],
+        input="y\n",
     )
 
     assert result.exit_code == 0
-    assert result.output.startswith("External volunteer review complete? [y/N]: ")
+    if not adopted:
+        assert result.output.startswith("External volunteer review complete? [y/N]: ")
     assert json.loads(report_path.read_text(encoding="utf-8")) == {
         "status": "completed",
         "has_new_results": expected_new,
