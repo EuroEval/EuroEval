@@ -16,6 +16,7 @@ from .dependencies import (
     require_protocol,
 )
 from .github import GitHub, require_lease_ownership
+from .grants import WorkerIdentity
 from .leases import require_live_lease
 from .markers import (
     VolunteerMarker,
@@ -129,18 +130,20 @@ async def heartbeat(request: Request) -> dict[str, object]:
         ):
             raise HTTPException(status_code=409, detail="GitHub heartbeat fence lost.")
         require_lease_ownership(issue=fenced_issue, lease=lease)
-        if lease.get("ownership_mode") == "public":
-            await github.reconcile_public_assignments(
-                redis=redis,
-                issue=fenced_issue,
-                marker=fenced,
-                assert_owned=mutex.assert_owned,
-            )
         lease["expires_at"] = expires_at
         if not await save_lease(redis=redis, lease=lease):
             raise HTTPException(
                 status_code=409,
                 detail="Lease was replaced or expired before it could be renewed.",
+            )
+        if lease.get("ownership_mode") == "public":
+            worker_identity = identity
+            await github.reconcile_public_assignments(
+                redis=redis,
+                issue=fenced_issue,
+                marker=fenced,
+                assert_owned=mutex.assert_owned,
+                identity=worker_identity,
             )
         return {
             "protocol_version": PROTOCOL_VERSION,

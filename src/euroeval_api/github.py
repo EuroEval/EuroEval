@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from redis.asyncio import Redis
 
 from .dependencies import fetch_with_retry, require_env
+from .grants import UserGrants, WorkerIdentity
 from .markers import (
     VolunteerMarker,
     parse_volunteer_marker,
@@ -162,6 +163,7 @@ class GitHub:
         issue: GithubIssue,
         marker: VolunteerMarker,
         assert_owned: c.Callable[[], c.Awaitable[None]],
+        identity: WorkerIdentity | None = None,
     ) -> Reconciliation:
         """Project signed ownership without deleting legacy or uncertain assignments.
 
@@ -174,6 +176,8 @@ class GitHub:
                 Signed ownership evidence.
             assert_owned:
                 Required issue-mutex ownership fence.
+            identity:
+                Optional authenticated worker eligible for assignment repair.
 
         Returns:
             Observed issue, signed marker and removals still pending.
@@ -231,8 +235,31 @@ class GitHub:
                 continue
             try:
                 await assert_owned()
-                await self.assign_issue(number=issue["number"], login=login)
+                try:
+                    await self.assign_issue(number=issue["number"], login=login)
+                except Exception:
+                    pass
                 observed = await self.get_issue(number=issue["number"])
+                if (
+                    not has_issue_assignee(issue=observed, login=login)
+                    and identity is not None
+                    and identity["contributor"].lower() == login.lower()
+                    and await self._assignee_missing(login=login)
+                    and observed["state"] == "open"
+                ):
+                    try:
+                        confirmed = await UserGrants(
+                            http=self.http, redis=redis
+                        ).ensure_volunteer_comment(
+                            identity=identity,
+                            issue_number=issue["number"],
+                            assert_owned=assert_owned,
+                        )
+                        if confirmed:
+                            await self.assign_issue(number=issue["number"], login=login)
+                            observed = await self.get_issue(number=issue["number"])
+                    except Exception:
+                        pass
                 if has_issue_assignee(issue=observed, login=login):
                     tracked[key] = login
                     current = observed
@@ -288,6 +315,19 @@ class GitHub:
                     "pending_removals": pending,
                 }
         return {"issue": current, "marker": marker, "pending_removals": pending}
+
+    async def _assignee_missing(self, login: str) -> bool:
+        """Return true only when GitHub specifically reports an unknown assignee."""
+        response = await fetch_with_retry(
+            http=self.http,
+            url=f"https://api.github.com/repos/{REPOSITORY}/assignees/{quote(login, safe='')}",
+            headers={
+                "accept": "application/vnd.github+json",
+                "x-github-api-version": "2022-11-28",
+                "authorization": f"Bearer {require_env(name='GITHUB_TOKEN')}",
+            },
+        )
+        return response.status_code == 404
 
     async def assign_issue(self, number: int, login: str) -> None:
         """Request an assignment without assuming GitHub actually applies it.

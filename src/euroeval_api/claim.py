@@ -633,6 +633,7 @@ class _Claim:
                 issue=after,
                 marker=observed,
                 assert_owned=mutex.assert_owned,
+                identity=self.identity,
             )
         except BaseException:
             await self._compensate(snapshot=snapshot, lease=lease, mutex=mutex)
