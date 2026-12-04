@@ -477,9 +477,10 @@ class StateStore:
                 Durable reason to send when retrying a pending release.
             managed_image_digest (optional):
                 Managed container image digest associated with the lease.
-            applicable_identity_suffixes, evaluation_complete:
-                Evaluation plan and completion status; omitted values preserve existing
-                state for a renewed or otherwise updated lease.
+            applicable_identity_suffixes:
+                Planned result identities; omission preserves existing state.
+            evaluation_complete:
+                Whether evaluation is complete; omission preserves existing state.
 
         Raises:
             RuntimeError:
@@ -689,6 +690,8 @@ class StateStore:
                 release_pending=active.release_pending,
                 release_reason=active.release_reason,
                 managed_image_digest=active.managed_image_digest,
+                applicable_identity_suffixes=active.applicable_identity_suffixes,
+                evaluation_complete=active.evaluation_complete,
             )
 
     def save_submission_id(self, submission_id: str) -> None:
