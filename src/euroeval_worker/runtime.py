@@ -191,7 +191,7 @@ class Worker:
         self,
         client: BrokerProtocol,
         state: StateStore,
-        evaluator: Evaluator | None = None,
+        evaluator: object | None = None,
         gpu_memory_utilisation: float = 0.8,
         hardware_factory: c.Callable[[], HardwareReport] | None = None,
         image_digest: str | None = None,
@@ -218,10 +218,14 @@ class Worker:
         self.client = client
         self.state = state
         self.gpu_memory_utilisation = gpu_memory_utilisation
-        self.evaluator = evaluator or EuroEvalEvaluator(
-            cache_dir=state.directory,
-            gpu_memory_utilisation=gpu_memory_utilisation,
-            progress_bar=progress_bar,
+        self.evaluator = (
+            t.cast(Evaluator, evaluator)
+            if evaluator is not None
+            else EuroEvalEvaluator(
+                cache_dir=state.directory,
+                gpu_memory_utilisation=gpu_memory_utilisation,
+                progress_bar=progress_bar,
+            )
         )
         self.hardware_factory = hardware_factory or discover_hardware
         self.last_submission_id: str | None = None
@@ -638,7 +642,7 @@ class Worker:
         else:
             self._safety_skips = 0
 
-    def _process_lease(
+    def _process_lease(  # noqa: C901, PLR0912
         self,
         credential: str,
         lease: Lease,
@@ -710,7 +714,7 @@ class Worker:
         completed = False
         selected_gpu = _gpu_for_lease(hardware.gpus, lease)
         try:
-            evaluation_complete = active is not None and bool(active.records)
+            evaluation_complete = active is not None and active.evaluation_complete
             if evaluation_complete:
                 records = active.records
                 heartbeat.start()
@@ -781,6 +785,47 @@ class Worker:
                         "lease": lease,
                         "output_path": output,
                     }
+                    streamed = all(
+                        name in evaluate_parameters
+                        for name in ("on_plan", "on_result", "completed_identities")
+                    )
+                    if streamed:
+
+                        def persist_plan(suffixes: c.Sequence[str]) -> None:
+                            self.state.save_plan(tuple(suffixes))
+
+                        def persist_result(record: EEERecord) -> None:
+                            self.state.add_record(record)
+                            self._submit_record(
+                                credential=self._credential, lease=lease, record=record
+                            )
+                            latest = self.state.load_active()
+                            if latest is None:
+                                raise RuntimeError(
+                                    "active lease disappeared after result"
+                                )
+                            records_to_save = tuple(
+                                dataclasses.replace(item, acknowledged=True)
+                                if item.digest == record.digest
+                                else item
+                                for item in latest.records
+                            )
+                            self.state.save_records(records_to_save)
+                            heartbeat.check()
+
+                        completed_identities = set(
+                            active.applicable_identity_suffixes if active else ()
+                        )
+                        if active is not None:
+                            completed_identities.update(
+                                self._record_identity_suffix(item.to_record())
+                                for item in active.records
+                            )
+                        evaluate_kwargs.update(
+                            on_plan=persist_plan,
+                            on_result=persist_result,
+                            completed_identities=completed_identities,
+                        )
                     if "gpu_memory_utilisation" in evaluate_parameters:
                         evaluate_kwargs["gpu_memory_utilisation"] = (
                             effective_utilisation
@@ -788,10 +833,28 @@ class Worker:
                     evaluate = t.cast(
                         c.Callable[..., list[EEERecord]], self.evaluator.evaluate
                     )
+                    callback_error: list[Exception] = []
+                    if streamed:
+                        original_result = evaluate_kwargs["on_result"]
+
+                        def guarded_result(record: EEERecord) -> None:
+                            try:
+                                t.cast(c.Callable[[EEERecord], None], original_result)(
+                                    record
+                                )
+                            except Exception as error:
+                                callback_error.append(error)
+                                raise
+
+                        evaluate_kwargs["on_result"] = guarded_result
                     try:
                         evaluated = evaluate(**evaluate_kwargs)
                     except Exception as error:
+                        if callback_error:
+                            raise callback_error[0]
                         raise EvaluationFailure("evaluation failed") from error
+                    if streamed:
+                        self.state.mark_evaluation_complete()
                 heartbeat.check()
                 try:
                     records = self._durable_records(active=active, evaluated=evaluated)
@@ -812,7 +875,14 @@ class Worker:
             )
             heartbeat.check()
             submission_id = self._finalise(
-                credential=self._credential, lease_id=lease.lease_id
+                credential=self._credential,
+                lease_id=lease.lease_id,
+                applicable_identity_suffixes=(
+                    self.state.load_active().applicable_identity_suffixes
+                    if self.state.load_active() is not None
+                    and self.state.load_active().applicable_identity_suffixes
+                    else None
+                ),
             )
             heartbeat.stop()
             self.state.save_submission_id(submission_id)
@@ -906,7 +976,12 @@ class Worker:
         self.state.save_records(active.records)
         return active.records
 
-    def _finalise(self, credential: str, lease_id: str) -> str:
+    def _finalise(
+        self,
+        credential: str,
+        lease_id: str,
+        applicable_identity_suffixes: tuple[str, ...] | None = None,
+    ) -> str:
         """Finalise once, retrying authentication exactly once if required.
 
         Args:
@@ -914,6 +989,8 @@ class Worker:
                         Credential.
                     lease_id:
                         Lease id.
+                    applicable_identity_suffixes:
+                        Planned result identities, when known.
 
         Returns:
                     The stable broker submission identifier.
@@ -926,9 +1003,18 @@ class Worker:
         auth_attempted = False
         while True:
             try:
-                return self.client.finalise(
-                    credential=self._credential, lease_id=lease_id
-                )
+                finalise = t.cast(c.Callable[..., str], self.client.finalise)
+                if (
+                    applicable_identity_suffixes is not None
+                    and "applicable_identity_suffixes"
+                    in inspect.signature(finalise).parameters
+                ):
+                    return finalise(
+                        credential=self._credential,
+                        lease_id=lease_id,
+                        applicable_identity_suffixes=applicable_identity_suffixes,
+                    )
+                return finalise(credential=self._credential, lease_id=lease_id)
             except BrokerError as error:
                 if error.status != 401 or auth_attempted:
                     raise
@@ -968,35 +1054,14 @@ class Worker:
             self._credential = credential
             return credential
 
-    def _submit_records(
-        self,
-        credential: str,
-        lease: Lease,
-        records: tuple[PendingRecord, ...],
-        heartbeat: Heartbeat,
-    ) -> None:
-        """Submit and atomically acknowledge each exact result.
-
-        Args:
-            credential:
-                Credential.
-            lease:
-                Lease.
-            records:
-                Records.
-            heartbeat:
-                Heartbeat.
-        """
-        current = list(records)
-        for index, pending in enumerate(current):
-            if pending.acknowledged:
-                continue
-            self._submit_record(
-                credential=credential, lease=lease, record=pending.to_record()
-            )
-            current[index] = dataclasses.replace(pending, acknowledged=True)
-            self.state.save_records(tuple(current))
-            heartbeat.check()
+    def _record_identity_suffix(self, record: EEERecord) -> str:
+        """Return the compact identity suffix represented by a result record."""
+        value = record.record
+        for key in ("identity_suffix", "result_identity_suffix"):
+            suffix = value.get(key)
+            if isinstance(suffix, str):
+                return suffix
+        return ""
 
     def _submit_record(self, credential: str, lease: Lease, record: EEERecord) -> None:
         """Retry one exact result under the bounded transient-error policy.
@@ -1040,6 +1105,36 @@ class Worker:
                 retry_after = None
             logger.warning("Result submission failed; retrying idempotently")
             time.sleep(_retry_delay(attempt, retry_after, self._max_retry_delay))
+
+    def _submit_records(
+        self,
+        credential: str,
+        lease: Lease,
+        records: tuple[PendingRecord, ...],
+        heartbeat: Heartbeat,
+    ) -> None:
+        """Submit and atomically acknowledge each exact result.
+
+        Args:
+            credential:
+                Credential.
+            lease:
+                Lease.
+            records:
+                Records.
+            heartbeat:
+                Heartbeat.
+        """
+        current = list(records)
+        for index, pending in enumerate(current):
+            if pending.acknowledged:
+                continue
+            self._submit_record(
+                credential=credential, lease=lease, record=pending.to_record()
+            )
+            current[index] = dataclasses.replace(pending, acknowledged=True)
+            self.state.save_records(tuple(current))
+            heartbeat.check()
 
     def _recover_safety_failure(self, *, error: SafetyError, once: bool) -> None:
         """Move on after a model fails its safety preflight in continuous mode.
