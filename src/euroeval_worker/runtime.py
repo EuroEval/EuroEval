@@ -195,6 +195,7 @@ class Worker:
         gpu_memory_utilisation: float = 0.8,
         hardware_factory: c.Callable[[], HardwareReport] | None = None,
         image_digest: str | None = None,
+        progress_bar: bool = True,
     ) -> None:
         """Initialise a worker.
 
@@ -211,12 +212,16 @@ class Worker:
                 Hardware discovery function. Defaults to ``discover_hardware``.
             image_digest (optional):
                 Host-managed image index digest.
+            progress_bar (optional):
+                Whether evaluation progress bars are displayed.
         """
         self.client = client
         self.state = state
         self.gpu_memory_utilisation = gpu_memory_utilisation
         self.evaluator = evaluator or EuroEvalEvaluator(
-            cache_dir=state.directory, gpu_memory_utilisation=gpu_memory_utilisation
+            cache_dir=state.directory,
+            gpu_memory_utilisation=gpu_memory_utilisation,
+            progress_bar=progress_bar,
         )
         self.hardware_factory = hardware_factory or discover_hardware
         self.last_submission_id: str | None = None
