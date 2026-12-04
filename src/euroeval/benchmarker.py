@@ -3,6 +3,7 @@
 import collections.abc as c
 import contextlib
 import datetime as dt
+import json
 import logging
 import os
 import re
@@ -365,6 +366,9 @@ class Benchmarker:
         vocabulary_size: int | None = None,
         num_parameters: int | None = None,
         served_model: str | None = None,
+        completed_identities: c.Collection[str] | None = None,
+        on_plan: c.Callable[[c.Sequence[str]], None] | None = None,
+        on_result: c.Callable[[BenchmarkResult], None] | None = None,
     ) -> c.Sequence[BenchmarkResult]:
         """Benchmarks models on datasets.
 
@@ -431,6 +435,12 @@ class Benchmarker:
                 inherits the initialiser's setting and is not an AUTO override.
             served_model (optional):
                 Expected served model ID for a typed decision endpoint.
+            completed_identities (optional):
+                Result identities already completed by a resumable caller.
+            on_plan (optional):
+                Callback receiving the pending result identities after planning.
+            on_result (optional):
+                Callback invoked after each successfully completed result.
             num_iterations (optional):
                 The number of times each model should be evaluated. This is only meant
                 to be used for power users, and scores will not be allowed on the
@@ -634,6 +644,40 @@ class Benchmarker:
                 current_results.extend(
                     record for record in cached_results if record not in current_results
                 )
+                if completed_identities:
+                    pending_benchmarks = [
+                        item
+                        for item in pending_benchmarks
+                        if json.dumps(
+                            (
+                                item[1].name,
+                                *result_identity_values(
+                                    shot_mode=item[0],
+                                    dataset_config=item[1],
+                                    evaluate_test_split=model_benchmark_config.evaluate_test_split,
+                                ),
+                            ),
+                            separators=(",", ":"),
+                        )
+                        not in completed_identities
+                    ]
+                if on_plan is not None:
+                    on_plan(
+                        [
+                            json.dumps(
+                                (
+                                    config.name,
+                                    *result_identity_values(
+                                        shot_mode=mode,
+                                        dataset_config=config,
+                                        evaluate_test_split=model_benchmark_config.evaluate_test_split,
+                                    ),
+                                ),
+                                separators=(",", ":"),
+                            )
+                            for mode, config in pending_benchmarks
+                        ]
+                    )
                 total_benchmarks += len(pending_benchmarks)
                 if load_error is not None:
                     if benchmark_config.raise_errors:
@@ -721,6 +765,12 @@ class Benchmarker:
                             ),
                         )
                     )
+                    if (
+                        on_result is not None
+                        and output_or_err is not None
+                        and isinstance(output_or_err, BenchmarkResult)
+                    ):
+                        on_result(output_or_err)
                     if should_break:
                         break
             finally:
