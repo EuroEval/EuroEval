@@ -19,6 +19,7 @@ def _evaluate_missing_scope(
     lease: Lease,
     datasets: list[DatasetConfig],
     gpu_memory_utilisation: float,
+    progress_bar: bool,
 ) -> list[BenchmarkResult]:
     """Evaluate only dataset, split and shot identities remaining in the lease.
 
@@ -31,6 +32,8 @@ def _evaluate_missing_scope(
             Official dataset configurations for the leased language.
         gpu_memory_utilisation:
             GPU memory fraction passed to each benchmark invocation.
+        progress_bar:
+            Whether progress bars are displayed during each invocation.
 
     Returns:
         EuroEval results for the missing identities only.
@@ -79,7 +82,7 @@ def _evaluate_missing_scope(
                 model=f"{lease.model_id}@{lease.model_revision}",
                 dataset=[config],
                 language=lease.language,
-                progress_bar=False,
+                progress_bar=progress_bar,
                 save_results=False,
                 trust_remote_code=False,
                 evaluate_test_split=validation_split is False,
@@ -172,7 +175,12 @@ class Evaluator(t.Protocol):
 class EuroEvalEvaluator(Evaluator):
     """Use ``Benchmarker`` without changing the EuroEval package."""
 
-    def __init__(self, cache_dir: Path, gpu_memory_utilisation: float = 0.8) -> None:
+    def __init__(
+        self,
+        cache_dir: Path,
+        gpu_memory_utilisation: float = 0.8,
+        progress_bar: bool = True,
+    ) -> None:
         """Initialise the adapter.
 
         Args:
@@ -180,9 +188,12 @@ class EuroEvalEvaluator(Evaluator):
                 Directory for model and dataset caches.
             gpu_memory_utilisation (optional):
                 Fraction of GPU memory offered to vLLM. Defaults to 0.8.
+            progress_bar (optional):
+                Whether evaluation progress bars are displayed. Defaults to True.
         """
         self.cache_dir = cache_dir
         self.gpu_memory_utilisation = gpu_memory_utilisation
+        self.progress_bar = progress_bar
 
     def evaluate(
         self,
@@ -215,7 +226,7 @@ class EuroEvalEvaluator(Evaluator):
         )
         datasets = _official_dataset_configs(lease.language)
         benchmarker = Benchmarker(
-            progress_bar=False,
+            progress_bar=self.progress_bar,
             save_results=False,
             task=None,
             dataset=None,
@@ -239,6 +250,7 @@ class EuroEvalEvaluator(Evaluator):
                 lease=lease,
                 datasets=datasets,
                 gpu_memory_utilisation=gpu_memory_utilisation,
+                progress_bar=self.progress_bar,
             )
         else:
             results = benchmarker.benchmark(
@@ -246,7 +258,7 @@ class EuroEvalEvaluator(Evaluator):
                 task=None,
                 dataset=datasets,
                 language=lease.language,
-                progress_bar=False,
+                progress_bar=self.progress_bar,
                 save_results=False,
                 trust_remote_code=False,
                 evaluate_test_split=False,
@@ -263,7 +275,7 @@ class EuroEvalEvaluator(Evaluator):
                     task=["contamination-detection"],
                     dataset=None,
                     language=lease.language,
-                    progress_bar=False,
+                    progress_bar=self.progress_bar,
                     save_results=False,
                     trust_remote_code=False,
                     evaluate_test_split=False,

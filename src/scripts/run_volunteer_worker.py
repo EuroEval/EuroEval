@@ -631,6 +631,7 @@ class _Lifecycle:
                 "--state-dir",
                 self.args.state_dir,
                 "--launcher-managed",
+                "--non-interactive",
                 "--image-digest",
                 _digest(image),
                 "--gpu-memory-utilisation",
