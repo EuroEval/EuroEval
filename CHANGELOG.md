@@ -12,6 +12,11 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - Added Claude 5.5 and Fable 5.2 release/context metadata and native Bedrock routing.
 - Added Bedrock and Bedrock Mantle routing and metadata for OpenAI and Grok models.
 
+### Fixed
+
+- Download only the configured pipeline file from Hugging Face, avoiding repository
+  tree pagination and using the Hub SDK's transient download retries.
+
 ## [v18.5.1] - 2026-12-02
 
 ### Fixed
