@@ -6,7 +6,6 @@ results directory. Also provides backup functionality.
 
 from __future__ import annotations
 
-import importlib
 import json
 import logging
 import os
@@ -382,7 +381,6 @@ def download_missing_bucket_files() -> int:
 
     pending: list[tuple[str | BucketFile, str | Path]] = []
     temporary_paths: list[Path] = []
-    changed = bool(to_download)
     try:
         for entry, destination in to_download:
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -423,10 +421,6 @@ def download_missing_bucket_files() -> int:
         for temporary in temporary_paths:
             temporary.unlink(missing_ok=True)
 
-    if changed:
-        # Deferred to avoid the result_loading -> bucket_sync import cycle.
-        result_loading = importlib.import_module(".result_loading", __package__)
-        result_loading.load_raw_results.cache_clear()
     return len(to_download)
 
 

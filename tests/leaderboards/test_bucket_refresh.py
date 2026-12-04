@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from huggingface_hub import BucketFile
 
-from leaderboards import bucket_sync
+from leaderboards import bucket_sync, result_loading
 from leaderboards.result_identity import (
     UnresolvedResultConflictError,
     record_relative_path,
@@ -61,6 +61,7 @@ class FakeBucket:
         """
         self.files = files
         self.download_calls = 0
+        self.list_calls = 0
         self.omit_download: set[str] = set()
 
     def download_bucket_files(self, *, files: list, **kwargs: object) -> None:
@@ -76,6 +77,7 @@ class FakeBucket:
         Returns:
             The configured bucket entries.
         """
+        self.list_calls += 1
         return [
             BucketFile(type="file", path=path, size=len(data), xetHash=fingerprint)
             for path, (fingerprint, data) in self.files.items()
@@ -181,6 +183,64 @@ def test_canonical_and_legacy_paths_are_preserved_separately(
         assert (tmp_path / "results" / path).read_bytes() == expected
     manifest = json.loads((tmp_path / ".results-bucket-manifest.json").read_text())
     assert set(manifest) == set(files)
+
+
+@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("deduplicate", [False, True])
+def test_direct_refresh_updates_cached_loader(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, changed: bool, deduplicate: bool
+) -> None:
+    """Direct refresh invalidates all loader variants only when records change.
+
+    Args:
+        monkeypatch: Fixture for local transport and backup adapters.
+        tmp_path: Isolated result tree.
+        changed: Whether the direct refresh installs new result bytes.
+        deduplicate: First loader option variant to populate.
+    """
+    path = "org_model/dataset__test__zeroshot.json"
+    old_record = make_record(score=1)
+    old_record["eval_timestamp"] = 100
+    new_record = make_record(score=2)
+    new_record["eval_timestamp"] = 200
+    old = json.dumps(old_record).encode()
+    new = json.dumps(new_record).encode()
+    assert len(old) == len(new)
+    bucket = FakeBucket({path: ("old-hash", old)})
+    configure(monkeypatch, tmp_path, bucket)
+    monkeypatch.setattr(result_loading, "RESULTS_DIR", tmp_path / "results")
+    monkeypatch.setattr(result_loading, "NEW_RESULTS_PATH", tmp_path / "new.jsonl")
+    backup_modes: list[bool] = []
+
+    def backup(*, offsite: bool = True) -> None:
+        """Record the required external backup effect.
+
+        Args:
+            offsite: Whether the backup includes offsite archival.
+        """
+        backup_modes.append(offsite)
+
+    monkeypatch.setattr(result_loading, "backup_results", backup)
+    result_loading.reset_leaderboard_result_filter()
+    try:
+        for mode in [deduplicate, not deduplicate]:
+            assert result_loading.load_raw_results(deduplicate=mode) == [old_record]
+        assert bucket.list_calls == 2
+        assert backup_modes == [True, True]
+        # The first refresh must be reflected in the cache's post-load state.
+        assert result_loading.load_raw_results(deduplicate=deduplicate) == [old_record]
+        assert bucket.list_calls == 2
+        assert len(backup_modes) == 2
+        if changed:
+            bucket.files[path] = ("new-hash", new)
+        assert bucket_sync.download_missing_bucket_files() == int(changed)
+        expected = new_record if changed else old_record
+        for mode in [deduplicate, not deduplicate]:
+            assert result_loading.load_raw_results(deduplicate=mode) == [expected]
+        assert bucket.list_calls == (5 if changed else 3)
+        assert len(backup_modes) == (4 if changed else 2)
+    finally:
+        result_loading.reset_leaderboard_result_filter()
 
 
 def test_existing_file_migrates_when_manifest_is_missing(
@@ -335,6 +395,54 @@ def test_preserves_local_only_files(
 
     bucket_sync.download_missing_bucket_files()
     assert local_only.read_text(encoding="utf-8") == "keep"
+
+
+def test_refresh_during_loading_does_not_cache_stale_records(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A refresh after reading cannot pin old records to the new file state.
+
+    Args:
+        monkeypatch: Fixture for transport and deterministic refresh timing.
+        tmp_path: Isolated result tree.
+    """
+    path = "org_model/dataset__test__zeroshot.json"
+    old_record = make_record(score=1)
+    old_record["eval_timestamp"] = 100
+    new_record = make_record(score=2)
+    new_record["eval_timestamp"] = 200
+    bucket = FakeBucket({path: ("old-hash", json.dumps(old_record).encode())})
+    configure(monkeypatch, tmp_path, bucket)
+    monkeypatch.setattr(result_loading, "RESULTS_DIR", tmp_path / "results")
+    monkeypatch.setattr(result_loading, "NEW_RESULTS_PATH", tmp_path / "new.jsonl")
+    monkeypatch.setattr(result_loading, "backup_results", lambda *, offsite: None)
+    read_tree = result_loading.load_records_from_result_tree
+
+    def read_then_refresh(*, results_dir: Path) -> list[dict]:
+        """Refresh once after a complete tree read.
+
+        Args:
+            results_dir: Result tree to read.
+
+        Returns:
+            The records read before the refresh.
+        """
+        records = read_tree(results_dir=results_dir)
+        if bucket.files[path][0] == "old-hash":
+            bucket.files[path] = ("new-hash", json.dumps(new_record).encode())
+            bucket_sync.download_missing_bucket_files()
+        return records
+
+    monkeypatch.setattr(
+        result_loading, "load_records_from_result_tree", read_then_refresh
+    )
+    result_loading.reset_leaderboard_result_filter()
+    try:
+        assert result_loading.load_raw_results() == [old_record]
+        assert result_loading.load_raw_results() == [new_record]
+        assert result_loading.load_raw_results() == [new_record]
+    finally:
+        result_loading.reset_leaderboard_result_filter()
 
 
 def test_refresh_repairs_invalid_existing_local_record(

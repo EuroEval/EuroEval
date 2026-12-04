@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import typing as t
-from functools import cache
 
 from tqdm.auto import tqdm
 
@@ -21,6 +20,14 @@ logger = logging.getLogger(__name__)
 
 _EXCLUDED_MODELS: frozenset[str] = frozenset()
 _HIDE_AUXILIARY_RESULTS = False
+_RESULT_CACHE: dict[
+    tuple[bool, bool], tuple[tuple[object, ...], list[dict[str, t.Any]]]
+] = {}
+
+
+def _clear_result_cache() -> None:
+    """Clear successful loader results for compatibility with existing callers."""
+    _RESULT_CACHE.clear()
 
 
 def configure_leaderboard_result_filter(*, excluded_models: set[str]) -> None:
@@ -36,7 +43,6 @@ def configure_leaderboard_result_filter(*, excluded_models: set[str]) -> None:
     load_raw_results.cache_clear()
 
 
-@cache
 def load_raw_results(
     *, backup_offsite: bool = True, deduplicate: bool = True
 ) -> list[dict[str, t.Any]]:
@@ -79,7 +85,14 @@ def load_raw_results(
         ValueError:
             If a loaded record is not an EEE-format record.
     """
+    cache_key = (backup_offsite, deduplicate)
+    fingerprint = _results_fingerprint()
+    cached = _RESULT_CACHE.get(cache_key)
+    if cached is not None and cached[0] == fingerprint:
+        return cached[1]
+
     _sync_results_from_bucket(backup_offsite=backup_offsite)
+    read_fingerprint = _results_fingerprint()
 
     with action_progress(description="Loading local result files"):
         records = load_records_from_result_tree(results_dir=RESULTS_DIR)
@@ -104,6 +117,9 @@ def load_raw_results(
         if not is_eee_record(record=record):
             raise ValueError(f"raw results record {idx:,} is not an EEE-format record.")
 
+    # A refresh during the read must not label old records with newer file state.
+    # Staging removal is the only intentional input change made by this load.
+    stable_read = _results_fingerprint() == read_fingerprint
     if NEW_RESULTS_PATH.exists():
         NEW_RESULTS_PATH.unlink()
 
@@ -114,6 +130,12 @@ def load_raw_results(
             if not is_canary_record(record)
             and not _model_is_excluded(identity_from_eee_record(record)[0])
         ]
+    final_fingerprint = _results_fingerprint()
+    expected_fingerprint = (*read_fingerprint[:3], None)
+    if stable_read and final_fingerprint == expected_fingerprint:
+        _RESULT_CACHE[cache_key] = (final_fingerprint, records)
+    else:
+        _RESULT_CACHE.pop(cache_key, None)
     return records
 
 
@@ -167,6 +189,42 @@ def _model_is_excluded(model_name: str) -> bool:
     )
 
 
+def _results_fingerprint() -> tuple[object, ...]:
+    """Describe local result and staging files for freshness checks.
+
+    Returns:
+        Resolved paths and stat fingerprints for result and staging files.
+    """
+    results_dir = RESULTS_DIR.resolve()
+    staging_path = NEW_RESULTS_PATH.resolve()
+    files = sorted(results_dir.glob("*/*.json")) if results_dir.exists() else []
+    states = tuple(
+        (
+            str(path.resolve()),
+            stat.st_dev,
+            stat.st_ino,
+            stat.st_size,
+            stat.st_mtime_ns,
+            stat.st_ctime_ns,
+        )
+        for path in files
+        if path.is_file()
+        for stat in [path.stat()]
+    )
+    staging = None
+    if staging_path.is_file():
+        stat = staging_path.stat()
+        staging = (
+            str(staging_path),
+            stat.st_dev,
+            stat.st_ino,
+            stat.st_size,
+            stat.st_mtime_ns,
+            stat.st_ctime_ns,
+        )
+    return (str(results_dir), states, str(staging_path), staging)
+
+
 def _sync_results_from_bucket(*, backup_offsite: bool = True) -> None:
     """Sync the HF results bucket into RESULTS_DIR and back it up.
 
@@ -191,6 +249,9 @@ def _sync_results_from_bucket(*, backup_offsite: bool = True) -> None:
     backup_path = backup_results(offsite=backup_offsite)
     if backup_path:
         logger.info(f"Backup created at {backup_path}.")
+
+
+load_raw_results.cache_clear = _clear_result_cache  # type: ignore[attr-defined]
 
 
 def reset_leaderboard_result_filter() -> None:
