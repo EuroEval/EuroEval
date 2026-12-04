@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections.abc as c
+import hashlib
 import json
 import math
 import os
@@ -109,14 +110,23 @@ def validate_manifest(
     expected_sets = _validate_scope_policy(
         manifest=manifest, expected_scope=expected_scope, scope_policy=scope_policy
     )
-    _validate_covered_records(manifest=manifest, scope=expected_scope, store=store)
+    modern_mixed = isinstance(manifest.get("reused_results"), list)
+    if modern_mixed:
+        _validate_modern_full_scope(
+            expected_scope=expected_scope, scope_policy=scope_policy
+        )
+    else:
+        _validate_covered_records(manifest=manifest, scope=expected_scope, store=store)
     raw_count = expected_scope.get("count")
     if raw_count is not None and (
         isinstance(raw_count, bool) or not isinstance(raw_count, int) or raw_count <= 0
     ):
         raise ReviewError("Manifest expected-scope count is inconsistent")
     raw_results = manifest.get("results")
-    if not isinstance(raw_results, list) or not raw_results:
+    reused = manifest.get("reused_results", [])
+    if not isinstance(raw_results, list) or not isinstance(reused, list):
+        raise ReviewError("Manifest result collections must be lists")
+    if not raw_results and not reused:
         raise ReviewError("Manifest results must be a non-empty list")
     paths: list[str] = []
     for entry in raw_results:
@@ -143,6 +153,16 @@ def validate_manifest(
         )
         for entry, path in zip(raw_results, paths, strict=True)
     )
+    reused_records = _validate_reused_entries(
+        entries=reused,
+        store=store,
+        model_id=model_id,
+        revision=revision,
+        language=language,
+        euroeval_version=euroeval_version,
+        model_type=model_type,
+    )
+    records = (*records, *reused_records)
     actual = tuple(record.identity for record in records)
     raise_on_identity_collisions(actual)
     ordinary_actual = tuple(
@@ -613,6 +633,27 @@ def _validate_covered_records(
             )
 
 
+def _validate_modern_full_scope(
+    expected_scope: JsonObject, scope_policy: JsonObject
+) -> None:
+    """Require modern manifests to retain the complete trusted alternatives.
+
+    Raises:
+        ReviewError: If full trusted alternatives are absent or narrowed.
+    """
+    trusted = scope_policy.get("policies")
+    alternatives = expected_scope.get("allowed_identity_suffix_sets")
+    if not isinstance(trusted, list) or not isinstance(alternatives, list):
+        raise ReviewError("Modern manifest must expose complete expected scope")
+    # Full policy matching is performed by _validate_scope_policy; modern manifests
+    # must not use the historical covered/remaining narrowing representation.
+    if (
+        "original_identity_suffix_sets" in expected_scope
+        or "covered_identity_suffixes" in expected_scope
+    ):
+        raise ReviewError("Modern manifest cannot narrow the expected scope")
+
+
 def _validate_result_entry(
     entry: object,
     content: bytes,
@@ -902,6 +943,76 @@ def _normalise_version(value: str) -> str:
         The version with a terminal ``.dev`` plus digits suffix removed, if present.
     """
     return _VERSION_SUFFIX_RE.sub("", value)
+
+
+def _validate_reused_entries(
+    entries: list[object],
+    store: BucketStore,
+    model_id: str,
+    revision: str,
+    language: str,
+    euroeval_version: str,
+    model_type: str,
+) -> tuple[ValidatedRecord, ...]:
+    """Load immutable checkpoint-backed results without attributing production.
+
+    Returns:
+        Independently validated checkpoint-backed records.
+
+    Raises:
+        ReviewError: If provenance, bytes, identity, or EEE evidence is invalid.
+    """
+    validated: list[ValidatedRecord] = []
+    for value in entries:
+        if not isinstance(value, dict):
+            raise ReviewError("Reused result entry must be an object")
+        digest = _required_string(value, "digest")
+        source = _required_string(value, "source_submission")
+        path = _required_string(value, "path")
+        identity = _identity_from_manifest(value.get("identity"))
+        if identity[0] != model_id or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ReviewError("Reused result identity or digest is invalid")
+        checkpoint_path = (
+            f"volunteer/checkpoints/{hashlib.sha256(model_id.encode()).hexdigest()}"
+            f"/{source}/{digest}.json"
+        )
+        checkpoint = load_object(
+            store.read(store.staging_bucket, checkpoint_path), context=checkpoint_path
+        )
+        for field in (
+            "path",
+            "digest",
+            "identity",
+            "source_submission",
+            "issue_number",
+            "verified_contributor",
+            "euroeval_version",
+        ):
+            if checkpoint.get(field) != value.get(field):
+                raise ReviewError("Reused result differs from its immutable checkpoint")
+        content = store.read(store.staging_bucket, path)
+        if content_digest(content) != digest:
+            raise ReviewError(f"Reused bytes do not match SHA256 for {path}")
+        record = load_object(content=content, context=path)
+        canonical_identity = identity_from_eee_record(record=record)
+        if canonical_identity != identity:
+            raise ReviewError("Reused result bytes differ from checkpoint identity")
+        # Reuse the full reviewer checks while preserving the original staged path.
+        synthetic = dict(value)
+        synthetic["path"] = f"volunteer/submissions/{source}/results/{digest}.json"
+        validated.append(
+            _validate_result_entry(
+                entry=synthetic,
+                content=content,
+                submission_id=source,
+                model_id=model_id,
+                revision=revision,
+                language=language,
+                euroeval_version=euroeval_version,
+                model_type=model_type,
+            )
+        )
+    return tuple(validated)
 
 
 def _validate_scope_policy(
