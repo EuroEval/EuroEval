@@ -191,7 +191,18 @@ async def finalise(request: Request) -> JSONResponse:
             "gpu_memory_utilisation": lease["gpu_memory_utilisation"],
             "selected_gpu_index": lease["selected_gpu_index"],
             "selected_gpu_uuid": lease["selected_gpu_uuid"],
-            "expected_scope": lease["expected_scope"],
+            "expected_scope": {
+                key: value
+                for key, value in lease["expected_scope"].items()
+                if key
+                not in {
+                    "original_identity_suffix_sets",
+                    "covered_identity_suffixes",
+                    "covered_records",
+                }
+            },
+            "applicable_identity_suffixes": lease.get("applicable_identity_suffixes"),
+            "canonical_covered_identity_suffixes": [],
             "matched_identity_suffixes": receipt["matched_identity_suffixes"],
             "contamination_canary": lease.get("contamination_canary"),
             "results": entries,
@@ -211,7 +222,8 @@ async def finalise(request: Request) -> JSONResponse:
             "automated_checks": {
                 "result_count": len(entries) + len(reused_records),
                 "identities_unique": True,
-                "failed_instances": sum(entry.get("failed", 0) for entry in entries),
+                "failed_instances": sum(entry.get("failed", 0) for entry in entries)
+                + sum(t.cast(int, entry.get("failed", 0)) for entry in reused_records),
                 "warnings": list(
                     dict.fromkeys(
                         [
@@ -256,6 +268,20 @@ async def finalise(request: Request) -> JSONResponse:
             )
             receipt["reused_results"] = reused_records
             receipt["matched_identity_suffixes"] = matched
+        produced = {
+            _json(value=json.loads(item["identity"])[1:])
+            for item in entries
+            if not str(json.loads(item["identity"])[1]).startswith(
+                "contamination-canary"
+            )
+        }
+        reused_suffixes = {
+            _json(value=json.loads(t.cast(str, item["identity"]))[1:])
+            for item in reused_records
+        }
+        manifest["canonical_covered_identity_suffixes"] = sorted(
+            set(receipt["matched_identity_suffixes"]) - produced - reused_suffixes
+        )
         receipt["manifest"] = _json(value=manifest)
         await upload_staging(
             http=get_http(request=request),
@@ -394,7 +420,19 @@ async def _finish_review(
                     .isoformat(timespec="milliseconds")
                     .replace("+00:00", "Z"),
                     "verified_contributor": lease["contributor"],
-                    "result_count": len(receipt["entries"]),
+                    "result_count": len(receipt["entries"])
+                    + len(receipt.get("reused_results", [])),
+                    "contributors": list(
+                        dict.fromkeys(
+                            [
+                                lease["contributor"],
+                                *[
+                                    t.cast(str, item["verified_contributor"])
+                                    for item in receipt.get("reused_results", [])
+                                ],
+                            ]
+                        )
+                    ),
                     "status": "submitted",
                     "ownership_mode": lease.get("ownership_mode", "assignee"),
                 }

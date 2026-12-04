@@ -111,12 +111,7 @@ def validate_manifest(
         manifest=manifest, expected_scope=expected_scope, scope_policy=scope_policy
     )
     modern_mixed = isinstance(manifest.get("reused_results"), list)
-    if modern_mixed:
-        _validate_modern_full_scope(
-            expected_scope=expected_scope, scope_policy=scope_policy
-        )
-    else:
-        _validate_covered_records(manifest=manifest, scope=expected_scope, store=store)
+    _validate_covered_records(manifest=manifest, scope=expected_scope, store=store)
     raw_count = expected_scope.get("count")
     if raw_count is not None and (
         isinstance(raw_count, bool) or not isinstance(raw_count, int) or raw_count <= 0
@@ -180,7 +175,19 @@ def validate_manifest(
         json.dumps(identity[1:], ensure_ascii=False, separators=(",", ":"))
         for identity in ordinary_actual
     )
-    actual_set = set(actual_suffixes)
+    canonical_covered = _string_list(
+        manifest.get("canonical_covered_identity_suffixes", []),
+        "Canonical covered identities",
+    )
+    _validate_covered_records(
+        manifest=manifest,
+        scope={
+            "covered_identity_suffixes": canonical_covered,
+            "mutable_main": modern_mixed,
+        },
+        store=store,
+    )
+    actual_set = set(actual_suffixes) | set(canonical_covered)
     matched = next(
         (
             alternative
@@ -197,12 +204,15 @@ def validate_manifest(
     expected_canary_count = 1 if canary_required else 0
     if (
         matched is None
-        or len(actual_suffixes) != len(actual_set)
+        or len(actual_suffixes) + len(canonical_covered) != len(actual_set)
         or len(canary_actual) != expected_canary_count
     ):
         raise ReviewError("Manifest expected and actual canonical identities differ")
     expected = _expected_identities(value=list(matched), model_id=model_id)
-    if set(ordinary_actual) != set(expected):
+    canonical_identities = _expected_identities(
+        value=canonical_covered, model_id=model_id
+    )
+    if set(ordinary_actual) | set(canonical_identities) != set(expected):
         raise ReviewError("Manifest expected and actual canonical identities differ")
     if raw_count is not None and raw_count != len(matched):
         raise ReviewError("Manifest expected-scope count is inconsistent")
@@ -615,7 +625,8 @@ def _validate_covered_records(
         version = _required_string(library, "version")
         if (
             actual != identity
-            or canonical_model.get("revision") != revision
+            or not scope.get("mutable_main")
+            and canonical_model.get("revision") != revision
             or library.get("name") != "euroeval"
         ):
             raise ReviewError(
@@ -627,31 +638,10 @@ def _validate_covered_records(
             raise ReviewError(
                 f"Covered canonical EuroEval version is malformed: {path}"
             ) from error
-        if not compatible:
+        if not compatible and not scope.get("mutable_main"):
             raise ReviewError(
                 f"Covered canonical EuroEval version is incompatible: {path}"
             )
-
-
-def _validate_modern_full_scope(
-    expected_scope: JsonObject, scope_policy: JsonObject
-) -> None:
-    """Require modern manifests to retain the complete trusted alternatives.
-
-    Raises:
-        ReviewError: If full trusted alternatives are absent or narrowed.
-    """
-    trusted = scope_policy.get("policies")
-    alternatives = expected_scope.get("allowed_identity_suffix_sets")
-    if not isinstance(trusted, list) or not isinstance(alternatives, list):
-        raise ReviewError("Modern manifest must expose complete expected scope")
-    # Full policy matching is performed by _validate_scope_policy; modern manifests
-    # must not use the historical covered/remaining narrowing representation.
-    if (
-        "original_identity_suffix_sets" in expected_scope
-        or "covered_identity_suffixes" in expected_scope
-    ):
-        raise ReviewError("Modern manifest cannot narrow the expected scope")
 
 
 def _validate_result_entry(
@@ -912,7 +902,8 @@ def _validate_record_contract(
             or evidence.model_id != model_id
             or evidence.requested_revision != revision
             or evidence.resolved_revision != revision
-            or evidence.identity_kind != "immutable"
+            or evidence.identity_kind
+            != ("mutable" if revision == "main" else "immutable")
             or (
                 model_type == "encoder"
                 and (
@@ -990,6 +981,22 @@ def _validate_reused_entries(
         ):
             if checkpoint.get(field) != value.get(field):
                 raise ReviewError("Reused result differs from its immutable checkpoint")
+        if path != f"volunteer/submissions/{source}/results/{digest}.json":
+            raise ReviewError("Reused result path differs from its producer")
+        for decision_path in store.list_decisions(submission_id=source):
+            decision_bytes = store.read(bucket=store.staging_bucket, path=decision_path)
+            decision = load_object(content=decision_bytes, context=decision_path)
+            if (
+                decision_path != f"volunteer/decisions/{source}.json"
+                and decision_path
+                != f"volunteer/decisions/{source}/{content_digest(decision_bytes)}.json"
+            ):
+                raise ReviewError("Reused source decision integrity is invalid")
+            if (
+                decision.get("submission_id") != source
+                or decision.get("outcome") == "rejected"
+            ):
+                raise ReviewError("Reused result source is rejected or untrusted")
         content = store.read(store.staging_bucket, path)
         if content_digest(content) != digest:
             raise ReviewError(f"Reused bytes do not match SHA256 for {path}")
@@ -1006,9 +1013,13 @@ def _validate_reused_entries(
                 content=content,
                 submission_id=source,
                 model_id=model_id,
-                revision=revision,
+                revision=t.cast(
+                    str, t.cast(dict, record["model_info"]).get("revision") or "main"
+                ),
                 language=language,
-                euroeval_version=euroeval_version,
+                euroeval_version=_required_string(
+                    _required_object(record, "eval_library"), "version"
+                ),
                 model_type=model_type,
             )
         )
@@ -1063,6 +1074,10 @@ def _validate_scope_policy(
         manifest_language_group == expected_language_group == trusted_language_group
     ):
         raise ReviewError("Manifest language_group differs from trusted policy")
+    if isinstance(manifest.get("reused_results"), list):
+        _validate_modern_full_scope(
+            expected_scope=expected_scope, scope_policy=scope_policy
+        )
     trusted_sets = _identity_suffix_sets(value=trusted, context="Trusted policy")
     expected_sets = _identity_suffix_sets(
         value=expected_scope, context="Manifest expected scope", allow_legacy=True
@@ -1129,6 +1144,27 @@ def _validate_coverage_partition(
     }
     if frozenset() in missing or {frozenset(item) for item in remaining} != missing:
         raise ReviewError("Coverage scope is not an exact covered/missing partition")
+
+
+def _validate_modern_full_scope(
+    expected_scope: JsonObject, scope_policy: JsonObject
+) -> None:
+    """Require modern manifests to retain the complete trusted alternatives.
+
+    Raises:
+        ReviewError: If full trusted alternatives are absent or narrowed.
+    """
+    trusted = scope_policy.get("policies")
+    alternatives = expected_scope.get("allowed_identity_suffix_sets")
+    if not isinstance(trusted, list) or not isinstance(alternatives, list):
+        raise ReviewError("Modern manifest must expose complete expected scope")
+    # Full policy matching is performed by _validate_scope_policy; modern manifests
+    # must not use the historical covered/remaining narrowing representation.
+    if (
+        "original_identity_suffix_sets" in expected_scope
+        or "covered_identity_suffixes" in expected_scope
+    ):
+        raise ReviewError("Modern manifest cannot narrow the expected scope")
 
 
 def manifest_summary(manifest: JsonObject) -> tuple[str, int, str, str]:

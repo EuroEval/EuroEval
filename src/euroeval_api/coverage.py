@@ -13,6 +13,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import HTTPException
 from huggingface_hub import HfApi
+from packaging.version import Version
 
 from . import markers
 from .dependencies import require_env
@@ -204,6 +205,7 @@ async def _lookup(
             or "few_shot" not in details
         ):
             raise ValueError
+        Version(version=library["version"])
         split, shot = (
             _bool_or_null(details["validation_split"]),
             _bool_or_null(details["few_shot"]),

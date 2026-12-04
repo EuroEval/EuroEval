@@ -41,8 +41,10 @@ async def upload_checkpoint(
         raise HTTPException(400, "Invalid checkpoint provenance.")
     provenance = {
         "path": record_path,
+        "source_submission": lease.get("lease_id"),
         "digest": digest,
         "identity": identity,
+        "failed": entry.get("failed", 0),
         "model_id": model_id,
         "language": lease.get("language"),
         "issue_number": lease.get("issue_number"),

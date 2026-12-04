@@ -75,6 +75,7 @@ class Submission(t.TypedDict):
     submitted_at: str
     verified_contributor: str
     result_count: int
+    contributors: t.NotRequired[list[str]]
     status: t.Literal["submitted", "accepted", "rejected"]
     ownership_mode: t.NotRequired[t.Literal["assignee", "public"]]
 

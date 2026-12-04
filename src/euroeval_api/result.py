@@ -161,6 +161,7 @@ async def result(request: Request) -> JSONResponse:
                 "path": context.path,
                 "digest": context.digest,
                 "identity": context.identity,
+                "failed": context.failed,
             },
         )
         await track_result_upload(redis=redis, evidence=context)
