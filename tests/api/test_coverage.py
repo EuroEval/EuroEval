@@ -44,8 +44,8 @@ async def test_cancellation_propagates_from_canonical_lookup() -> None:
 
 
 @pytest.mark.anyio
-async def test_different_model_revision_does_not_hide_remaining_work() -> None:
-    """Treat incompatible canonical revisions as uncovered, not unavailable."""
+async def test_coverage_is_cross_revision_and_version() -> None:
+    """Reuse canonical results across producer revisions and EuroEval versions."""
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(
             lambda request: httpx.Response(200, json=record(revision="b" * 40))
@@ -58,7 +58,7 @@ async def test_different_model_revision_does_not_hide_remaining_work() -> None:
             revision=REVISION,
             requested_version="1.0.0",
         )
-    assert result["covered_identity_suffixes"] == []
+    assert result["covered_identity_suffixes"] == [SUFFIX]
     assert (
         result["allowed_identity_suffix_sets"] == SCOPE["allowed_identity_suffix_sets"]
     )
@@ -89,8 +89,8 @@ def record(
 
 
 @pytest.mark.anyio
-async def test_narrow_coverage_maps_canonical_path_and_partial_coverage() -> None:
-    """Narrow alternatives only for complete canonical records."""
+async def test_narrow_coverage_preserves_alternatives_and_reports_coverage() -> None:
+    """Report reusable suffixes without changing the worker's original plan."""
     paths: list[str] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -108,7 +108,12 @@ async def test_narrow_coverage_maps_canonical_path_and_partial_coverage() -> Non
             requested_version="1.0.0",
         )
     assert result["covered_identity_suffixes"] == [SUFFIX]
-    assert result["allowed_identity_suffix_sets"] == [['["other",true,true]']]
+    assert (
+        result["allowed_identity_suffix_sets"] == SCOPE["allowed_identity_suffix_sets"]
+    )
+    assert (
+        result["original_identity_suffix_sets"] == SCOPE["allowed_identity_suffix_sets"]
+    )
     assert len(paths) == 2
 
 

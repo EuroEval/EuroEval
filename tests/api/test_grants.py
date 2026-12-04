@@ -222,7 +222,7 @@ class GitHub:
                         )
                     return httpx.Response(201, json=comment)
             if (
-                path.startswith("/repos/EuroEval/EuroEval/issues/7/comments/")
+                path.startswith("/repos/EuroEval/EuroEval/issues/comments/")
                 and method == "PATCH"
             ):
                 comment_id = int(path.rsplit("/", 1)[1])
@@ -518,6 +518,41 @@ async def test_prewrite_fence_failure_allows_comment_retry(
         identity=identity, issue_number=7, assert_owned=fenced
     )
     assert len(github.comments) == 1
+
+
+@pytest.mark.anyio
+async def test_progress_comment_posts_after_intervening_comment(
+    grants: UserGrants, github: GitHub, native_redis_client: Redis
+) -> None:
+    """Never edit an owned progress comment after someone else commented later."""
+    identity = await retain(grants=grants, redis=native_redis_client)
+
+    async def owned() -> None:
+        return None
+
+    async def body() -> str:
+        return "Updated progress"
+
+    await grants.ensure_progress_comment(
+        identity=identity,
+        issue_number=7,
+        progress_key="issue/model/da",
+        prepare_body=body,
+        assert_owned=owned,
+    )
+    github.comments.append(
+        {"id": 2, "body": "A maintainer comment", "user": {"id": 9, "login": "other"}}
+    )
+    await grants.ensure_progress_comment(
+        identity=identity,
+        issue_number=7,
+        progress_key="issue/model/da",
+        prepare_body=body,
+        assert_owned=owned,
+    )
+    assert len(github.comments) == 3
+    assert github.comments[1]["body"] == "A maintainer comment"
+    assert "Updated progress" in str(github.comments[2]["body"])
 
 
 @pytest.mark.anyio
