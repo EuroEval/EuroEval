@@ -38,11 +38,26 @@ class FakeModel:
     def prepare_datasets(
         self, datasets: Sequence[object], task: object
     ) -> Sequence[object]:
-        """Return the supplied datasets unchanged."""
+        """Return the supplied datasets unchanged.
+
+        Args:
+            datasets:
+                Datasets passed to the model for preparation.
+            task:
+                Evaluation task.
+
+        Returns:
+            The supplied datasets.
+        """
         return datasets
 
     def update_dataset_config(self, dataset_config: DatasetConfig) -> None:
-        """Accept a dataset configuration without model-specific work."""
+        """Accept a dataset configuration without model-specific work.
+
+        Args:
+            dataset_config:
+                Dataset configuration selected for evaluation.
+        """
 
 
 @pytest.fixture
@@ -51,6 +66,14 @@ def benchmarker(
 ) -> Generator[tuple[Benchmarker, list[FakeModel]], None, None]:
     """Provide a benchmarker whose external model and metric work is lightweight.
 
+    Args:
+        monkeypatch:
+            Pytest fixture replacing external execution dependencies.
+        tmp_path:
+            Isolated working directory for result caching.
+        model_config:
+            Base model configuration.
+
     Yields:
         A benchmarker and the fake models it loads.
     """
@@ -58,7 +81,17 @@ def benchmarker(
     models: list[FakeModel] = []
 
     def resolve_model(model_id: str, **kwargs: object) -> ModelConfig:
-        """Return a deterministic local model configuration."""
+        """Return a deterministic local model configuration.
+
+        Args:
+            model_id:
+                Model name, optionally qualified by revision and parameter.
+            **kwargs:
+                Benchmark configuration supplied by model discovery.
+
+        Returns:
+            Configuration for the requested model.
+        """
         revision, separator, param = model_id.partition("#")
         root, revision_separator, revision_name = revision.partition("@")
         return replace(
@@ -73,6 +106,10 @@ def benchmarker(
 
     def load_fake_model(**kwargs: object) -> FakeModel:
         """Create and retain a closable fake model.
+
+        Args:
+            **kwargs:
+                Model, dataset and benchmark configurations.
 
         Returns:
             A newly created fake model.
@@ -92,12 +129,20 @@ def benchmarker(
 def test_cached_result_is_returned_without_replaying_callback(
     benchmarker: tuple[Benchmarker, list[FakeModel]], dataset_config: DatasetConfig
 ) -> None:
-    """A result cache hit is returned, but not announced as newly completed."""
+    """A result cache hit is returned, but not announced as newly completed.
+
+    Args:
+        benchmarker:
+            Runner with a local execution adapter.
+        dataset_config:
+            Dataset configuration to evaluate.
+    """
     runner, _ = benchmarker
     runner = Benchmarker(progress_bar=False, save_results=True, force=False)
     runner.results_path = Path("cached-results.jsonl")
     first = run_benchmark(runner, dataset_config, save_results=True, force=False)
     calls: list[BenchmarkResult] = []
+    planned: list[ResultIdentity] = []
 
     cached = runner.benchmark(
         model="model-a",
@@ -107,8 +152,10 @@ def test_cached_result_is_returned_without_replaying_callback(
         generative_type=GenerativeType.INSTRUCTION_TUNED,
         few_shot=ShotMode.AUTO,
         on_result=calls.append,
+        on_plan=planned.extend,
     )
 
+    assert planned == []
     assert first
     assert {item.identity for item in cached} == {item.identity for item in first}
     assert calls == []
@@ -125,6 +172,24 @@ def run_benchmark(
     force: bool = True,
 ) -> Sequence[BenchmarkResult]:
     """Run an explicit local generative benchmark.
+
+    Args:
+        benchmarker:
+            Public benchmark runner.
+        dataset_config:
+            Explicit dataset configuration to evaluate.
+        model:
+            Model name or names.
+        completed_identities:
+            Already completed evaluations to omit.
+        on_plan:
+            Optional hook receiving applicable identities.
+        on_result:
+            Optional hook receiving new results.
+        save_results:
+            Whether to persist results to the normal result cache.
+        force:
+            Whether to bypass existing cached results.
 
     Returns:
         Results produced by the public benchmark call.
@@ -146,7 +211,14 @@ def run_benchmark(
 def test_completed_model_does_not_skip_other_models(
     benchmarker: tuple[Benchmarker, list[FakeModel]], dataset_config: DatasetConfig
 ) -> None:
-    """Explicit completion applies to its model rather than other models."""
+    """Explicit completion applies to its model rather than other models.
+
+    Args:
+        benchmarker:
+            Runner with a local execution adapter.
+        dataset_config:
+            Dataset configuration shared by both models.
+    """
     runner, _ = benchmarker
     completed = ResultIdentity(
         model="model-a",
@@ -162,9 +234,19 @@ def test_completed_model_does_not_skip_other_models(
         completed_identities=[completed],
     )
 
-    assert {result.identity.model for result in results} == {"model-a", "model-b"}
-    assert sum(result.identity.model == "model-a" for result in results) == 1
-    assert sum(result.identity.model == "model-b" for result in results) == 2
+    assert {result.identity for result in results} == {
+        ResultIdentity(
+            model=model,
+            dataset=dataset_config.name,
+            validation_split=True,
+            few_shot=few_shot,
+        )
+        for model, few_shot in [
+            ("model-a", False),
+            ("model-b", True),
+            ("model-b", False),
+        ]
+    }
 
 
 @pytest.mark.parametrize("hook", ["plan", "result"])
@@ -173,11 +255,24 @@ def test_hook_errors_propagate_after_model_cleanup(
     dataset_config: DatasetConfig,
     hook: str,
 ) -> None:
-    """Hook failures propagate and still release the loaded model."""
+    """Hook failures propagate and still release the loaded model.
+
+    Args:
+        benchmarker:
+            Runner and observable model resource adapters.
+        dataset_config:
+            Dataset configuration to evaluate.
+        hook:
+            Hook that fails.
+    """
     runner, models = benchmarker
 
     def fail(value: object) -> None:
         """Raise the expected hook error.
+
+        Args:
+            value:
+                Plan or result supplied to the hook.
 
         Raises:
             RuntimeError: Always, to simulate a failing user hook.
@@ -197,7 +292,14 @@ def test_hook_errors_propagate_after_model_cleanup(
 def test_plan_and_results_expose_matching_identities(
     benchmarker: tuple[Benchmarker, list[FakeModel]], dataset_config: DatasetConfig
 ) -> None:
-    """Planned identities match result identities, with completed work retained."""
+    """Planned identities match result identities, with completed work retained.
+
+    Args:
+        benchmarker:
+            Runner with a local execution adapter.
+        dataset_config:
+            Dataset configuration with both shot modes.
+    """
     runner, _ = benchmarker
     completed = ResultIdentity(
         model="model-a",
@@ -216,17 +318,71 @@ def test_plan_and_results_expose_matching_identities(
         on_result=reported.append,
     )
 
-    assert completed in planned
-    assert {result.identity for result in reported} == {
-        result.identity for result in results
+    remaining = ResultIdentity(
+        model="model-a",
+        dataset=dataset_config.name,
+        validation_split=True,
+        few_shot=False,
+    )
+    assert set(planned) == {completed, remaining}
+    assert [result.identity for result in reported] == [remaining]
+    assert [result.identity for result in results] == [remaining]
+
+
+@pytest.mark.parametrize(
+    "without_validation, forced_zero_shot", [(True, False), (False, True)]
+)
+def test_plan_preserves_not_applicable_identity_flags(
+    benchmarker: tuple[Benchmarker, list[FakeModel]],
+    dataset_config: DatasetConfig,
+    without_validation: bool,
+    forced_zero_shot: bool,
+) -> None:
+    """Plan and result identities agree when split or shot flags are absent.
+
+    Args:
+        benchmarker:
+            Runner with a local execution adapter.
+        dataset_config:
+            Base dataset configuration.
+        without_validation:
+            Whether the dataset has no validation split.
+        forced_zero_shot:
+            Whether the task always uses zero-shot evaluation.
+    """
+    runner, _ = benchmarker
+    configured = dataset_config.model_copy(
+        update={
+            "val_split": None if without_validation else dataset_config.val_split,
+            "task": dataset_config.task.model_copy(
+                update={"requires_zero_shot": forced_zero_shot}
+            ),
+        }
+    )
+    planned: list[ResultIdentity] = []
+    results = run_benchmark(runner, configured, on_plan=planned.extend)
+
+    assert results
+    assert set(planned) == {result.identity for result in results}
+    assert {identity.validation_split for identity in planned} == {
+        None if without_validation else True
     }
-    assert all(result.identity != completed for result in reported)
+    assert {identity.few_shot for identity in planned} == (
+        {None} if forced_zero_shot else {True, False}
+    )
 
 
 def test_rejects_non_identity_completed_values(
     benchmarker: tuple[Benchmarker, list[FakeModel]], dataset_config: DatasetConfig
 ) -> None:
-    """The public call rejects serialized values instead of typed identities."""
+    """The public call rejects serialised values instead of typed identities.
+
+    Args:
+        benchmarker:
+            Runner with a local execution adapter.
+        dataset_config:
+            Dataset configuration to evaluate.
+    """
     runner, _ = benchmarker
 
     with pytest.raises(TypeError):
@@ -240,11 +396,25 @@ def test_rejects_non_identity_completed_values(
 def test_revision_and_parameter_are_part_of_result_identity(
     benchmarker: tuple[Benchmarker, list[FakeModel]], dataset_config: DatasetConfig
 ) -> None:
-    """Qualified model names in input are reflected in emitted identities."""
+    """Qualified model names in input are reflected in emitted identities.
+
+    Args:
+        benchmarker:
+            Runner with a local execution adapter.
+        dataset_config:
+            Dataset configuration to evaluate.
+    """
     runner, _ = benchmarker
 
-    results = run_benchmark(runner, dataset_config, model="model-a@revision-x#adapter")
+    planned: list[ResultIdentity] = []
+    results = run_benchmark(
+        runner,
+        dataset_config,
+        model="model-a@revision-x#adapter",
+        on_plan=planned.extend,
+    )
 
+    assert set(planned) == {result.identity for result in results}
     assert results
     assert {result.identity.model for result in results} == {
         "model-a@revision-x#adapter"

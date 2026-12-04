@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from click import ParamType
+from pydantic import ValidationError
 
 from euroeval import __version__
 from euroeval.benchmarker import Benchmarker
@@ -284,7 +285,12 @@ class TestBenchmarkResult:
     def test_identity_matches_result_fields(
         self, benchmark_result: BenchmarkResult
     ) -> None:
-        """The public identity property reflects its result record."""
+        """The public identity property reflects its result record.
+
+        Args:
+            benchmark_result:
+                Result record whose identity is exposed to callers.
+        """
         assert benchmark_result.identity == ResultIdentity(
             model=benchmark_result.model,
             dataset=benchmark_result.dataset,
@@ -419,7 +425,7 @@ class TestResultIdentity:
         identity = ResultIdentity(
             model="model", dataset="dataset", validation_split=True, few_shot=False
         )
-        with pytest.raises(Exception):
+        with pytest.raises(ValidationError):
             setattr(identity, "model", "other")
 
     @pytest.mark.parametrize(
@@ -460,8 +466,13 @@ class TestResultIdentity:
         ],
     )
     def test_rejects_invalid_values(self, values: dict[str, object]) -> None:
-        """Invalid names, flags and field sets are rejected."""
-        with pytest.raises(Exception):
+        """Invalid names, flags and field sets are rejected.
+
+        Args:
+            values:
+                Invalid identity fields to validate.
+        """
+        with pytest.raises(ValidationError):
             ResultIdentity.model_validate(values)
 
     def test_validation_and_roundtrip(self) -> None:
