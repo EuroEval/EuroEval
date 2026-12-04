@@ -25,6 +25,37 @@ class Coverage(t.TypedDict):
     allowed_identity_suffix_sets: list[list[str]]
     original_identity_suffix_sets: list[list[str]]
     covered_identity_suffixes: list[str]
+    covered_records: list[dict[str, object]]
+
+
+def _compare_version(left: str, right: str) -> int | None:
+    """Compare versions using the canonical restricted EuroEval grammar.
+
+    Returns:
+        Ordering value, or ``None`` for an invalid version.
+    """
+    pattern = re.compile(r"^(\d+(?:\.\d+)*)(?:(a|b|rc|\.dev)(\d*))?$", re.IGNORECASE)
+
+    def parse(value: str) -> list[int] | None:
+        value = value[:-4] + ".dev0" if value.endswith(".dev") else value
+        match = pattern.fullmatch(value)
+        if match is None:
+            return None
+        phase = (match.group(2) or "").lower()
+        stage = {".dev": -4, "a": -3, "b": -2, "rc": -1, "": 0}[phase]
+        return [
+            *(int(part) for part in match.group(1).split(".")),
+            stage,
+            int(match.group(3) or 0),
+        ]
+
+    first, second = parse(left), parse(right)
+    if first is None or second is None:
+        return None
+    width = max(len(first), len(second))
+    first.extend([0] * (width - len(first)))
+    second.extend([0] * (width - len(second)))
+    return (first > second) - (first < second)
 
 
 async def narrow_coverage(
@@ -98,19 +129,14 @@ async def narrow_coverage(
             status_code=503, detail="Canonical coverage unavailable"
         ) from error
     original = [list(group) for group in scope["allowed_identity_suffix_sets"]]
-    narrowed = (
-        []
-        if any(all(item in covered for item in group) for group in original)
-        else [
-            remaining
-            for group in original
-            if (remaining := [item for item in group if item not in covered])
-        ]
-    )
+    narrowed = [
+        list(group) for group in original if not all(item in covered for item in group)
+    ]
     return {
         "allowed_identity_suffix_sets": narrowed,
         "original_identity_suffix_sets": original,
         "covered_identity_suffixes": [item for item in suffixes if item in covered],
+        "covered_records": [],
     }
 
 
@@ -214,17 +240,14 @@ async def _lookup(
         *(model.get("aliases") if isinstance(model.get("aliases"), list) else []),
     ]
     dataset, path_split, path_shot = identity
-    if model_id not in aliases or model.get("revision") != revision:
+    if model_id not in aliases:
         return False
     if details["dataset"].replace("/", "_") != dataset.replace("/", "_") or (
         split,
         shot,
     ) != (path_split, path_shot):
         return False
-    compared = _compare_version(library["version"], requested_version)
-    if compared is None:
-        raise _CoverageError("Canonical result version is malformed")
-    return compared >= 0
+    return True
 
 
 def _bool_or_null(value: object) -> bool | None:
@@ -241,36 +264,6 @@ def _bool_or_null(value: object) -> bool | None:
     if isinstance(value, str) and value.lower() in {"true", "false", "null"}:
         return {"true": True, "false": False, "null": None}[value.lower()]
     raise _CoverageError("Malformed identity")
-
-
-def _compare_version(left: str, right: str) -> int | None:
-    """Compare versions using the canonical restricted EuroEval grammar.
-
-    Returns:
-        Ordering value, or ``None`` for an invalid version.
-    """
-    pattern = re.compile(r"^(\d+(?:\.\d+)*)(?:(a|b|rc|\.dev)(\d*))?$", re.IGNORECASE)
-
-    def parse(value: str) -> list[int] | None:
-        value = value[:-4] + ".dev0" if value.endswith(".dev") else value
-        match = pattern.fullmatch(value)
-        if match is None:
-            return None
-        phase = (match.group(2) or "").lower()
-        stage = {".dev": -4, "a": -3, "b": -2, "rc": -1, "": 0}[phase]
-        return [
-            *(int(part) for part in match.group(1).split(".")),
-            stage,
-            int(match.group(3) or 0),
-        ]
-
-    first, second = parse(left), parse(right)
-    if first is None or second is None:
-        return None
-    width = max(len(first), len(second))
-    first.extend([0] * (width - len(first)))
-    second.extend([0] * (width - len(second)))
-    return (first > second) - (first < second)
 
 
 async def _read_bounded(response: httpx.Response) -> bytes:

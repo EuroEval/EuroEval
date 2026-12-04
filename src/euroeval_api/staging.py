@@ -1,8 +1,11 @@
 """Upload volunteer staging records to a verified private Hugging Face bucket."""
 
 import asyncio
+import hashlib
+import json
 import re
 import time
+import typing as t
 
 import httpx
 from fastapi import HTTPException
@@ -13,6 +16,48 @@ from .dependencies import fetch_with_retry, require_env
 _BUCKET_PATTERN = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 _CACHE_SECONDS = 60
 _bucket_cache: dict[str, tuple[bool, float]] = {}
+
+
+async def upload_checkpoint(
+    http: httpx.AsyncClient, lease: dict[str, t.Any], entry: dict[str, t.Any]
+) -> None:
+    """Persist immutable provenance for an already uploaded submission record.
+
+    The record itself remains in ``volunteer/submissions``; this server-owned
+    checkpoint is an indexable pointer and carries its verified provenance.
+
+    Raises:
+        HTTPException: If required provenance is missing or invalid.
+    """
+    record_path = entry.get("path")
+    digest = entry.get("digest")
+    identity = entry.get("identity")
+    model_id = lease.get("model_id")
+    if not all(
+        isinstance(value, str) and value for value in (record_path, digest, model_id)
+    ) or not isinstance(identity, str):
+        raise HTTPException(400, "Invalid checkpoint provenance.")
+    provenance = {
+        "path": record_path,
+        "digest": digest,
+        "identity": identity,
+        "model_id": model_id,
+        "language": lease.get("language"),
+        "issue_number": lease.get("issue_number"),
+        "verified_contributor": lease.get("contributor"),
+        "euroeval_version": lease.get("euroeval_version"),
+        "worker_version": lease.get("worker_version"),
+        "image": lease.get("image_digest"),
+        "hardware": lease.get("hardware"),
+    }
+    checkpoint = hashlib.sha256(model_id.encode()).hexdigest()
+    lease_id = lease.get("lease_id")
+    if not isinstance(lease_id, str) or not lease_id:
+        raise HTTPException(400, "Invalid checkpoint lease.")
+    path = f"volunteer/checkpoints/{checkpoint}/{lease_id}/{digest}.json"
+    await upload_staging(
+        http=http, path=path, content=json.dumps(provenance, sort_keys=True)
+    )
 
 
 async def upload_staging(http: httpx.AsyncClient, path: str, content: str) -> None:
@@ -41,7 +86,12 @@ async def upload_staging(http: httpx.AsyncClient, path: str, content: str) -> No
     parts = path.split("/")
     if (
         len(parts) < 3
-        or parts[:2] not in (["volunteer", "submissions"], ["volunteer", "manifests"])
+        or parts[:2]
+        not in (
+            ["volunteer", "submissions"],
+            ["volunteer", "manifests"],
+            ["volunteer", "checkpoints"],
+        )
         or (parts[1] == "manifests" and (len(parts) != 3 or not path.endswith(".json")))
         or any(part in {"", ".", ".."} for part in parts)
         or "\\" in path
