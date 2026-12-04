@@ -7,6 +7,7 @@ import datetime
 import hashlib
 import importlib.metadata
 import inspect
+import json
 import logging
 import os
 import threading
@@ -16,6 +17,7 @@ import urllib.error
 from pathlib import Path
 
 from euroeval.canary_evidence import CANARY_CORPUS_PATH_ENV
+from leaderboards.result_identity import identity_from_eee_record
 
 from .auth import authenticate
 from .broker import BrokerError, BrokerProtocol
@@ -1076,12 +1078,11 @@ class Worker:
 
     def _record_identity_suffix(self, record: EEERecord) -> str:
         """Return the compact identity suffix represented by a result record."""
-        value = record.record
-        for key in ("identity_suffix", "result_identity_suffix"):
-            suffix = value.get(key)
-            if isinstance(suffix, str):
-                return suffix
-        return ""
+        try:
+            identity = identity_from_eee_record(record=record.record)
+        except (ValueError, TypeError, KeyError):
+            return ""
+        return json.dumps(identity[1:], ensure_ascii=False, separators=(",", ":"))
 
     def _submit_record(self, credential: str, lease: Lease, record: EEERecord) -> None:
         """Retry one exact result under the bounded transient-error policy.

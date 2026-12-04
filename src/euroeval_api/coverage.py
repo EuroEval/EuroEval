@@ -418,11 +418,7 @@ async def _staged_records(
 
     paths = [t.cast(str, item.get("path", "")) for item in files]
     found = await asyncio.gather(*(check(path) for path in paths))
-    unique = {}
-    for value in found:
-        if value is not None:
-            unique.setdefault(value[0], value)
-    return list(unique.values())
+    return [value for value in found if value is not None]
 
 
 async def _staged_files(

@@ -259,7 +259,7 @@ async def test_upload_finalise_and_review(
     record_json = json.dumps(
         {
             "schema_version": "0.3.0",
-            "model_info": {"id": "org/model", "revision": "a" * 40},
+            "model_info": {"id": "org/model", "revision": "main"},
             "eval_library": {
                 "name": "euroeval",
                 "version": "18.4.0.dev0",
@@ -360,7 +360,7 @@ async def test_upload_finalise_and_review(
                     redis=native_redis_client,
                     worker=hashlib.sha256(credential.encode()).hexdigest()[:24],
                     model_id="Org/Model",
-                    revision="a" * 40,
+                    revision="main",
                     reason="evaluation_failed",
                 )
                 declined = await client.post(
@@ -460,9 +460,9 @@ async def test_upload_finalise_and_review(
                         "normaliser_version": CANARY_NORMALISER_VERSION,
                         "generation_version": CANARY_GENERATION_VERSION,
                         "model_id": "org/model",
-                        "requested_revision": "a" * 40,
-                        "resolved_revision": "a" * 40,
-                        "identity_kind": "immutable",
+                        "requested_revision": "main",
+                        "resolved_revision": "main",
+                        "identity_kind": "mutable",
                         "backend": "transformers",
                         "corpus_id": CANARY_CORPUS_ID,
                         "corpus_revision": CANARY_CORPUS_REVISION,

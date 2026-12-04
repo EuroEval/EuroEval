@@ -226,6 +226,7 @@ async def result(request: Request) -> JSONResponse:
                     "path": context.path,
                     "digest": context.digest,
                     "identity": context.identity,
+                    "failed": context.failed,
                 },
             )
             if not await complete_result_identity(redis=redis, evidence=context):

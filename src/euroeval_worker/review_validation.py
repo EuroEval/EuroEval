@@ -544,7 +544,7 @@ def _match_actual_scope(
     if (
         not applicable
         or len(set(applicable)) != len(applicable)
-        or not any(set(applicable) <= set(item) for item in expected_sets)
+        or not any(set(applicable) == set(item) for item in expected_sets)
     ):
         raise ReviewError("Applicable identity suffixes are malformed or untrusted")
     return tuple(applicable) if set(applicable) == actual_set else None

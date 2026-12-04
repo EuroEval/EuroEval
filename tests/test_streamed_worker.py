@@ -29,7 +29,7 @@ def test_worker_resumes_partial_streamed_evaluation(
     monkeypatch.setattr(
         runtime, "check_model_safety", lambda lease, gpus, free_disk_bytes=None: None
     )
-    suffixes = ("dataset__validation__false", "dataset__validation__true")
+    suffixes = ('["dataset",false,false]', '["dataset",false,true]')
     scope = ExpectedScope(
         policy_version="test-policy",
         language_group="da",
@@ -39,23 +39,26 @@ def test_worker_resumes_partial_streamed_evaluation(
         task_groups=("sequence_classification",),
     )
     lease = dataclasses.replace(LEASE, expected_scope=scope)
-    results = (
+    results = tuple(
         EEERecord(
             {
-                "identity_suffix": suffixes[0],
-                "dataset": "dataset",
-                "validation_split": False,
-                "few_shot": False,
+                "schema_version": "0.3.0",
+                "model_info": {"id": lease.model_id},
+                "eval_library": {
+                    "name": "euroeval",
+                    "version": lease.euroeval_version,
+                    "additional_details": {
+                        "dataset": "dataset",
+                        "validation_split": False,
+                        "few_shot": shot,
+                    },
+                },
+                "evaluation_results": [
+                    {"evaluation_name": "accuracy", "score_details": {"score": 0.5}}
+                ],
             }
-        ),
-        EEERecord(
-            {
-                "identity_suffix": suffixes[1],
-                "dataset": "dataset",
-                "validation_split": False,
-                "few_shot": True,
-            }
-        ),
+        )
+        for shot in (False, True)
     )
 
     class StreamedEvaluator:
@@ -87,7 +90,7 @@ def test_worker_resumes_partial_streamed_evaluation(
                 Remaining emitted records.
 
             Raises:
-                RuntimeError: On the first attempt after emitting the first result.
+                SystemExit: Simulated process exit after persisting the first result.
             """
             del lease, output_path
             self.completed.append(tuple(completed_identities))
@@ -97,7 +100,7 @@ def test_worker_resumes_partial_streamed_evaluation(
             self.attempt += 1
             if self.attempt == 1:
                 on_result(results[0])
-                raise RuntimeError("interrupted stream")
+                raise SystemExit("interrupted stream")
             assert suffixes[0] in completed_identities
             assert suffixes[1] not in completed_identities
             on_result(results[1])
@@ -152,7 +155,7 @@ def test_worker_resumes_partial_streamed_evaluation(
         evaluator=evaluator,
         hardware_factory=lambda: HARDWARE,
     )
-    with pytest.raises(RuntimeError, match="interrupted stream"):
+    with pytest.raises(SystemExit, match="interrupted stream"):
         first_worker.run(once=True)
 
     active = state.load_active()
@@ -160,7 +163,7 @@ def test_worker_resumes_partial_streamed_evaluation(
     assert active.evaluation_complete is False
     assert len(active.records) == 1
     assert active.records[0].acknowledged is True
-    first_digest = active.records[0].record.digest
+    first_digest = active.records[0].digest
     assert broker.submitted == [first_digest]
 
     runtime.Worker(

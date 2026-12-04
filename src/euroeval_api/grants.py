@@ -397,8 +397,8 @@ class UserGrants:
                     intended = pending.get("body")
                     if any(item.get("body") == intended for item in own):
                         await self.redis.set(name=pending_key, value="done", ex=2592000)
-                        return True
-                    return False
+                    else:
+                        return False
                 latest = comments[-1] if comments else None
                 target = next((item for item in own if item is latest), None)
                 await assert_owned()
@@ -431,8 +431,24 @@ class UserGrants:
                 ):
                     raise InvalidGrant()
                 intent = json.dumps({"body": body}, separators=(",", ":"))
+                if target is not None and target.get("body") == body:
+                    return True
                 await self.redis.set(name=pending_key, value=intent, ex=2592000)
-                await assert_owned()
+                try:
+                    await assert_owned()
+                except BaseException:
+                    await self.redis.execute_command(
+                        "EVAL",
+                        "if redis.call('GET', KEYS[1]) == ARGV[1] "
+                        "and redis.call('GET', KEYS[2]) == ARGV[2] "
+                        "then return redis.call('DEL', KEYS[2]) end return 0",
+                        2,
+                        f"{pending_key}:lock",
+                        pending_key,
+                        comment_lock,
+                        intent,
+                    )
+                    raise
                 url = (
                     f"https://api.github.com/repos/EuroEval/EuroEval/issues/"
                     f"{issue_number}/comments"

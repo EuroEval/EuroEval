@@ -37,6 +37,7 @@ async def test_staged_checkpoint_reuse_requires_unrejected_source(
     """
     monkeypatch.setenv("HF_STAGING_BUCKET", "private-bucket")
     monkeypatch.setenv("HF_TOKEN", "test-token")
+    monkeypatch.setenv("GITHUB_TOKEN", "test-github-token")
     monkeypatch.setenv("VOLUNTEER_MARKER_SECRET", "test-secret")
 
     result_record = {
@@ -67,7 +68,7 @@ async def test_staged_checkpoint_reuse_requires_unrejected_source(
         "identity": identity,
         "failed": 0,
         "model_id": MODEL,
-        "language": "English",
+        "language": "en",
         "issue_number": ISSUE,
         "verified_contributor": "volunteer",
         "euroeval_version": "0.1.0",
@@ -84,7 +85,7 @@ async def test_staged_checkpoint_reuse_requires_unrejected_source(
         "submissions": [
             {
                 "submission_id": SOURCE,
-                "language": "English",
+                "language": "en",
                 "manifest_path": f"volunteer/submissions/{SOURCE}/manifest.json",
                 "submitted_at": "2025-01-01T00:00:00Z",
                 "verified_contributor": "volunteer",

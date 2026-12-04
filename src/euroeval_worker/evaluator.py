@@ -67,8 +67,12 @@ class Evaluator(t.Protocol):
                 Broker-issued evaluation lease.
             output_path:
                 JSONL output path.
-            on_plan, on_result, completed_identities:
-                Optional planning, checkpoint, and resume interfaces.
+            on_plan (optional):
+                Receives the complete applicable identity plan.
+            on_result (optional):
+                Receives each durably written result.
+            completed_identities (optional):
+                Previously completed suffixes to omit from evaluation.
 
         Returns:
             Records written to the output path.
@@ -119,8 +123,12 @@ class EuroEvalEvaluator(Evaluator):
             gpu_memory_utilisation (optional):
                 Effective fraction of total GPU memory to offer vLLM. Defaults to the
                 configured utilisation when omitted.
-            on_plan, on_result, completed_identities:
-                Optional planning, checkpoint, and resume interfaces.
+            on_plan (optional):
+                Receives the complete applicable identity plan.
+            on_result (optional):
+                Receives each durably written result.
+            completed_identities (optional):
+                Previously completed suffixes to omit from evaluation.
 
         Returns:
             EEE records produced by the evaluation.
@@ -152,10 +160,14 @@ class EuroEvalEvaluator(Evaluator):
             verbose=False,
         )
         records: list[EEERecord] = []
+        checkpointed_results: set[int] = set()
         output_path.parent.mkdir(parents=True, exist_ok=True)
         with output_path.open("a", encoding="utf-8") as handle:
 
             def checkpoint(result: BenchmarkResult) -> None:
+                if id(result) in checkpointed_results:
+                    return
+                checkpointed_results.add(id(result))
                 record = EEERecord(
                     record_json=canonical_json(
                         benchmark_result_to_eee_dict(result=result)
@@ -188,15 +200,8 @@ class EuroEvalEvaluator(Evaluator):
             )
             # Keep compatibility with benchmarker implementations that return cached
             # streaming callback results are already checkpointed.
-            recorded = {record.digest for record in records}
             for result in results:
-                record_json = canonical_json(
-                    benchmark_result_to_eee_dict(result=result)
-                )
-                record = EEERecord(record_json=record_json)
-                if record.digest not in recorded:
-                    checkpoint(result)
-                    recorded.add(record.digest)
+                checkpoint(result)
             if canary_required:
                 canary_done = any(
                     '"contamination-detection"' in r.record_json for r in records
