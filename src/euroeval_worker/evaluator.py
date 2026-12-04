@@ -79,7 +79,7 @@ def _evaluate_missing_scope(
         )
         results.extend(
             benchmarker.benchmark(
-                model=f"{lease.model_id}@{lease.model_revision}",
+                model=lease.model_id,
                 dataset=[config],
                 language=lease.language,
                 progress_bar=progress_bar,
@@ -254,7 +254,7 @@ class EuroEvalEvaluator(Evaluator):
             )
         else:
             results = benchmarker.benchmark(
-                model=f"{lease.model_id}@{lease.model_revision}",
+                model=lease.model_id,
                 task=None,
                 dataset=datasets,
                 language=lease.language,
@@ -271,7 +271,7 @@ class EuroEvalEvaluator(Evaluator):
         if canary_required:
             results.extend(
                 benchmarker.benchmark(
-                    model=f"{lease.model_id}@{lease.model_revision}",
+                    model=lease.model_id,
                     task=["contamination-detection"],
                     dataset=None,
                     language=lease.language,
