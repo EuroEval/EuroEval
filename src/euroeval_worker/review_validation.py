@@ -207,8 +207,10 @@ def validate_manifest(
     ):
         raise ReviewError("Manifest expected and actual canonical identities differ")
     expected = _expected_identities(value=list(matched), model_id=model_id)
-    canonical_identities = _expected_identities(
-        value=canonical_covered, model_id=model_id
+    canonical_identities = (
+        _expected_identities(value=canonical_covered, model_id=model_id)
+        if canonical_covered
+        else ()
     )
     if set(ordinary_actual) | set(canonical_identities) != set(expected):
         raise ReviewError("Manifest expected and actual canonical identities differ")

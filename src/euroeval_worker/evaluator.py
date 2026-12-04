@@ -207,7 +207,7 @@ class EuroEvalEvaluator(Evaluator):
                     '"contamination-detection"' in r.record_json for r in records
                 )
                 if not canary_done:
-                    benchmarker.benchmark(
+                    canary_results = benchmarker.benchmark(
                         model=lease.model_id,
                         task=["contamination-detection"],
                         dataset=None,
@@ -224,4 +224,6 @@ class EuroEvalEvaluator(Evaluator):
                         completed_identities=completed_identities,
                         on_result=checkpoint,
                     )
+                    for result in canary_results:
+                        checkpoint(result)
         return records
