@@ -489,14 +489,18 @@ class StateStore:
         with self._lock:
             previous = self.load_active()
             if previous is not None and previous.lease.lease_id == lease.lease_id:
+                if (
+                    managed_image_digest is not None
+                    and previous.managed_image_digest
+                    not in (None, managed_image_digest)
+                ):
+                    raise RuntimeError("cannot change active managed image provenance")
                 if managed_image_digest is None:
                     managed_image_digest = previous.managed_image_digest
                 if applicable_identity_suffixes is None:
                     applicable_identity_suffixes = previous.applicable_identity_suffixes
                 if evaluation_complete is None:
                     evaluation_complete = previous.evaluation_complete
-                elif previous.managed_image_digest not in (None, managed_image_digest):
-                    raise RuntimeError("cannot change active managed image provenance")
             self._atomic_write(
                 self.active_path,
                 _active_dict(

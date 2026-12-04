@@ -12,7 +12,6 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import HTTPException
-from huggingface_hub import HfApi
 from packaging.version import Version
 
 from . import markers
@@ -278,12 +277,8 @@ async def _staged_records(
         return []
     bucket, token = require_env(name="HF_STAGING_BUCKET"), require_env(name="HF_TOKEN")
     prefix = f"volunteer/checkpoints/{hashlib.sha256(model_id.encode()).hexdigest()}"
-    api = HfApi(endpoint="https://huggingface.co", token=token)
-    files = await asyncio.to_thread(
-        lambda: list(
-            api.list_bucket_tree(bucket_id=bucket, prefix=prefix, recursive=True)
-        )
-    )
+
+    files = await _staged_files(http=http, bucket=bucket, token=token, prefix=prefix)
     semaphore = asyncio.Semaphore(COVERAGE_PARALLELISM)
     rejections: dict[tuple[str, int], asyncio.Task[bool]] = {}
 
@@ -331,15 +326,11 @@ async def _staged_records(
         ):
             return True
         decision_prefix = f"volunteer/decisions/{source}"
-        decisions = await asyncio.to_thread(
-            lambda: list(
-                api.list_bucket_tree(
-                    bucket_id=bucket, prefix=decision_prefix, recursive=True
-                )
-            )
+        decisions = await _staged_files(
+            http=http, bucket=bucket, token=token, prefix=decision_prefix
         )
         for item in decisions:
-            path = getattr(item, "path", "")
+            path = t.cast(str, item.get("path", ""))
             if not (
                 path == decision_prefix + ".json"
                 or path.startswith(decision_prefix + "/")
@@ -425,17 +416,52 @@ async def _staged_records(
             except (httpx.HTTPError, ValueError, TypeError, KeyError, HTTPException):
                 return None
 
-    paths = [
-        getattr(item, "path", "")
-        for item in files
-        if getattr(item, "type", "file") == "file"
-    ]
+    paths = [t.cast(str, item.get("path", "")) for item in files]
     found = await asyncio.gather(*(check(path) for path in paths))
     unique = {}
     for value in found:
         if value is not None:
             unique.setdefault(value[0], value)
     return list(unique.values())
+
+
+async def _staged_files(
+    *, http: httpx.AsyncClient, bucket: str, token: str, prefix: str
+) -> list[dict[str, object]]:
+    """List bounded checkpoint metadata through the injected provider client.
+
+    Args:
+        http: Injected provider client.
+        bucket: Private staging bucket.
+        token: Server-owned bucket token.
+        prefix: Server-owned bucket prefix.
+
+    Returns:
+        Validated file entries across provider pagination.
+
+    Raises:
+        HTTPException: If metadata is malformed, unsafe or unavailable.
+    """
+    base = f"https://huggingface.co/api/buckets/{bucket}/tree/"
+    url: str | None = base + quote(prefix, safe="") + "?recursive=true"
+    files = []
+    for _ in range(100):
+        if url is None:
+            return files
+        if not url.startswith(base):
+            raise HTTPException(503, "Unsafe checkpoint pagination.")
+        response = await http.get(url, headers={"authorization": f"Bearer {token}"})
+        if response.status_code == 404:
+            return files
+        response.raise_for_status()
+        value = response.json()
+        if not isinstance(value, list) or not all(
+            isinstance(item, dict) for item in value
+        ):
+            raise HTTPException(503, "Malformed checkpoint metadata.")
+        files.extend(item for item in value if item.get("type") == "file")
+        url = response.links.get("next", {}).get("url")
+    raise HTTPException(503, "Checkpoint inventory exceeds safe limits.")
 
 
 def _valid_staged_result(
