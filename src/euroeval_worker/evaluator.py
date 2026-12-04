@@ -1,6 +1,6 @@
 """Adapter from broker leases to the existing EuroEval evaluator."""
 
-import json
+import os
 import typing as t
 from pathlib import Path
 
@@ -11,113 +11,7 @@ from euroeval.eee_utils import benchmark_result_to_eee_dict
 from euroeval.enums import ShotMode
 from euroeval.languages import get_all_languages, get_correct_language_codes
 
-from .types import EEERecord, JsonValue, Lease, canonical_json
-
-
-def _evaluate_missing_scope(
-    benchmarker: Benchmarker,
-    lease: Lease,
-    datasets: list[DatasetConfig],
-    gpu_memory_utilisation: float,
-    progress_bar: bool,
-) -> list[BenchmarkResult]:
-    """Evaluate only dataset, split and shot identities remaining in the lease.
-
-    Args:
-        benchmarker:
-            Configured EuroEval benchmark runner.
-        lease:
-            Broker-issued lease carrying the narrowed identity scope.
-        datasets:
-            Official dataset configurations for the leased language.
-        gpu_memory_utilisation:
-            GPU memory fraction passed to each benchmark invocation.
-        progress_bar:
-            Whether progress bars are displayed during each invocation.
-
-    Returns:
-        EuroEval results for the missing identities only.
-
-    Raises:
-        ValueError:
-            If the lease scope or official dataset configuration is malformed.
-    """
-    scope = lease.expected_scope
-    if scope is None:
-        raise ValueError("Broker lease has no expected evaluation scope")
-    alternatives = scope.allowed_identity_suffix_sets
-    if not alternatives:
-        return []
-    selected = min(alternatives, key=len)
-    suffixes = set(selected)
-    work: set[tuple[str, bool | None, bool | None]] = set()
-    for suffix in suffixes:
-        identity = json.loads(suffix)
-        if (
-            not isinstance(identity, list)
-            or len(identity) != 3
-            or not isinstance(identity[0], str)
-            or identity[1] not in (True, False, None)
-            or identity[2] not in (True, False, None)
-        ):
-            raise ValueError("Broker lease contains a malformed result identity")
-        work.add((identity[0], identity[1], identity[2]))
-    configs = {config.name: config for config in datasets}
-    results: list[BenchmarkResult] = []
-    for dataset_name, validation_split, few_shot in sorted(
-        work, key=lambda item: (item[0], str(item[1]), str(item[2]))
-    ):
-        config = configs.get(dataset_name)
-        if config is None:
-            raise ValueError(f"Missing official dataset configuration: {dataset_name}")
-        mode = (
-            ShotMode.FEW_SHOT
-            if few_shot is True
-            else ShotMode.ZERO_SHOT
-            if few_shot is False
-            else ShotMode.AUTO
-        )
-        results.extend(
-            benchmarker.benchmark(
-                model=lease.model_id,
-                dataset=[config],
-                language=lease.language,
-                progress_bar=progress_bar,
-                save_results=False,
-                trust_remote_code=False,
-                evaluate_test_split=validation_split is False,
-                requires_safetensors=True,
-                gpu_memory_utilization=gpu_memory_utilisation,
-                few_shot=mode,
-                force=True,
-                raise_errors=True,
-            )
-        )
-    return results
-
-
-def _normalise_record(
-    record: dict[str, JsonValue], lease: Lease
-) -> dict[str, JsonValue]:
-    """Make the broker identity explicit without changing evaluation data.
-
-    Args:
-        record:
-            EEE record converted from a benchmark result.
-        lease:
-            Broker lease whose model identity must be authoritative.
-
-    Returns:
-        The record with broker-verified model identity fields.
-    """
-    model_info = record.get("model_info")
-    if isinstance(model_info, dict):
-        model_info = dict(model_info)
-        model_info["id"] = lease.model_id
-        model_info["revision"] = lease.model_revision
-        record = dict(record)
-        record["model_info"] = model_info
-    return record
+from .types import EEERecord, Lease, canonical_json
 
 
 def _official_dataset_configs(language: str) -> list[DatasetConfig]:
@@ -157,7 +51,15 @@ def _official_dataset_configs(language: str) -> list[DatasetConfig]:
 class Evaluator(t.Protocol):
     """Protocol implemented by concrete evaluation runners."""
 
-    def evaluate(self, lease: Lease, output_path: Path) -> list[EEERecord]:
+    def evaluate(
+        self,
+        lease: Lease,
+        output_path: Path,
+        *,
+        on_plan: t.Callable[[t.Sequence[str]], None] | None = None,
+        on_result: t.Callable[[EEERecord], None] | None = None,
+        completed_identities: set[str] | None = None,
+    ) -> list[EEERecord]:
         """Evaluate one language and write isolated JSONL output.
 
         Args:
@@ -165,6 +67,8 @@ class Evaluator(t.Protocol):
                 Broker-issued evaluation lease.
             output_path:
                 JSONL output path.
+            on_plan, on_result, completed_identities:
+                Optional planning, checkpoint, and resume interfaces.
 
         Returns:
             Records written to the output path.
@@ -200,6 +104,10 @@ class EuroEvalEvaluator(Evaluator):
         lease: Lease,
         output_path: Path,
         gpu_memory_utilisation: float | None = None,
+        *,
+        on_plan: t.Callable[[t.Sequence[str]], None] | None = None,
+        on_result: t.Callable[[EEERecord], None] | None = None,
+        completed_identities: set[str] | None = None,
     ) -> list[EEERecord]:
         """Run validation-only EuroEval with remote code disabled.
 
@@ -211,6 +119,8 @@ class EuroEvalEvaluator(Evaluator):
             gpu_memory_utilisation (optional):
                 Effective fraction of total GPU memory to offer vLLM. Defaults to the
                 configured utilisation when omitted.
+            on_plan, on_result, completed_identities:
+                Optional planning, checkpoint, and resume interfaces.
 
         Returns:
             EEE records produced by the evaluation.
@@ -241,18 +151,23 @@ class EuroEvalEvaluator(Evaluator):
             raise_errors=True,
             verbose=False,
         )
-        has_narrowed_scope = lease.expected_scope is not None and bool(
-            lease.expected_scope.original_identity_suffix_sets
-        )
-        if has_narrowed_scope:
-            results = _evaluate_missing_scope(
-                benchmarker=benchmarker,
-                lease=lease,
-                datasets=datasets,
-                gpu_memory_utilisation=gpu_memory_utilisation,
-                progress_bar=self.progress_bar,
-            )
-        else:
+        records: list[EEERecord] = []
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with output_path.open("a", encoding="utf-8") as handle:
+
+            def checkpoint(result: BenchmarkResult) -> None:
+                record = EEERecord(
+                    record_json=canonical_json(
+                        benchmark_result_to_eee_dict(result=result)
+                    )
+                )
+                handle.write(record.record_json + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+                records.append(record)
+                if on_result is not None:
+                    on_result(record)
+
             results = benchmarker.benchmark(
                 model=lease.model_id,
                 task=None,
@@ -267,37 +182,41 @@ class EuroEvalEvaluator(Evaluator):
                 few_shot=ShotMode.AUTO,
                 force=True,
                 raise_errors=True,
+                completed_identities=completed_identities,
+                on_plan=on_plan,
+                on_result=checkpoint,
             )
-        if canary_required:
-            results.extend(
-                benchmarker.benchmark(
-                    model=lease.model_id,
-                    task=["contamination-detection"],
-                    dataset=None,
-                    language=lease.language,
-                    progress_bar=self.progress_bar,
-                    save_results=False,
-                    trust_remote_code=False,
-                    evaluate_test_split=False,
-                    requires_safetensors=True,
-                    gpu_memory_utilization=gpu_memory_utilisation,
-                    few_shot=ShotMode.AUTO,
-                    force=True,
-                    raise_errors=True,
+            # Keep compatibility with benchmarker implementations that return cached
+            # streaming callback results are already checkpointed.
+            recorded = {record.digest for record in records}
+            for result in results:
+                record_json = canonical_json(
+                    benchmark_result_to_eee_dict(result=result)
                 )
-            )
-        records = [
-            EEERecord(
-                record_json=canonical_json(
-                    _normalise_record(
-                        benchmark_result_to_eee_dict(result=result), lease
+                record = EEERecord(record_json=record_json)
+                if record.digest not in recorded:
+                    checkpoint(result)
+                    recorded.add(record.digest)
+            if canary_required:
+                canary_done = any(
+                    '"contamination-detection"' in r.record_json for r in records
+                )
+                if not canary_done:
+                    benchmarker.benchmark(
+                        model=lease.model_id,
+                        task=["contamination-detection"],
+                        dataset=None,
+                        language=lease.language,
+                        progress_bar=self.progress_bar,
+                        save_results=False,
+                        trust_remote_code=False,
+                        evaluate_test_split=False,
+                        requires_safetensors=True,
+                        gpu_memory_utilization=gpu_memory_utilisation,
+                        few_shot=ShotMode.AUTO,
+                        force=True,
+                        raise_errors=True,
+                        completed_identities=completed_identities,
+                        on_result=checkpoint,
                     )
-                )
-            )
-            for result in results
-        ]
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        with output_path.open("w", encoding="utf-8") as handle:
-            for item in records:
-                handle.write(item.record_json + "\n")
         return records
