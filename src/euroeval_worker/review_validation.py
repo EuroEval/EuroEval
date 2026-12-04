@@ -188,13 +188,11 @@ def validate_manifest(
         store=store,
     )
     actual_set = set(actual_suffixes) | set(canonical_covered)
-    matched = next(
-        (
-            alternative
-            for alternative in expected_sets
-            if set(alternative) == actual_set
-        ),
-        None,
+    matched = _match_actual_scope(
+        manifest=manifest,
+        expected_sets=expected_sets,
+        actual_set=actual_set,
+        modern_mixed=modern_mixed,
     )
     canary_instruction = manifest.get("contamination_canary")
     canary_required = (
@@ -517,6 +515,59 @@ def _identity_suffix_sets(
     return tuple(alternatives)
 
 
+def _match_actual_scope(
+    manifest: JsonObject,
+    expected_sets: tuple[tuple[str, ...], ...],
+    actual_set: set[str],
+    modern_mixed: bool,
+) -> tuple[str, ...] | None:
+    """Match observed identities against the applicable trusted work plan.
+
+    Returns:
+        The matching suffix set, or ``None`` when observed identities differ.
+
+    Raises:
+        ReviewError: If modern applicable identities are malformed or untrusted.
+    """
+    if not modern_mixed:
+        return next(
+            (
+                alternative
+                for alternative in expected_sets
+                if set(alternative) == actual_set
+            ),
+            None,
+        )
+    applicable = _string_list(
+        manifest.get("applicable_identity_suffixes"), "Applicable identity suffixes"
+    )
+    if (
+        not applicable
+        or len(set(applicable)) != len(applicable)
+        or not any(set(applicable) <= set(item) for item in expected_sets)
+    ):
+        raise ReviewError("Applicable identity suffixes are malformed or untrusted")
+    return tuple(applicable) if set(applicable) == actual_set else None
+
+
+def _string_list(value: object, context: str) -> list[str]:
+    """Validate and return a list containing only strings.
+
+    Args:
+        value: Value to validate.
+        context: Description used in the validation error.
+
+    Returns:
+        The input list, typed as a list of strings.
+
+    Raises:
+        ReviewError: If ``value`` is not a list of strings.
+    """
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ReviewError(f"{context} must be a list of strings")
+    return t.cast(list[str], value)
+
+
 def _required_object(parent: JsonObject, key: str) -> JsonObject:
     """Return a required dictionary field.
 
@@ -553,24 +604,6 @@ def _required_string(parent: JsonObject, key: str) -> str:
     if not isinstance(value, str) or not value:
         raise ReviewError(f"{key} must be a non-empty string")
     return value
-
-
-def _string_list(value: object, context: str) -> list[str]:
-    """Validate and return a list containing only strings.
-
-    Args:
-        value: Value to validate.
-        context: Description used in the validation error.
-
-    Returns:
-        The input list, typed as a list of strings.
-
-    Raises:
-        ReviewError: If ``value`` is not a list of strings.
-    """
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise ReviewError(f"{context} must be a list of strings")
-    return t.cast(list[str], value)
 
 
 def _validate_covered_records(
