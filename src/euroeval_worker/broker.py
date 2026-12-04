@@ -159,7 +159,13 @@ class BrokerClient:
             raise BrokerError("broker returned an invalid canary corpus")
         return content
 
-    def finalise(self, credential: str, lease_id: str) -> str:
+    def finalise(
+        self,
+        credential: str,
+        lease_id: str,
+        *,
+        applicable_identity_suffixes: tuple[str, ...] | None = None,
+    ) -> str:
         """Mark all records for a lease as accepted and return its identifier.
 
         Args:
@@ -167,6 +173,8 @@ class BrokerClient:
                 Bearer credential for the worker.
             lease_id:
                 Identifier of the lease to finalise.
+            applicable_identity_suffixes:
+                Selected result identities, when known.
 
         Returns:
             The broker submission identifier.
@@ -177,7 +185,15 @@ class BrokerClient:
         """
         result = self._post(
             "finalise",
-            {"protocol_version": PROTOCOL_VERSION, "lease_id": lease_id},
+            {
+                "protocol_version": PROTOCOL_VERSION,
+                "lease_id": lease_id,
+                **(
+                    {"applicable_identity_suffixes": list(applicable_identity_suffixes)}
+                    if applicable_identity_suffixes is not None
+                    else {}
+                ),
+            },
             credential=credential,
         )
         submission_id = result.get("submission_id")
@@ -262,7 +278,14 @@ class BrokerClient:
             self._post("auth/start", {"protocol_version": PROTOCOL_VERSION})
         )
 
-    def submit_result(self, credential: str, lease: Lease, result: EEERecord) -> None:
+    def submit_result(
+        self,
+        credential: str,
+        lease: Lease,
+        result: EEERecord,
+        *,
+        applicable_identity_suffixes: tuple[str, ...] | None = None,
+    ) -> None:
         """Submit one exact result record; the broker makes this idempotent.
 
         Args:
@@ -272,6 +295,8 @@ class BrokerClient:
                 Lease associated with the result.
             result:
                 Exact evaluation record to submit.
+            applicable_identity_suffixes:
+                Selected result identities, when known.
         """
         payload: JsonObject = {
             "protocol_version": PROTOCOL_VERSION,
@@ -285,6 +310,11 @@ class BrokerClient:
             "worker_version": lease.worker_version,
             "record_json": result.record_json,
             "digest": result.digest,
+            **(
+                {"applicable_identity_suffixes": list(applicable_identity_suffixes)}
+                if applicable_identity_suffixes is not None
+                else {}
+            ),
         }
         self._post("result", payload, credential=credential)
 

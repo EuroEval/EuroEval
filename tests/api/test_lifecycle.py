@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import typing as t
+from urllib.parse import unquote
 
 import httpx
 import pytest
@@ -175,6 +176,22 @@ async def test_upload_finalise_and_review(
         if request.url.host == "huggingface.co":
             if path.startswith("/buckets/EuroEval/results/resolve/"):
                 return httpx.Response(404)
+            if path.startswith("/api/buckets/") and "/tree/" in path:
+                prefix = request.url.params.get("prefix", "")
+                entries = [
+                    {"type": "file", "path": object_path}
+                    for object_path in uploads
+                    if object_path.startswith(prefix)
+                ]
+                return httpx.Response(200, json=entries)
+            if "/resolve/" in path:
+                object_path = unquote(path.split("/resolve/", 1)[1])
+                content = uploads.get(object_path)
+                return (
+                    httpx.Response(200, content=content)
+                    if content is not None
+                    else httpx.Response(404)
+                )
             if path.startswith("/api/buckets/"):
                 return httpx.Response(200, json={"private": True})
             if path == "/api/models/org/model":
@@ -242,7 +259,7 @@ async def test_upload_finalise_and_review(
     record_json = json.dumps(
         {
             "schema_version": "0.3.0",
-            "model_info": {"id": "org/model", "revision": "a" * 40},
+            "model_info": {"id": "org/model", "revision": "main"},
             "eval_library": {
                 "name": "euroeval",
                 "version": "18.4.0.dev0",
@@ -343,7 +360,7 @@ async def test_upload_finalise_and_review(
                     redis=native_redis_client,
                     worker=hashlib.sha256(credential.encode()).hexdigest()[:24],
                     model_id="Org/Model",
-                    revision="a" * 40,
+                    revision="main",
                     reason="evaluation_failed",
                 )
                 declined = await client.post(
@@ -420,7 +437,7 @@ async def test_upload_finalise_and_review(
             )
             assert duplicate.status_code == 200, duplicate.text
             assert duplicate.json()["status"] == "duplicate"
-            assert len(uploads) == 1
+            assert record_json.encode() in uploads.values()
             changed = {
                 **payload,
                 "digest": hashlib.sha256((record_json + " ").encode()).hexdigest(),
@@ -443,9 +460,9 @@ async def test_upload_finalise_and_review(
                         "normaliser_version": CANARY_NORMALISER_VERSION,
                         "generation_version": CANARY_GENERATION_VERSION,
                         "model_id": "org/model",
-                        "requested_revision": "a" * 40,
-                        "resolved_revision": "a" * 40,
-                        "identity_kind": "immutable",
+                        "requested_revision": "main",
+                        "resolved_revision": "main",
+                        "identity_kind": "mutable",
                         "backend": "transformers",
                         "corpus_id": CANARY_CORPUS_ID,
                         "corpus_revision": CANARY_CORPUS_REVISION,
@@ -487,7 +504,13 @@ async def test_upload_finalise_and_review(
                 canary_digest,
             }
             assert manifest["automated_checks"]["identities_unique"] is True
-            assert len(uploads) == 3
+            assert final.json()["manifest_path"] in uploads
+            assert record_json.encode() in uploads.values()
+            assert canary_json.encode() in uploads.values()
+            assert (
+                sum(1 for value in uploads.values() if json.loads(value).get("results"))
+                == 1
+            )
             retry = await client.post(
                 "/api/worker/finalise",
                 json={
@@ -498,7 +521,7 @@ async def test_upload_finalise_and_review(
             )
             assert retry.status_code == 200, retry.text
             assert retry.json()["status"] == "already_finalised"
-            assert len(uploads) == 3
+            assert final.json()["manifest_path"] in uploads
             review = {"Authorization": "Bearer test-reviewer"}
             records = [
                 {

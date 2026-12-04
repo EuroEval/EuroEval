@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from euroeval.benchmark_config_factory import prepare_dataset_configs
-from euroeval.data_models import DatasetConfig
+from euroeval.data_models import DatasetConfig, ResultIdentity
 from euroeval.enums import ShotMode
 from euroeval.languages import get_all_languages
 from euroeval_worker import cli, evaluator, hardware, runtime
@@ -948,6 +948,7 @@ def test_continuous_worker_recovers_after_submission_retries_from_saved_records(
     first = dataclasses.replace(first, acknowledged=True)
     state = StateStore(tmp_path)
     state.save_active(lease=LEASE, records=(first, second), github_login="login")
+    state.mark_evaluation_complete()
 
     class FlakyUploadBroker(Broker):
         """Transiently reject the pending record before accepting its retry."""
@@ -1520,7 +1521,7 @@ def test_evaluator_runs_only_missing_scope_identities(
     assert len(records) == 1
     assert len(calls) == 1
     assert calls[0]["dataset"] == [dataset]
-    assert calls[0]["few_shot"] is ShotMode.FEW_SHOT
+    assert calls[0]["few_shot"] is ShotMode.AUTO
     assert calls[0]["evaluate_test_split"] is False
 
 
@@ -1575,9 +1576,9 @@ def test_evaluator_uses_validation_and_remote_code_flags(
     benchmark_kwargs = calls["benchmark"]
     assert isinstance(benchmark_kwargs, dict)
     assert benchmark_kwargs == {
-        "model": f"org/model@{REVISION}",
+        "model": "org/model",
         "language": "da",
-        "progress_bar": False,
+        "progress_bar": True,
         "save_results": False,
         "task": None,
         "dataset": benchmark_kwargs["dataset"],
@@ -1588,6 +1589,9 @@ def test_evaluator_uses_validation_and_remote_code_flags(
         "few_shot": ShotMode.AUTO,
         "force": True,
         "raise_errors": True,
+        "completed_identities": None,
+        "on_plan": None,
+        "on_result": benchmark_kwargs["on_result"],
     }
     assert benchmark_kwargs["dataset"]
     assert all(
@@ -3033,6 +3037,7 @@ def test_managed_handoff_resumes_exact_records(
         records=records,
         github_login="login",
         managed_image_digest=LEASE.image_digest,
+        evaluation_complete=True,
     )
     uploads: list[str] = []
     failed = False
@@ -3213,6 +3218,7 @@ def test_managed_terminal_payment_failure_releases_without_resubmitting(
         records=records,
         github_login="login",
         managed_image_digest=LEASE.image_digest,
+        evaluation_complete=True,
     )
     releases: list[str] = []
     uploads: list[str] = []
@@ -3587,7 +3593,18 @@ def test_required_canary_preserves_partial_ordinary_scope(
             )
             if task == ["contamination-detection"]:
                 return ["canary"]
-            return [config.name for config in resolved]
+            completed = kwargs.get("completed_identities") or set()
+            return [
+                config.name
+                for config in resolved
+                if ResultIdentity(
+                    model=LEASE.model_id,
+                    dataset=config.name,
+                    validation_split=True,
+                    few_shot=True,
+                )
+                not in completed
+            ]
 
     scope = ExpectedScope(
         policy_version="test-policy",
@@ -3627,9 +3644,14 @@ def test_required_canary_preserves_partial_ordinary_scope(
         lambda result: {"evaluation_id": result, "result": 1},
     )
 
+    monkeypatch.setattr(
+        evaluator, "_official_dataset_configs", lambda language: [covered, missing]
+    )
     output_path = tmp_path / "partial-canary.jsonl"
     records = evaluator.EuroEvalEvaluator(tmp_path).evaluate(
-        lease=lease, output_path=output_path
+        lease=lease,
+        output_path=output_path,
+        completed_identities=set(scope.covered_identity_suffixes),
     )
 
     assert len(initialisations) == 1
@@ -3639,9 +3661,9 @@ def test_required_canary_preserves_partial_ordinary_scope(
     ordinary_call, canary_call = calls
     ordinary_datasets = ordinary_call["dataset"]
     assert isinstance(ordinary_datasets, list)
-    assert [config.name for config in ordinary_datasets] == [missing.name]
+    assert [config.name for config in ordinary_datasets] == [covered.name, missing.name]
     assert ordinary_call.get("task") is None
-    assert ordinary_call["few_shot"] is ShotMode.FEW_SHOT
+    assert ordinary_call["few_shot"] is ShotMode.AUTO
     assert ordinary_call["evaluate_test_split"] is False
     assert canary_call["dataset"] is None
     assert canary_call["task"] == ["contamination-detection"]
@@ -3674,6 +3696,7 @@ def test_restart_submits_durable_records_without_evaluation(
         lease=LEASE,
         records=(PendingRecord.from_record(EEERecord({"timestamp": "original"})),),
         github_login="login",
+        evaluation_complete=True,
     )
 
     class MustNotEvaluate:
@@ -3705,8 +3728,8 @@ def test_restart_submits_durable_records_without_evaluation(
     assert state.load_active() is None
 
 
-def test_safety_rejects_remote_code_and_unpinned_models() -> None:
-    """Reject remote code and mutable Hub revisions."""
+def test_safety_rejects_remote_code_for_main_evaluations() -> None:
+    """Reject remote code for legacy and main evaluation requests."""
     metadata = ModelMetadata(
         private=False,
         gated=False,
@@ -3717,7 +3740,7 @@ def test_safety_rejects_remote_code_and_unpinned_models() -> None:
     )
     with pytest.raises(SafetyError, match="auto_map"):
         check_model_safety(LEASE, (GPU,), metadata)
-    with pytest.raises(SafetyError, match="unpinned"):
+    with pytest.raises(SafetyError, match="auto_map"):
         check_model_safety(
             dataclasses.replace(LEASE, model_revision="main"), (GPU,), metadata
         )

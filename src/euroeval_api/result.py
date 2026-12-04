@@ -11,7 +11,9 @@ from dataclasses import dataclass
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic_core import from_json
+from redis.asyncio import Redis
 
+from . import progress, state
 from .auth import authenticate, enforce_rate_limit
 from .dependencies import (
     PROTOCOL_VERSION,
@@ -24,7 +26,8 @@ from .eee import validate_record
 from .github import GitHub, require_lease_ownership
 from .leases import Lease, require_live_lease
 from .markers import timestamp
-from .staging import upload_staging
+from .policy import expected_scope
+from .staging import upload_checkpoint, upload_staging
 from .state import (
     ResultEvidence,
     abort_result_identity,
@@ -150,7 +153,21 @@ async def result(request: Request) -> JSONResponse:
             warnings = checked["warnings"]
         context.path = t.cast(str, existing.get("path") or path)
         context.warnings = warnings
+        http = get_http(request=request)
+        await upload_checkpoint(
+            http=http,
+            lease=lease,
+            entry={
+                "path": context.path,
+                "digest": context.digest,
+                "identity": context.identity,
+                "failed": context.failed,
+            },
+        )
         await track_result_upload(redis=redis, evidence=context)
+        await progress.reconcile_evaluation_progress(
+            http=http, redis=redis, identity=identity, lease=lease
+        )
         return context.receipt(status="duplicate")
     mutex = await acquire_renewable_issue_mutex(
         redis=redis, issue=lease["issue_number"]
@@ -167,6 +184,9 @@ async def result(request: Request) -> JSONResponse:
         await mutex.assert_owned()
         require_lease_ownership(
             issue=await github.get_issue(number=lease["issue_number"]), lease=lease
+        )
+        await accept_applicable_scope(
+            redis=redis, lease=lease, value=body.get("applicable_identity_suffixes")
         )
         claim = await reserve_result_identity(redis=redis, evidence=context)
     finally:
@@ -199,6 +219,16 @@ async def result(request: Request) -> JSONResponse:
             require_lease_ownership(
                 issue=await github.get_issue(number=lease["issue_number"]), lease=lease
             )
+            await upload_checkpoint(
+                http=get_http(request=request),
+                lease=lease,
+                entry={
+                    "path": context.path,
+                    "digest": context.digest,
+                    "identity": context.identity,
+                    "failed": context.failed,
+                },
+            )
             if not await complete_result_identity(redis=redis, evidence=context):
                 raise HTTPException(
                     status_code=409,
@@ -229,6 +259,9 @@ async def result(request: Request) -> JSONResponse:
                 redis=redis, key=reservation_key, digest=digest, lease_id=lease_id
             )
         raise
+    await progress.reconcile_evaluation_progress(
+        http=get_http(request=request), redis=redis, identity=identity, lease=lease
+    )
     return context.receipt(status="uploaded", status_code=201)
 
 
@@ -288,3 +321,48 @@ def _verify_contract(body: dict[str, object], lease: Lease) -> None:
             status_code=422,
             detail="Result contract does not exactly match the active lease.",
         )
+
+
+async def accept_applicable_scope(*, redis: Redis, lease: Lease, value: object) -> None:
+    """Freeze a full trusted plan while the caller owns the issue mutex.
+
+    Args:
+        redis: Authoritative lease store.
+        lease: Current owned lease, updated with its selected full plan.
+        value: Worker-selected ordinary result identities.
+
+    Raises:
+        HTTPException: If the plan is untrusted, changed, or ownership was lost.
+    """
+    if value is None:
+        return
+    trusted = expected_scope(
+        euroeval_version=lease["euroeval_version"],
+        model_type=lease["model_type"],
+        language=lease["language"],
+    )
+    if (
+        not isinstance(value, list)
+        or not all(isinstance(item, str) for item in value)
+        or len(value) != len(set(value))
+        or not any(
+            set(value) == set(group)
+            for group in trusted["allowed_identity_suffix_sets"]
+        )
+    ):
+        raise HTTPException(
+            422, "Applicable evaluation plan is not a trusted complete scope."
+        )
+    current = t.cast(
+        Lease | None,
+        await state.get_lease_by_id(redis=redis, lease_id=lease["lease_id"]),
+    )
+    if current is None or current.get("released"):
+        raise HTTPException(409, "Lease ownership changed.")
+    previous = current.get("applicable_identity_suffixes")
+    if previous is not None and set(previous) != set(value):
+        raise HTTPException(409, "Applicable evaluation plan changed.")
+    current["applicable_identity_suffixes"] = value
+    if not await state.save_lease(redis=redis, lease=current):
+        raise HTTPException(409, "Lease ownership changed.")
+    lease.update(current)

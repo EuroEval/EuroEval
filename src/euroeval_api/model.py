@@ -168,7 +168,7 @@ async def _get_json(
 
 
 async def resolve_model(http: httpx.AsyncClient, model_id: str) -> ResolvedModel:
-    """Resolve a public, safe model at an immutable revision.
+    """Resolve public, safe model metadata from the current main branch.
 
     Classify the pipeline and reject contradictory encoder-decoder evidence.
 
@@ -195,17 +195,10 @@ async def resolve_model(http: httpx.AsyncClient, model_id: str) -> ResolvedModel
     pipeline = info.get("pipeline_tag")
     if not isinstance(pipeline, str) or not pipeline.strip():
         raise ValueError("Hugging Face omitted an unambiguous pipeline tag.")
-    revision = info.get("sha")
-    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
-        raise ValueError("Hugging Face did not provide an immutable model revision.")
-
     config = await _get_json(
         http=http,
-        url=(
-            f"https://huggingface.co/{encoded}/raw/"
-            f"{quote(revision, safe='')}/config.json"
-        ),
-        failure="The model config could not be resolved at its immutable revision.",
+        url=(f"https://huggingface.co/{encoded}/raw/main/config.json"),
+        failure="The model config could not be resolved from main.",
     )
     if any(
         _js_truthy(config.get(key))
@@ -256,7 +249,7 @@ async def resolve_model(http: httpx.AsyncClient, model_id: str) -> ResolvedModel
     }
     return {
         "id": model_id,
-        "revision": revision,
+        "revision": "main",
         "config": config,
         "weight_bytes": weight_bytes,
         "repo_bytes": repo_bytes,

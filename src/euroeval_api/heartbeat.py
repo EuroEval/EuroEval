@@ -9,6 +9,7 @@ import typing as t
 
 from fastapi import APIRouter, HTTPException, Request
 
+from . import progress
 from .auth import authenticate, enforce_rate_limit
 from .dependencies import (
     PROTOCOL_VERSION,
@@ -163,3 +164,6 @@ async def heartbeat(request: Request) -> dict[str, object]:
         }
     finally:
         await mutex.release()
+        await progress.reconcile_evaluation_progress(
+            http=get_http(request=request), redis=redis, identity=identity, lease=lease
+        )

@@ -1,120 +1,18 @@
 """Adapter from broker leases to the existing EuroEval evaluator."""
 
 import json
+import os
 import typing as t
 from pathlib import Path
 
 from euroeval.benchmarker import Benchmarker
-from euroeval.data_models import BenchmarkResult, DatasetConfig
+from euroeval.data_models import BenchmarkResult, DatasetConfig, ResultIdentity
 from euroeval.dataset_configs import get_all_dataset_configs
 from euroeval.eee_utils import benchmark_result_to_eee_dict
 from euroeval.enums import ShotMode
 from euroeval.languages import get_all_languages, get_correct_language_codes
 
-from .types import EEERecord, JsonValue, Lease, canonical_json
-
-
-def _evaluate_missing_scope(
-    benchmarker: Benchmarker,
-    lease: Lease,
-    datasets: list[DatasetConfig],
-    gpu_memory_utilisation: float,
-) -> list[BenchmarkResult]:
-    """Evaluate only dataset, split and shot identities remaining in the lease.
-
-    Args:
-        benchmarker:
-            Configured EuroEval benchmark runner.
-        lease:
-            Broker-issued lease carrying the narrowed identity scope.
-        datasets:
-            Official dataset configurations for the leased language.
-        gpu_memory_utilisation:
-            GPU memory fraction passed to each benchmark invocation.
-
-    Returns:
-        EuroEval results for the missing identities only.
-
-    Raises:
-        ValueError:
-            If the lease scope or official dataset configuration is malformed.
-    """
-    scope = lease.expected_scope
-    if scope is None:
-        raise ValueError("Broker lease has no expected evaluation scope")
-    alternatives = scope.allowed_identity_suffix_sets
-    if not alternatives:
-        return []
-    selected = min(alternatives, key=len)
-    suffixes = set(selected)
-    work: set[tuple[str, bool | None, bool | None]] = set()
-    for suffix in suffixes:
-        identity = json.loads(suffix)
-        if (
-            not isinstance(identity, list)
-            or len(identity) != 3
-            or not isinstance(identity[0], str)
-            or identity[1] not in (True, False, None)
-            or identity[2] not in (True, False, None)
-        ):
-            raise ValueError("Broker lease contains a malformed result identity")
-        work.add((identity[0], identity[1], identity[2]))
-    configs = {config.name: config for config in datasets}
-    results: list[BenchmarkResult] = []
-    for dataset_name, validation_split, few_shot in sorted(
-        work, key=lambda item: (item[0], str(item[1]), str(item[2]))
-    ):
-        config = configs.get(dataset_name)
-        if config is None:
-            raise ValueError(f"Missing official dataset configuration: {dataset_name}")
-        mode = (
-            ShotMode.FEW_SHOT
-            if few_shot is True
-            else ShotMode.ZERO_SHOT
-            if few_shot is False
-            else ShotMode.AUTO
-        )
-        results.extend(
-            benchmarker.benchmark(
-                model=f"{lease.model_id}@{lease.model_revision}",
-                dataset=[config],
-                language=lease.language,
-                progress_bar=False,
-                save_results=False,
-                trust_remote_code=False,
-                evaluate_test_split=validation_split is False,
-                requires_safetensors=True,
-                gpu_memory_utilization=gpu_memory_utilisation,
-                few_shot=mode,
-                force=True,
-                raise_errors=True,
-            )
-        )
-    return results
-
-
-def _normalise_record(
-    record: dict[str, JsonValue], lease: Lease
-) -> dict[str, JsonValue]:
-    """Make the broker identity explicit without changing evaluation data.
-
-    Args:
-        record:
-            EEE record converted from a benchmark result.
-        lease:
-            Broker lease whose model identity must be authoritative.
-
-    Returns:
-        The record with broker-verified model identity fields.
-    """
-    model_info = record.get("model_info")
-    if isinstance(model_info, dict):
-        model_info = dict(model_info)
-        model_info["id"] = lease.model_id
-        model_info["revision"] = lease.model_revision
-        record = dict(record)
-        record["model_info"] = model_info
-    return record
+from .types import EEERecord, Lease, canonical_json
 
 
 def _official_dataset_configs(language: str) -> list[DatasetConfig]:
@@ -154,7 +52,15 @@ def _official_dataset_configs(language: str) -> list[DatasetConfig]:
 class Evaluator(t.Protocol):
     """Protocol implemented by concrete evaluation runners."""
 
-    def evaluate(self, lease: Lease, output_path: Path) -> list[EEERecord]:
+    def evaluate(
+        self,
+        lease: Lease,
+        output_path: Path,
+        *,
+        on_plan: t.Callable[[t.Sequence[str]], None] | None = None,
+        on_result: t.Callable[[EEERecord], None] | None = None,
+        completed_identities: set[str] | None = None,
+    ) -> list[EEERecord]:
         """Evaluate one language and write isolated JSONL output.
 
         Args:
@@ -162,6 +68,12 @@ class Evaluator(t.Protocol):
                 Broker-issued evaluation lease.
             output_path:
                 JSONL output path.
+            on_plan (optional):
+                Receives the complete applicable identity plan.
+            on_result (optional):
+                Receives each durably written result.
+            completed_identities (optional):
+                Previously completed suffixes to omit from evaluation.
 
         Returns:
             Records written to the output path.
@@ -172,7 +84,12 @@ class Evaluator(t.Protocol):
 class EuroEvalEvaluator(Evaluator):
     """Use ``Benchmarker`` without changing the EuroEval package."""
 
-    def __init__(self, cache_dir: Path, gpu_memory_utilisation: float = 0.8) -> None:
+    def __init__(
+        self,
+        cache_dir: Path,
+        gpu_memory_utilisation: float = 0.8,
+        progress_bar: bool = True,
+    ) -> None:
         """Initialise the adapter.
 
         Args:
@@ -180,15 +97,22 @@ class EuroEvalEvaluator(Evaluator):
                 Directory for model and dataset caches.
             gpu_memory_utilisation (optional):
                 Fraction of GPU memory offered to vLLM. Defaults to 0.8.
+            progress_bar (optional):
+                Whether evaluation progress bars are displayed. Defaults to True.
         """
         self.cache_dir = cache_dir
         self.gpu_memory_utilisation = gpu_memory_utilisation
+        self.progress_bar = progress_bar
 
     def evaluate(
         self,
         lease: Lease,
         output_path: Path,
         gpu_memory_utilisation: float | None = None,
+        *,
+        on_plan: t.Callable[[t.Sequence[str]], None] | None = None,
+        on_result: t.Callable[[EEERecord], None] | None = None,
+        completed_identities: set[str] | None = None,
     ) -> list[EEERecord]:
         """Run validation-only EuroEval with remote code disabled.
 
@@ -200,6 +124,12 @@ class EuroEvalEvaluator(Evaluator):
             gpu_memory_utilisation (optional):
                 Effective fraction of total GPU memory to offer vLLM. Defaults to the
                 configured utilisation when omitted.
+            on_plan (optional):
+                Receives the complete applicable identity plan.
+            on_result (optional):
+                Receives each durably written result.
+            completed_identities (optional):
+                Previously completed suffixes to omit from evaluation.
 
         Returns:
             EEE records produced by the evaluation.
@@ -215,7 +145,7 @@ class EuroEvalEvaluator(Evaluator):
         )
         datasets = _official_dataset_configs(lease.language)
         benchmarker = Benchmarker(
-            progress_bar=False,
+            progress_bar=self.progress_bar,
             save_results=False,
             task=None,
             dataset=None,
@@ -230,23 +160,69 @@ class EuroEvalEvaluator(Evaluator):
             raise_errors=True,
             verbose=False,
         )
-        has_narrowed_scope = lease.expected_scope is not None and bool(
-            lease.expected_scope.original_identity_suffix_sets
+        records: list[EEERecord] = []
+        checkpointed_results: set[int] = set()
+        completed_results: set[ResultIdentity] | None = (
+            set() if completed_identities is not None else None
         )
-        if has_narrowed_scope:
-            results = _evaluate_missing_scope(
-                benchmarker=benchmarker,
-                lease=lease,
-                datasets=datasets,
-                gpu_memory_utilisation=gpu_memory_utilisation,
-            )
-        else:
+        if completed_results is not None:
+            for raw in completed_identities or ():
+                dataset_name, validation_split, few_shot = json.loads(raw)
+                completed_results.add(
+                    ResultIdentity(
+                        model=lease.model_id,
+                        dataset=dataset_name,
+                        validation_split=validation_split,
+                        few_shot=few_shot,
+                    )
+                )
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with output_path.open("a", encoding="utf-8") as handle:
+
+            def checkpoint(result: BenchmarkResult) -> None:
+                if id(result) in checkpointed_results:
+                    return
+                checkpointed_results.add(id(result))
+                record = EEERecord(
+                    record_json=canonical_json(
+                        benchmark_result_to_eee_dict(result=result)
+                    )
+                )
+                handle.write(record.record_json + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+                records.append(record)
+                if on_result is not None:
+                    on_result(record)
+
+            def report_plan(identities: t.Sequence[ResultIdentity]) -> None:
+                """Adapt public identities to the durable volunteer protocol.
+
+                Args:
+                    identities:
+                        Applicable identities for the leased model.
+                """
+                if on_plan is not None:
+                    on_plan(
+                        [
+                            json.dumps(
+                                [
+                                    identity.dataset,
+                                    identity.validation_split,
+                                    identity.few_shot,
+                                ],
+                                separators=(",", ":"),
+                            )
+                            for identity in identities
+                        ]
+                    )
+
             results = benchmarker.benchmark(
-                model=f"{lease.model_id}@{lease.model_revision}",
+                model=lease.model_id,
                 task=None,
                 dataset=datasets,
                 language=lease.language,
-                progress_bar=False,
+                progress_bar=self.progress_bar,
                 save_results=False,
                 trust_remote_code=False,
                 evaluate_test_split=False,
@@ -255,37 +231,36 @@ class EuroEvalEvaluator(Evaluator):
                 few_shot=ShotMode.AUTO,
                 force=True,
                 raise_errors=True,
+                completed_identities=completed_results,
+                on_plan=report_plan if on_plan is not None else None,
+                on_result=checkpoint,
             )
-        if canary_required:
-            results.extend(
-                benchmarker.benchmark(
-                    model=f"{lease.model_id}@{lease.model_revision}",
-                    task=["contamination-detection"],
-                    dataset=None,
-                    language=lease.language,
-                    progress_bar=False,
-                    save_results=False,
-                    trust_remote_code=False,
-                    evaluate_test_split=False,
-                    requires_safetensors=True,
-                    gpu_memory_utilization=gpu_memory_utilisation,
-                    few_shot=ShotMode.AUTO,
-                    force=True,
-                    raise_errors=True,
+            # Keep compatibility with benchmarker implementations that return cached
+            # streaming callback results are already checkpointed.
+            for result in results:
+                checkpoint(result)
+            if canary_required:
+                canary_done = any(
+                    '"contamination-detection"' in r.record_json for r in records
                 )
-            )
-        records = [
-            EEERecord(
-                record_json=canonical_json(
-                    _normalise_record(
-                        benchmark_result_to_eee_dict(result=result), lease
+                if not canary_done:
+                    canary_results = benchmarker.benchmark(
+                        model=lease.model_id,
+                        task=["contamination-detection"],
+                        dataset=None,
+                        language=lease.language,
+                        progress_bar=self.progress_bar,
+                        save_results=False,
+                        trust_remote_code=False,
+                        evaluate_test_split=False,
+                        requires_safetensors=True,
+                        gpu_memory_utilization=gpu_memory_utilisation,
+                        few_shot=ShotMode.AUTO,
+                        force=True,
+                        raise_errors=True,
+                        completed_identities=completed_results,
+                        on_result=checkpoint,
                     )
-                )
-            )
-            for result in results
-        ]
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        with output_path.open("w", encoding="utf-8") as handle:
-            for item in records:
-                handle.write(item.record_json + "\n")
+                    for result in canary_results:
+                        checkpoint(result)
         return records
