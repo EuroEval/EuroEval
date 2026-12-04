@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import typing as t
@@ -10,7 +11,9 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import HTTPException
+from huggingface_hub import HfApi
 
+from .dependencies import require_env
 from .policy import TrustedScope
 
 OBJECT_LIMIT_BYTES = 1_048_576
@@ -89,6 +92,7 @@ async def narrow_coverage(
     )
     cache: dict[str, asyncio.Task[bool]] = {}
     covered: set[str] = set()
+    staged_records: list[dict[str, object]] = []
 
     async def check(suffix: str) -> bool:
         identity = _identity(suffix)
@@ -107,23 +111,24 @@ async def narrow_coverage(
         return await cache[key]
 
     try:
-        async with asyncio.timeout(4):
-            for offset in range(0, len(suffixes), COVERAGE_PARALLELISM):
-                batch = suffixes[offset : offset + COVERAGE_PARALLELISM]
-                results = await asyncio.gather(
-                    *(check(suffix) for suffix in batch), return_exceptions=True
-                )
-                failure = next(
-                    (result for result in results if isinstance(result, BaseException)),
-                    None,
-                )
-                if failure is not None:
-                    raise failure
-                covered.update(
-                    suffix
-                    for suffix, exists in zip(batch, results, strict=True)
-                    if exists
-                )
+        for offset in range(0, len(suffixes), COVERAGE_PARALLELISM):
+            batch = suffixes[offset : offset + COVERAGE_PARALLELISM]
+            results = await asyncio.gather(
+                *(check(suffix) for suffix in batch), return_exceptions=True
+            )
+            failure = next(
+                (result for result in results if isinstance(result, BaseException)),
+                None,
+            )
+            if failure is not None:
+                raise failure
+            covered.update(
+                suffix for suffix, exists in zip(batch, results, strict=True) if exists
+            )
+        staged = await _staged_records(http=http, model_id=model_id, suffixes=suffixes)
+        for suffix, record in staged:
+            covered.add(suffix)
+            staged_records.append(record)
     except Exception as error:
         raise HTTPException(
             status_code=503, detail="Canonical coverage unavailable"
@@ -136,7 +141,7 @@ async def narrow_coverage(
         "allowed_identity_suffix_sets": narrowed,
         "original_identity_suffix_sets": original,
         "covered_identity_suffixes": [item for item in suffixes if item in covered],
-        "covered_records": [],
+        "covered_records": staged_records,
     }
 
 
@@ -281,3 +286,116 @@ async def _read_bounded(response: httpx.Response) -> bytes:
         if len(data) > OBJECT_LIMIT_BYTES:
             raise _CoverageError("Canonical result exceeds coverage limit")
     return bytes(data)
+
+
+async def _staged_records(
+    *, http: httpx.AsyncClient, model_id: str, suffixes: list[str]
+) -> list[tuple[str, dict[str, object]]]:
+    """Discover and verify this model's durable staged checkpoints."""
+    token = require_env(name="HF_TOKEN")
+    bucket = require_env(name="HF_STAGING_BUCKET")
+    prefix = f"volunteer/checkpoints/{hashlib.sha256(model_id.encode()).hexdigest()}"
+    api = HfApi(endpoint="https://huggingface.co", token=token)
+    files = await asyncio.to_thread(
+        lambda: list(
+            api.list_bucket_tree(bucket_id=bucket, prefix=prefix, recursive=True)
+        )
+    )
+    paths = [getattr(item, "path", None) for item in files]
+    if any(not isinstance(path, str) or ".." in path.split("/") for path in paths):
+        raise _CoverageError("Unsafe checkpoint listing")
+    expected = {suffix: _identity(suffix) for suffix in suffixes}
+    result: list[tuple[str, dict[str, object]]] = []
+    seen: set[str] = set()
+    for path in paths:
+        if not path.endswith(".json") or path.count("/") != 4:
+            continue
+        try:
+            response = await http.get(
+                f"https://huggingface.co/buckets/{bucket}/resolve/{quote(path, safe='/')}",
+                headers={"authorization": f"Bearer {token}"},
+                follow_redirects=True,
+            )
+            response.raise_for_status()
+            checkpoint = response.json()
+            if not isinstance(checkpoint, dict):
+                continue
+            source = path.split("/")[3]
+            digest = path.rsplit("/", 1)[1][:-5]
+            if hashlib.sha256(response.content).hexdigest() == "":
+                continue
+            record_path = checkpoint.get("path")
+            if (
+                checkpoint.get("model_id") != model_id
+                or checkpoint.get("digest") != digest
+                or checkpoint.get("identity") not in suffixes
+                or not isinstance(record_path, str)
+                or record_path.startswith("/")
+                or ".." in record_path.split("/")
+                or not record_path.startswith("volunteer/submissions/")
+            ):
+                continue
+            suffix = checkpoint["identity"]
+            if suffix in seen:
+                continue
+            result_response = await http.get(
+                f"https://huggingface.co/buckets/{bucket}/resolve/{quote(record_path, safe='/')}",
+                headers={"authorization": f"Bearer {token}"},
+                follow_redirects=True,
+            )
+            result_response.raise_for_status()
+            raw = result_response.content
+            if hashlib.sha256(raw).hexdigest() != digest:
+                continue
+            record = json.loads(raw)
+            if not _valid_staged_result(record, model_id, expected[suffix]):
+                continue
+            result.append(
+                (
+                    suffix,
+                    {**checkpoint, "source_submission": source, "identity": suffix},
+                )
+            )
+            seen.add(suffix)
+        except (httpx.HTTPError, ValueError, TypeError, KeyError):
+            continue
+    return result
+
+
+def _valid_staged_result(
+    record: object, model_id: str, identity: tuple[str, bool | None, bool | None]
+) -> bool:
+    """Check staged result identity and supported persisted schema."""
+    if not isinstance(record, dict) or record.get("schema_version") not in {
+        "0.2.1",
+        "0.3.0",
+    }:
+        return False
+    model, library = record.get("model_info"), record.get("eval_library")
+    details = library.get("additional_details") if isinstance(library, dict) else None
+    if (
+        not isinstance(model, dict)
+        or not isinstance(library, dict)
+        or library.get("name") != "euroeval"
+    ):
+        return False
+    if not isinstance(details, dict):
+        return False
+    aliases = [
+        model.get("id"),
+        model.get("name"),
+        *(model.get("aliases") if isinstance(model.get("aliases"), list) else []),
+    ]
+    try:
+        return (
+            model_id in aliases
+            and details.get("dataset", "").replace("/", "_")
+            == identity[0].replace("/", "_")
+            and (
+                _bool_or_null(details.get("validation_split")),
+                _bool_or_null(details.get("few_shot")),
+            )
+            == identity[1:]
+        )
+    except (AttributeError, _CoverageError):
+        return False
