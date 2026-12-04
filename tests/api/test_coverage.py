@@ -18,6 +18,17 @@ SCOPE = t.cast(
 )
 
 
+@pytest.fixture(autouse=True)
+def canonical_bucket_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep canonical coverage tests independent of local staging configuration.
+
+    Args:
+        monkeypatch:
+            Pytest fixture isolating the process environment.
+    """
+    monkeypatch.delenv("HF_STAGING_BUCKET", raising=False)
+
+
 @pytest.mark.anyio
 async def test_cancellation_propagates_from_canonical_lookup() -> None:
     """Do not turn cancellation during a canonical read into an unavailable error."""
