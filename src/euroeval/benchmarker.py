@@ -644,6 +644,30 @@ class Benchmarker:
                 current_results.extend(
                     record for record in cached_results if record not in current_results
                 )
+                if on_plan is not None:
+                    on_plan(
+                        [
+                            json.dumps(
+                                (
+                                    config.name,
+                                    *result_identity_values(
+                                        shot_mode=mode,
+                                        dataset_config=config,
+                                        evaluate_test_split=model_benchmark_config.evaluate_test_split,
+                                    ),
+                                ),
+                                separators=(",", ":"),
+                            )
+                            for mode, config in pending_benchmarks
+                            if not (
+                                loaded_model is not None
+                                and model_config.model_type is ModelType.GENERATIVE
+                                and not self._is_canary_dataset(config)
+                                and loaded_model.generative_type
+                                not in config.allowed_generative_types
+                            )
+                        ]
+                    )
                 if completed_identities:
                     pending_benchmarks = [
                         item
@@ -661,23 +685,6 @@ class Benchmarker:
                         )
                         not in completed_identities
                     ]
-                if on_plan is not None:
-                    on_plan(
-                        [
-                            json.dumps(
-                                (
-                                    config.name,
-                                    *result_identity_values(
-                                        shot_mode=mode,
-                                        dataset_config=config,
-                                        evaluate_test_split=model_benchmark_config.evaluate_test_split,
-                                    ),
-                                ),
-                                separators=(",", ":"),
-                            )
-                            for mode, config in pending_benchmarks
-                        ]
-                    )
                 total_benchmarks += len(pending_benchmarks)
                 if load_error is not None:
                     if benchmark_config.raise_errors:
@@ -723,6 +730,8 @@ class Benchmarker:
                             canary_result.append_to_results(
                                 results_path=self.results_path
                             )
+                        if on_result is not None:
+                            on_result(canary_result)
                         model_finished += 1
                         continue
                     if (
