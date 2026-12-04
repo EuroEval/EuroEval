@@ -293,6 +293,26 @@ class TestLoadRawResults:
             if staging.exists():
                 staging.unlink()
 
+    def test_direct_file_change_refreshes_cached_results(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A changed local record is visible through the public loader."""
+        monkeypatch.setattr("leaderboards.result_loading.RESULTS_DIR", tmp_path)
+        monkeypatch.setattr(
+            "leaderboards.result_loading.download_missing_bucket_files", lambda: None
+        )
+        monkeypatch.setattr(
+            "leaderboards.result_loading.backup_results", lambda *, offsite=True: None
+        )
+        model_dir = tmp_path / "models"
+        model_dir.mkdir()
+        path = model_dir / "task.json"
+        path.write_text(json.dumps(_make_eee_record(score=0.5)))
+
+        assert load_raw_results()[0]["evaluation_results"][0]["score"] == 0.5
+        path.write_text(json.dumps(_make_eee_record(score=0.6)))
+        assert load_raw_results()[0]["evaluation_results"][0]["score"] == 0.6
+
     def test_leaderboard_filter_hides_auxiliary_and_selected_models(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -412,6 +432,32 @@ class TestLoadRawResults:
             if staging.exists():
                 staging.unlink()
 
+    def test_new_staging_is_discovered_after_cached_load(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Newly staged identities are consumed despite an earlier cached load.
+
+        Args:
+            tmp_path: Isolated result tree and staging file.
+            monkeypatch: Fixture for transport and backup adapters.
+        """
+        monkeypatch.setattr(result_loading, "RESULTS_DIR", tmp_path)
+        monkeypatch.setattr(
+            result_loading, "download_missing_bucket_files", lambda: None
+        )
+        monkeypatch.setattr(result_loading, "backup_results", lambda *, offsite: None)
+        model_dir = tmp_path / "models"
+        model_dir.mkdir()
+        original = _make_eee_record()
+        (model_dir / "task.json").write_text(json.dumps(original))
+        assert load_raw_results() == [original]
+
+        incoming = _make_eee_record(dataset="another")
+        result_loading.NEW_RESULTS_PATH.write_text(json.dumps(incoming) + "\n")
+        assert load_raw_results() == [original, incoming]
+        assert not result_loading.NEW_RESULTS_PATH.exists()
+        assert load_raw_results() == [original, incoming]
+
     def test_raises_on_no_results_after_sync(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
@@ -457,7 +503,7 @@ class TestLoadRawResults:
         staging.write_text(json.dumps(incoming) + "\n")
 
         with pytest.raises(UnresolvedResultConflictError):
-            result_loading.load_raw_results.__wrapped__()
+            result_loading.load_raw_results()
 
         assert staging.exists()
 
