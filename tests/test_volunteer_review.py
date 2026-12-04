@@ -2669,11 +2669,11 @@ def test_show_validates_mixed_provenance_reuse(case: str) -> None:
 
     report = reviewer.show(submission_id=SUBMISSION)
     assert len(report.records) == 2
-    assert {record.path for record in report.records} == {own_path, source_path}
-    assert {record.euroeval_version for record in report.records} == {
-        "18.1.0.dev4",
-        "17.0.0",
-    }
+    assert {record.staged_path for record in report.records} == {own_path, source_path}
+    assert {
+        json.loads(record.content)["eval_library"]["version"]
+        for record in report.records
+    } == {"18.1.0.dev4", "17.0.0"}
     assert manifest["reused_results"] == [source_pointer]
 
 
