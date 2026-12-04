@@ -158,7 +158,7 @@ def validate_canary_evidence(value: object, model_id: str, revision: str) -> Non
         or evidence["model_id"] != model_id
         or evidence["requested_revision"] != revision
         or evidence["resolved_revision"] != revision
-        or evidence["identity_kind"] != "immutable"
+        or evidence["identity_kind"] != ("main" if revision == "main" else "immutable")
         or evidence["corpus_id"] != CANARY_CORPUS_ID
         or evidence["corpus_revision"] != CANARY_CORPUS_REVISION
         or evidence["corpus_sha256"] != CANARY_CORPUS_SHA256
