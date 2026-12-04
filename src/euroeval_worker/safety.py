@@ -119,14 +119,12 @@ class ModelMetadata:
 class HuggingFaceMetadata:
     """Fetch only public model metadata without consuming a token."""
 
-    def fetch(self, model_id: str, revision: str) -> ModelMetadata:
+    def fetch(self, model_id: str) -> ModelMetadata:
         """Fetch metadata from the Hub and reject incomplete responses.
 
         Args:
                     model_id:
                         Model id.
-                    revision:
-                        Revision.
 
         Returns:
                     Repository metadata.
@@ -423,9 +421,7 @@ def check_model_safety(
         raise SafetyError("unsupported worker architecture")
     if not 0 < gpu_memory_utilisation <= 1:
         raise SafetyError("GPU memory utilisation must be between 0 and 1")
-    info = metadata or HuggingFaceMetadata().fetch(
-        model_id=lease.model_id, revision=lease.model_revision
-    )
+    info = metadata or HuggingFaceMetadata().fetch(model_id=lease.model_id)
     if info.private or info.gated:
         raise SafetyError("model is private or gated")
     if info.auto_map:

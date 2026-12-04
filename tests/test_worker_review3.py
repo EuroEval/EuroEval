@@ -147,7 +147,7 @@ def test_full_encoder_preflight_uses_the_leased_task_scope(
             Returns:
                 The value returned by the test helper.
             """
-            assert kwargs["revision"] == "a" * 40
+            assert "revision" not in kwargs
             return Info()
 
     monkeypatch.setattr(safety, "HfApi", Api)
@@ -156,7 +156,7 @@ def test_full_encoder_preflight_uses_the_leased_task_scope(
         safety.AutoConfig, "from_pretrained", lambda *args, **kwargs: XLNetConfig()
     )
 
-    metadata = safety.HuggingFaceMetadata().fetch("org/model", "a" * 40)
+    metadata = safety.HuggingFaceMetadata().fetch(model_id="org/model")
     assert not safety._installed_backend_supports(
         model_type="encoder",
         config=XLNetConfig(),
@@ -262,7 +262,7 @@ def test_heartbeat_reauthenticates_once_and_retries() -> None:
     assert heartbeat.failed is None
 
 
-def test_huggingface_metadata_records_immutable_capability_evidence(
+def test_huggingface_metadata_uses_main_capability_evidence(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Fetch pipeline metadata and run the installed-stack preflight.
@@ -313,7 +313,7 @@ def test_huggingface_metadata_records_immutable_capability_evidence(
             Returns:
                 The value returned by the test helper.
             """
-            assert kwargs["revision"] == "a" * 40
+            assert "revision" not in kwargs
             return Info()
 
     monkeypatch.setattr(safety, "HfApi", Api)
@@ -329,7 +329,7 @@ def test_huggingface_metadata_records_immutable_capability_evidence(
     )
     monkeypatch.setattr(safety, "_installed_backend_supports", lambda **kwargs: True)
 
-    metadata = safety.HuggingFaceMetadata().fetch("org/model", "a" * 40)
+    metadata = safety.HuggingFaceMetadata().fetch(model_id="org/model")
     assert metadata.pipeline_tag == "fill-mask"
     assert metadata.architectures == ("NovelBaseModel",)
     assert metadata.backend_compatible
@@ -380,7 +380,7 @@ def test_model_metadata_is_required_and_contradictions_fail_closed() -> None:
                 backend_compatible=False,
             ),
         )
-    with pytest.raises(SafetyError, match="immutable"):
+    with pytest.raises(SafetyError, match="omitted model metadata"):
         check_model_safety(
             dataclasses.replace(LEASE, model_metadata=None),
             (GPU,),

@@ -3593,7 +3593,13 @@ def test_required_canary_preserves_partial_ordinary_scope(
             )
             if task == ["contamination-detection"]:
                 return ["canary"]
-            return [config.name for config in resolved]
+            completed = kwargs.get("completed_identities") or set()
+            return [
+                config.name
+                for config in resolved
+                if json.dumps([config.name, True, True], separators=(",", ":"))
+                not in completed
+            ]
 
     scope = ExpectedScope(
         policy_version="test-policy",
@@ -3633,9 +3639,14 @@ def test_required_canary_preserves_partial_ordinary_scope(
         lambda result: {"evaluation_id": result, "result": 1},
     )
 
+    monkeypatch.setattr(
+        evaluator, "_official_dataset_configs", lambda language: [covered, missing]
+    )
     output_path = tmp_path / "partial-canary.jsonl"
     records = evaluator.EuroEvalEvaluator(tmp_path).evaluate(
-        lease=lease, output_path=output_path
+        lease=lease,
+        output_path=output_path,
+        completed_identities=set(scope.covered_identity_suffixes),
     )
 
     assert len(initialisations) == 1
@@ -3645,9 +3656,9 @@ def test_required_canary_preserves_partial_ordinary_scope(
     ordinary_call, canary_call = calls
     ordinary_datasets = ordinary_call["dataset"]
     assert isinstance(ordinary_datasets, list)
-    assert [config.name for config in ordinary_datasets] == [missing.name]
+    assert [config.name for config in ordinary_datasets] == [covered.name, missing.name]
     assert ordinary_call.get("task") is None
-    assert ordinary_call["few_shot"] is ShotMode.FEW_SHOT
+    assert ordinary_call["few_shot"] is ShotMode.AUTO
     assert ordinary_call["evaluate_test_split"] is False
     assert canary_call["dataset"] is None
     assert canary_call["task"] == ["contamination-detection"]
