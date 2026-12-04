@@ -209,7 +209,11 @@ class GitHub:
                         200, json=self.comments[(page - 1) * 100 : page * 100]
                     )
                 if method == "POST":
-                    comment = {"body": body["body"], "user": _USER}
+                    comment = {
+                        "id": len(self.comments) + 1,
+                        "body": body["body"],
+                        "user": _USER,
+                    }
                     self.comments.append(comment)
                     if self.lost_comment:
                         self.lost_comment = False
@@ -217,6 +221,16 @@ class GitHub:
                             "Committed response lost", request=request
                         )
                     return httpx.Response(201, json=comment)
+            if (
+                path.startswith("/repos/EuroEval/EuroEval/issues/comments/")
+                and method == "PATCH"
+            ):
+                comment_id = int(path.rsplit("/", 1)[1])
+                comment = next(
+                    item for item in self.comments if item["id"] == comment_id
+                )
+                comment["body"] = body["body"]
+                return httpx.Response(200, json=comment)
         return httpx.Response(401)
 
     def valid_jwt(self, authorization: str) -> bool:
@@ -504,6 +518,123 @@ async def test_prewrite_fence_failure_allows_comment_retry(
         identity=identity, issue_number=7, assert_owned=fenced
     )
     assert len(github.comments) == 1
+
+
+@pytest.mark.anyio
+async def test_progress_comment_posts_after_intervening_comment(
+    grants: UserGrants, github: GitHub, native_redis_client: Redis
+) -> None:
+    """Never edit an owned progress comment after someone else commented later."""
+    identity = await retain(grants=grants, redis=native_redis_client)
+
+    async def owned() -> None:
+        return None
+
+    async def body() -> str:
+        return "Updated progress"
+
+    await grants.ensure_progress_comment(
+        identity=identity,
+        issue_number=7,
+        progress_key="issue/model/da",
+        prepare_body=body,
+        assert_owned=owned,
+    )
+    github.comments.append(
+        {"id": 2, "body": "A maintainer comment", "user": {"id": 9, "login": "other"}}
+    )
+    await grants.ensure_progress_comment(
+        identity=identity,
+        issue_number=7,
+        progress_key="issue/model/da",
+        prepare_body=body,
+        assert_owned=owned,
+    )
+    assert len(github.comments) == 3
+    assert github.comments[1]["body"] == "A maintainer comment"
+    assert "Updated progress" in str(github.comments[2]["body"])
+
+
+@pytest.mark.anyio
+async def test_progress_comment_updates_only_the_latest_owned_comment(
+    grants: UserGrants, github: GitHub, native_redis_client: Redis
+) -> None:
+    """Progress writes update their latest comment through retained authority."""
+    identity = await retain(grants=grants, redis=native_redis_client)
+
+    async def owned() -> None:
+        return None
+
+    async def first_body() -> str:
+        return "Progress one"
+
+    async def second_body() -> str:
+        return "Progress two"
+
+    assert await grants.ensure_progress_comment(
+        identity=identity,
+        issue_number=7,
+        progress_key="issue/model/da",
+        prepare_body=first_body,
+        assert_owned=owned,
+    )
+    assert await grants.ensure_progress_comment(
+        identity=identity,
+        issue_number=7,
+        progress_key="issue/model/da",
+        prepare_body=second_body,
+        assert_owned=owned,
+    )
+    assert len(github.comments) == 1
+    assert "Progress two" in str(github.comments[0]["body"])
+
+
+@pytest.mark.anyio
+async def test_progress_recovery_refreshes_the_current_message(
+    grants: UserGrants, github: GitHub, native_redis_client: Redis
+) -> None:
+    """Recover an uncertain intermediate write without losing completion feedback.
+
+    Args:
+        grants: Retained volunteer grant manager.
+        github: Faithful issue-comment provider.
+        native_redis_client: Isolated progress and grant store.
+    """
+    identity = await retain(grants=grants, redis=native_redis_client)
+    message = "This model has been evaluated on 1/2 Danish evaluations."
+
+    async def owned() -> None:
+        """Keep the volunteer lease live throughout the recovery."""
+
+    async def body() -> str:
+        """Return the latest authoritative completion state.
+
+        Returns:
+            Public progress text to deliver.
+        """
+        return message
+
+    github.lost_comment = True
+    with pytest.raises(httpx.ReadError):
+        await grants.ensure_progress_comment(
+            identity=identity,
+            issue_number=7,
+            progress_key="model/da",
+            prepare_body=body,
+            assert_owned=owned,
+        )
+    message = (
+        "I've now evaluated this model for Danish. There are 0 languages to go now."
+    )
+    assert await grants.ensure_progress_comment(
+        identity=identity,
+        issue_number=7,
+        progress_key="model/da",
+        prepare_body=body,
+        assert_owned=owned,
+    )
+    assert len(github.comments) == 1
+    assert message in str(github.comments[0]["body"])
 
 
 @pytest.mark.anyio

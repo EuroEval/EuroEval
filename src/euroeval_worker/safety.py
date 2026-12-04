@@ -5,7 +5,6 @@ import dataclasses
 import importlib
 import json
 import platform
-import re
 from pathlib import Path
 
 from huggingface_hub import HfApi, hf_hub_download
@@ -22,7 +21,6 @@ from euroeval.constants import GENERATIVE_PIPELINE_TAGS
 
 from .types import Gpu, Lease
 
-_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 _SUPPORTED_HOST_ARCHITECTURES = {"x86_64", "amd64", "aarch64", "arm64"}
 _MODEL_TYPES = frozenset({"encoder", "generative"})
 _UNSAFE_SUFFIXES = (".bin", ".pt", ".pth", ".ckpt", ".gguf", ".onnx", ".h5", ".msgpack")
@@ -121,14 +119,12 @@ class ModelMetadata:
 class HuggingFaceMetadata:
     """Fetch only public model metadata without consuming a token."""
 
-    def fetch(self, model_id: str, revision: str) -> ModelMetadata:
+    def fetch(self, model_id: str) -> ModelMetadata:
         """Fetch metadata from the Hub and reject incomplete responses.
 
         Args:
                     model_id:
                         Model id.
-                    revision:
-                        Revision.
 
         Returns:
                     Repository metadata.
@@ -138,16 +134,9 @@ class HuggingFaceMetadata:
                         If the Hub cannot provide complete metadata.
         """
         try:
-            info = HfApi(token=False).model_info(
-                repo_id=model_id, revision=revision, files_metadata=True
-            )
+            info = HfApi(token=False).model_info(repo_id=model_id, files_metadata=True)
             config_path = Path(
-                hf_hub_download(
-                    repo_id=model_id,
-                    filename="config.json",
-                    revision=revision,
-                    token=False,
-                )
+                hf_hub_download(repo_id=model_id, filename="config.json", token=False)
             )
             config = json.loads(config_path.read_text(encoding="utf-8"))
         except Exception as error:
@@ -405,7 +394,7 @@ def check_model_safety(
     gpu_memory_utilisation: float = 0.8,
     selected_gpu: Gpu | None = None,
 ) -> SafetyReport:
-    """Verify public, pinned, safetensors-only, non-code model metadata.
+    """Verify public, safetensors-only, non-code model metadata.
 
     Args:
             lease:
@@ -430,13 +419,9 @@ def check_model_safety(
     """
     if platform.machine() not in _SUPPORTED_HOST_ARCHITECTURES:
         raise SafetyError("unsupported worker architecture")
-    if not _COMMIT_RE.fullmatch(lease.model_revision):
-        raise SafetyError("broker supplied an unpinned model revision")
     if not 0 < gpu_memory_utilisation <= 1:
         raise SafetyError("GPU memory utilisation must be between 0 and 1")
-    info = metadata or HuggingFaceMetadata().fetch(
-        model_id=lease.model_id, revision=lease.model_revision
-    )
+    info = metadata or HuggingFaceMetadata().fetch(model_id=lease.model_id)
     if info.private or info.gated:
         raise SafetyError("model is private or gated")
     if info.auto_map:
@@ -447,7 +432,7 @@ def check_model_safety(
         raise SafetyError("model capability could not be derived")
     evidence = lease.model_metadata
     if evidence is None:
-        raise SafetyError("broker omitted immutable model metadata")
+        raise SafetyError("broker omitted model metadata")
     if (
         evidence.pipeline_tag != info.pipeline_tag
         or evidence.architectures != info.architectures

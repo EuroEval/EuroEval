@@ -43,6 +43,30 @@ if t.TYPE_CHECKING:
     from .enums import InferenceBackend
 
 
+class ResultIdentity(pydantic.BaseModel):
+    """Immutable, model-qualified identity of one result record.
+
+    Attributes:
+        model:
+            Model name as stored in ``BenchmarkResult.model``, including any
+            non-main revision and model parameter suffixes.
+        dataset:
+            Dataset configuration name.
+        validation_split:
+            True for validation, False for test, or None if not applicable.
+        few_shot:
+            True for few-shot, False for zero-shot, or None for tasks whose
+            shot mode is not recorded.
+    """
+
+    model: str = pydantic.Field(min_length=1, strict=True)
+    dataset: str = pydantic.Field(min_length=1, strict=True)
+    validation_split: bool | None = pydantic.Field(strict=True)
+    few_shot: bool | None = pydantic.Field(strict=True)
+
+    model_config = pydantic.ConfigDict(frozen=True, strict=True, extra="forbid")
+
+
 def _convert_old_raw_results_format(config: dict[str, object]) -> None:
     """Convert old raw_results format in-place.
 
@@ -302,6 +326,20 @@ class BenchmarkResult(pydantic.BaseModel):
             The reconstructed benchmark result.
         """
         return benchmark_result_from_eee_dict(config=config)
+
+    @property
+    def identity(self) -> ResultIdentity:
+        """The immutable identity used for planning and resuming.
+
+        Returns:
+            This result's model, dataset, split and shot-mode identity.
+        """
+        return ResultIdentity(
+            model=self.model,
+            dataset=self.dataset,
+            validation_split=self.validation_split,
+            few_shot=self.few_shot,
+        )
 
     _normalise_release_date = pydantic.field_validator("release_date", mode="before")(
         normalise_release_date

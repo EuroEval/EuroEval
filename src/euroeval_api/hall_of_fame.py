@@ -106,13 +106,15 @@ async def hall_of_fame(request: Request, projection: str | None = None) -> JSONR
                 if marker:
                     credited.update(
                         {
-                            entry["verified_contributor"].strip().lower(): entry[
-                                "verified_contributor"
-                            ].strip()
+                            contributor.strip().lower(): contributor.strip()
                             for entry in marker.get("submissions", [])
                             if entry["status"] == "accepted"
                             and entry.get("ownership_mode") == "public"
-                            and entry["verified_contributor"].strip()
+                            for contributor in [
+                                entry["verified_contributor"],
+                                *entry.get("contributors", []),
+                            ]
+                            if contributor.strip()
                         }
                     )
                 for key, login in credited.items():

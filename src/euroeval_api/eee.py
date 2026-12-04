@@ -71,7 +71,12 @@ def validate_record(
     if model_id not in flattened:
         _fail(f"record model identity does not match {model_id}.")
     missing = "revision" not in info
-    if missing and require_revision or not missing and info.get("revision") != revision:
+    if revision == "main":
+        if not missing and info.get("revision") != "main":
+            _fail("record model_info.revision does not match the main lease.")
+    elif (
+        missing and require_revision or not missing and info.get("revision") != revision
+    ):
         _fail("record model_info.revision is missing or does not match the lease.")
     version = library.get("version")
 

@@ -98,6 +98,7 @@ class FakeHost:
                 )
             output = json.dumps(self.state)
         elif "--launcher-managed" in args:
+            assert "--non-interactive" in args
             image = next(item for item in args if item.startswith(REPO + "@"))
             assert self.directory is not None
             journal = json.loads(next(self.directory.glob("*.json")).read_text())

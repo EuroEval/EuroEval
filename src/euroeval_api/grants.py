@@ -298,34 +298,68 @@ class UserGrants:
             http=self.http, method=method, url=url, headers=headers, body=body
         )
 
-    async def ensure_volunteer_comment(
+    async def ensure_progress_comment(
         self,
         identity: WorkerIdentity,
         issue_number: int,
+        progress_key: str,
+        prepare_body: c.Callable[[], c.Awaitable[str]],
         assert_owned: c.Callable[[], c.Awaitable[None]],
     ) -> bool:
-        """Confirm the authenticated worker's comment without replaying ambiguity.
+        """Publish progress without overwriting comments added by others.
 
-        The ownership callback is checked before each possible comment mutation.
-        A false result means a previous write may have committed and needs a later
-        history scan; callers must not treat it as confirmed.
-
-        Args:
-            identity: Verified worker identity.
-            issue_number: Public issue receiving the assignment-enabling comment.
-            assert_owned: Async check of the caller's live lease.
+        A hidden marker ties the comment to an immutable progress key. Updates are
+        permitted only when that owned comment is also the latest issue comment.
+        An uncertain write is reconciled from history and is never blindly replayed.
 
         Returns:
-            Whether the exact comment is confirmed under the verified user identity.
+            Whether the intended body is confirmed in comment history or by response.
 
         Raises:
-            InvalidGrant: If the retained authority is invalid or revoked.
-            HTTPException: If GitHub cannot safely confirm or post the comment.
+            ValueError: If progress_key is empty or excessively long.
+            InvalidGrant: If retained authority or its fencing has changed.
+            HTTPException: If GitHub history or a write cannot be safely confirmed.
         """
+        if not progress_key or len(progress_key) > 512:
+            raise ValueError("progress_key must contain 1 to 512 characters.")
         config = self._config()
         hash_value = identity["hash"]
         grant_key = f"{_PREFIX}{hash_value}"
-        pending_key = f"{grant_key}:comment:{issue_number}"
+        op_key = hashlib.sha256(progress_key.encode()).hexdigest()
+        contributor_key = identity["contributor"].casefold()
+        pending_key = (
+            f"{_PREFIX}progress-comment:{contributor_key}:{issue_number}:{op_key}"
+        )
+        marker = f"<!-- euroeval-progress:{op_key} -->"
+
+        async def history(access: str) -> list[dict[str, object]]:
+            """Read all comment pages in order.
+
+            Returns:
+                The ordered comments.
+
+            Raises:
+                HTTPException: If the history cannot be verified safely.
+            """
+            entries: list[dict[str, object]] = []
+            for page in range(1, 101):
+                response = await self._request(
+                    url=(
+                        f"https://api.github.com/repos/EuroEval/EuroEval/issues/"
+                        f"{issue_number}/comments?per_page=100&page={page}"
+                    ),
+                    authorization=f"Bearer {access}",
+                )
+                if not response.is_success or not isinstance(response.json(), list):
+                    raise HTTPException(502, "Unable to verify issue comments.")
+                batch = response.json()
+                entries.extend(item for item in batch if isinstance(item, dict))
+                if len(batch) < 100:
+                    return entries
+            raise HTTPException(
+                502, "Issue comment history is too large to verify safely."
+            )
+
         async with self._lock(key=f"{grant_key}:lock") as grant_lock:
             encrypted = await self.redis.get(grant_key)
             if not isinstance(encrypted, str):
@@ -341,105 +375,125 @@ class UserGrants:
             grant = await self._renew_live_grant(
                 identity=identity, config=config, grant=grant, lock_token=grant_lock
             )
-            comment_lock_key = f"{pending_key}:lock"
-            async with self._lock(key=comment_lock_key) as comment_lock:
-                comments: list[object] = []
-                for page in range(1, 101):
-                    response = await self._request(
-                        url=f"https://api.github.com/repos/EuroEval/EuroEval/issues/{issue_number}/comments?per_page=100&page={page}",
-                        authorization=f"Bearer {grant['access']}",
-                    )
-                    if not response.is_success:
-                        raise HTTPException(502, "Unable to verify issue comments.")
-                    batch = response.json()
-                    if not isinstance(batch, list):
-                        raise HTTPException(502, "Unable to verify issue comments.")
-                    comments.extend(batch)
-                    if len(batch) < 100:
-                        break
-                else:
-                    raise HTTPException(
-                        502, "Issue comment history is too large to verify safely."
-                    )
-                if any(
-                    isinstance(item, dict)
-                    and item.get("body") == _COMMENT
+            async with self._lock(key=f"{pending_key}:lock") as comment_lock:
+                comments = await history(access=grant["access"])
+                own = [
+                    item
+                    for item in comments
+                    if marker in str(item.get("body", ""))
                     and isinstance(item.get("user"), dict)
                     and item["user"].get("id") == grant["userId"]
-                    and isinstance(item["user"].get("login"), str)
-                    and item["user"]["login"].lower() == grant["contributor"].lower()
-                    for item in comments
-                ):
-                    await self.redis.set(name=pending_key, value="done", ex=2592000)
-                    return True
-                if await self.redis.get(pending_key):
-                    return False
+                    and str(item["user"].get("login", "")).lower()
+                    == grant["contributor"].lower()
+                ]
+                pending_raw = await self.redis.get(pending_key)
+                pending: dict[str, object] | None = None
+                if isinstance(pending_raw, str):
+                    with suppress(ValueError, TypeError):
+                        decoded = json.loads(pending_raw)
+                        if isinstance(decoded, dict):
+                            pending = decoded
+                if pending is not None:
+                    intended = pending.get("body")
+                    if any(item.get("body") == intended for item in own):
+                        await self.redis.set(name=pending_key, value="done", ex=2592000)
+                    else:
+                        return False
+                latest = comments[-1] if comments else None
+                target = next((item for item in own if item is latest), None)
                 await assert_owned()
-                latest = await self.redis.get(grant_key)
-                credential = await self.redis.get(f"{_CREDENTIAL}{hash_value}")
+                body = await prepare_body()
+                body = f"{body.rstrip()}\n\n{marker}"
+                # Re-read immediately before the write; any new comment changes the
+                # permitted operation from edit to append.
+                comments = await history(access=grant["access"])
+                latest = comments[-1] if comments else None
+                own = [
+                    item
+                    for item in comments
+                    if marker in str(item.get("body", ""))
+                    and isinstance(item.get("user"), dict)
+                    and item["user"].get("id") == grant["userId"]
+                    and str(item["user"].get("login", "")).lower()
+                    == grant["contributor"].lower()
+                ]
+                target = next((item for item in own if item is latest), None)
+                await assert_owned()
+                latest_grant = await self.redis.get(grant_key)
                 if (
-                    not isinstance(latest, str)
+                    not isinstance(latest_grant, str)
                     or self._unseal(
-                        raw=latest, config=config, credential_hash=hash_value
+                        raw=latest_grant, config=config, credential_hash=hash_value
                     )["generation"]
                     != grant["generation"]
-                    or not credential
-                    or await self.redis.get(f"{comment_lock_key}") != comment_lock
+                    or not await self.redis.get(f"{_CREDENTIAL}{hash_value}")
+                    or await self.redis.get(f"{pending_key}:lock") != comment_lock
                 ):
                     raise InvalidGrant()
-                await self.redis.set(name=pending_key, value="pending", ex=2592000)
+                intent = json.dumps({"body": body}, separators=(",", ":"))
+                if target is not None and target.get("body") == body:
+                    return True
+                await self.redis.set(name=pending_key, value=intent, ex=2592000)
                 try:
                     await assert_owned()
                 except BaseException:
-                    # No comment request has started, so this reservation is safe
-                    # to clear even when the ownership check was cancelled.
-                    await asyncio.shield(
-                        self._clear_comment_pending(
-                            lock_key=comment_lock_key,
-                            lock_token=comment_lock,
-                            pending_key=pending_key,
-                        )
+                    await self._clear_comment_pending(
+                        lock_key=f"{pending_key}:lock",
+                        lock_token=comment_lock,
+                        pending_key=pending_key,
                     )
                     raise
+                url = (
+                    f"https://api.github.com/repos/EuroEval/EuroEval/issues/"
+                    f"{issue_number}/comments"
+                )
                 try:
-                    posted = await self.http.post(
-                        f"https://api.github.com/repos/EuroEval/EuroEval/issues/{issue_number}/comments",
-                        headers={
-                            "accept": "application/vnd.github+json",
-                            "authorization": f"Bearer {grant['access']}",
-                            "x-github-api-version": "2022-11-28",
-                        },
-                        json={"body": _COMMENT},
-                        follow_redirects=False,
-                    )
-                    if posted.status_code in {401, 403, 422}:
+                    if target is None:
+                        response = await self.http.post(
+                            url,
+                            headers={
+                                "accept": "application/vnd.github+json",
+                                "authorization": f"Bearer {grant['access']}",
+                                "x-github-api-version": "2022-11-28",
+                            },
+                            json={"body": body},
+                            follow_redirects=False,
+                        )
+                    else:
+                        response = await self.http.patch(
+                            f"https://api.github.com/repos/EuroEval/EuroEval/issues/comments/{target.get('id')}",
+                            headers={
+                                "accept": "application/vnd.github+json",
+                                "authorization": f"Bearer {grant['access']}",
+                                "x-github-api-version": "2022-11-28",
+                            },
+                            json={"body": body},
+                            follow_redirects=False,
+                        )
+                    if response.status_code in {401, 403, 422}:
                         await self._clear_comment_pending(
-                            lock_key=comment_lock_key,
+                            lock_key=f"{pending_key}:lock",
                             lock_token=comment_lock,
                             pending_key=pending_key,
                         )
-                        raise (
-                            InvalidGrant()
-                            if posted.status_code == 401
-                            else HTTPException(502, "Unable to post issue comment.")
-                        )
-                    if not posted.is_success:
-                        raise HTTPException(502, "Unable to confirm issue comment.")
-                    result = posted.json()
+                        if response.status_code == 401:
+                            raise InvalidGrant()
+                        raise HTTPException(502, "Unable to write progress comment.")
+                    if not response.is_success:
+                        raise HTTPException(502, "Unable to confirm progress comment.")
+                    result = response.json()
                     author = result.get("user") if isinstance(result, dict) else None
                     if (
                         not isinstance(author, dict)
                         or author.get("id") != grant["userId"]
-                        or not isinstance(author.get("login"), str)
-                        or author["login"].lower() != grant["contributor"].lower()
+                        or str(author.get("login", "")).lower()
+                        != grant["contributor"].lower()
+                        or result.get("body") != body
                     ):
-                        raise HTTPException(
-                            502, "Unable to confirm issue comment author."
-                        )
+                        raise HTTPException(502, "Unable to confirm progress comment.")
                     await self.redis.set(name=pending_key, value="done", ex=2592000)
                     return True
                 except BaseException:
-                    # Preserve the reservation after any potentially committed POST.
                     raise
 
     async def _clear_comment_pending(
@@ -738,6 +792,150 @@ class UserGrants:
         ):
             raise InvalidGrant()
         return user["id"], user["login"]
+
+    async def ensure_volunteer_comment(
+        self,
+        identity: WorkerIdentity,
+        issue_number: int,
+        assert_owned: c.Callable[[], c.Awaitable[None]],
+    ) -> bool:
+        """Confirm the authenticated worker's comment without replaying ambiguity.
+
+        The ownership callback is checked before each possible comment mutation.
+        A false result means a previous write may have committed and needs a later
+        history scan; callers must not treat it as confirmed.
+
+        Args:
+            identity: Verified worker identity.
+            issue_number: Public issue receiving the assignment-enabling comment.
+            assert_owned: Async check of the caller's live lease.
+
+        Returns:
+            Whether the exact comment is confirmed under the verified user identity.
+
+        Raises:
+            InvalidGrant: If the retained authority is invalid or revoked.
+            HTTPException: If GitHub cannot safely confirm or post the comment.
+        """
+        config = self._config()
+        hash_value = identity["hash"]
+        grant_key = f"{_PREFIX}{hash_value}"
+        pending_key = f"{grant_key}:comment:{issue_number}"
+        async with self._lock(key=f"{grant_key}:lock") as grant_lock:
+            encrypted = await self.redis.get(grant_key)
+            if not isinstance(encrypted, str):
+                raise InvalidGrant()
+            grant = self._unseal(
+                raw=encrypted, config=config, credential_hash=hash_value
+            )
+            if (
+                grant["contributor"].lower() != identity["contributor"].lower()
+                or grant["refreshExpires"] <= time.time() * 1000
+            ):
+                raise InvalidGrant()
+            grant = await self._renew_live_grant(
+                identity=identity, config=config, grant=grant, lock_token=grant_lock
+            )
+            comment_lock_key = f"{pending_key}:lock"
+            async with self._lock(key=comment_lock_key) as comment_lock:
+                comments: list[object] = []
+                for page in range(1, 101):
+                    response = await self._request(
+                        url=f"https://api.github.com/repos/EuroEval/EuroEval/issues/{issue_number}/comments?per_page=100&page={page}",
+                        authorization=f"Bearer {grant['access']}",
+                    )
+                    if not response.is_success:
+                        raise HTTPException(502, "Unable to verify issue comments.")
+                    batch = response.json()
+                    if not isinstance(batch, list):
+                        raise HTTPException(502, "Unable to verify issue comments.")
+                    comments.extend(batch)
+                    if len(batch) < 100:
+                        break
+                else:
+                    raise HTTPException(
+                        502, "Issue comment history is too large to verify safely."
+                    )
+                if any(
+                    isinstance(item, dict)
+                    and item.get("body") == _COMMENT
+                    and isinstance(item.get("user"), dict)
+                    and item["user"].get("id") == grant["userId"]
+                    and isinstance(item["user"].get("login"), str)
+                    and item["user"]["login"].lower() == grant["contributor"].lower()
+                    for item in comments
+                ):
+                    await self.redis.set(name=pending_key, value="done", ex=2592000)
+                    return True
+                if await self.redis.get(pending_key):
+                    return False
+                await assert_owned()
+                latest = await self.redis.get(grant_key)
+                credential = await self.redis.get(f"{_CREDENTIAL}{hash_value}")
+                if (
+                    not isinstance(latest, str)
+                    or self._unseal(
+                        raw=latest, config=config, credential_hash=hash_value
+                    )["generation"]
+                    != grant["generation"]
+                    or not credential
+                    or await self.redis.get(f"{comment_lock_key}") != comment_lock
+                ):
+                    raise InvalidGrant()
+                await self.redis.set(name=pending_key, value="pending", ex=2592000)
+                try:
+                    await assert_owned()
+                except BaseException:
+                    # No comment request has started, so this reservation is safe
+                    # to clear even when the ownership check was cancelled.
+                    await asyncio.shield(
+                        self._clear_comment_pending(
+                            lock_key=comment_lock_key,
+                            lock_token=comment_lock,
+                            pending_key=pending_key,
+                        )
+                    )
+                    raise
+                try:
+                    posted = await self.http.post(
+                        f"https://api.github.com/repos/EuroEval/EuroEval/issues/{issue_number}/comments",
+                        headers={
+                            "accept": "application/vnd.github+json",
+                            "authorization": f"Bearer {grant['access']}",
+                            "x-github-api-version": "2022-11-28",
+                        },
+                        json={"body": _COMMENT},
+                        follow_redirects=False,
+                    )
+                    if posted.status_code in {401, 403, 422}:
+                        await self._clear_comment_pending(
+                            lock_key=comment_lock_key,
+                            lock_token=comment_lock,
+                            pending_key=pending_key,
+                        )
+                        raise (
+                            InvalidGrant()
+                            if posted.status_code == 401
+                            else HTTPException(502, "Unable to post issue comment.")
+                        )
+                    if not posted.is_success:
+                        raise HTTPException(502, "Unable to confirm issue comment.")
+                    result = posted.json()
+                    author = result.get("user") if isinstance(result, dict) else None
+                    if (
+                        not isinstance(author, dict)
+                        or author.get("id") != grant["userId"]
+                        or not isinstance(author.get("login"), str)
+                        or author["login"].lower() != grant["contributor"].lower()
+                    ):
+                        raise HTTPException(
+                            502, "Unable to confirm issue comment author."
+                        )
+                    await self.redis.set(name=pending_key, value="done", ex=2592000)
+                    return True
+                except BaseException:
+                    # Preserve the reservation after any potentially committed POST.
+                    raise
 
     async def retain_user_grant(
         self,
