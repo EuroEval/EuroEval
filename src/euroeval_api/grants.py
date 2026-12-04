@@ -437,16 +437,10 @@ class UserGrants:
                 try:
                     await assert_owned()
                 except BaseException:
-                    await self.redis.execute_command(
-                        "EVAL",
-                        "if redis.call('GET', KEYS[1]) == ARGV[1] "
-                        "and redis.call('GET', KEYS[2]) == ARGV[2] "
-                        "then return redis.call('DEL', KEYS[2]) end return 0",
-                        2,
-                        f"{pending_key}:lock",
-                        pending_key,
-                        comment_lock,
-                        intent,
+                    await self._clear_comment_pending(
+                        lock_key=f"{pending_key}:lock",
+                        lock_token=comment_lock,
+                        pending_key=pending_key,
                     )
                     raise
                 url = (

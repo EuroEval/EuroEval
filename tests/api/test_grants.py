@@ -590,6 +590,54 @@ async def test_progress_comment_updates_only_the_latest_owned_comment(
 
 
 @pytest.mark.anyio
+async def test_progress_recovery_refreshes_the_current_message(
+    grants: UserGrants, github: GitHub, native_redis_client: Redis
+) -> None:
+    """Recover an uncertain intermediate write without losing completion feedback.
+
+    Args:
+        grants: Retained volunteer grant manager.
+        github: Faithful issue-comment provider.
+        native_redis_client: Isolated progress and grant store.
+    """
+    identity = await retain(grants=grants, redis=native_redis_client)
+    message = "This model has been evaluated on 1/2 Danish evaluations."
+
+    async def owned() -> None:
+        """Keep the volunteer lease live throughout the recovery."""
+
+    async def body() -> str:
+        """Return the latest authoritative completion state.
+
+        Returns:
+            Public progress text to deliver.
+        """
+        return message
+
+    github.lost_comment = True
+    with pytest.raises(httpx.ReadError):
+        await grants.ensure_progress_comment(
+            identity=identity,
+            issue_number=7,
+            progress_key="model/da",
+            prepare_body=body,
+            assert_owned=owned,
+        )
+    message = (
+        "I've now evaluated this model for Danish. There are 0 languages to go now."
+    )
+    assert await grants.ensure_progress_comment(
+        identity=identity,
+        issue_number=7,
+        progress_key="model/da",
+        prepare_body=body,
+        assert_owned=owned,
+    )
+    assert len(github.comments) == 1
+    assert message in str(github.comments[0]["body"])
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("heartbeat", [False, True])
 async def test_reconciliation_assigns_missing_volunteer_after_comment(
     grants: UserGrants,

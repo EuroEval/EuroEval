@@ -3037,6 +3037,7 @@ def test_managed_handoff_resumes_exact_records(
         records=records,
         github_login="login",
         managed_image_digest=LEASE.image_digest,
+        evaluation_complete=True,
     )
     uploads: list[str] = []
     failed = False
@@ -3217,6 +3218,7 @@ def test_managed_terminal_payment_failure_releases_without_resubmitting(
         records=records,
         github_login="login",
         managed_image_digest=LEASE.image_digest,
+        evaluation_complete=True,
     )
     releases: list[str] = []
     uploads: list[str] = []
@@ -3678,6 +3680,7 @@ def test_restart_submits_durable_records_without_evaluation(
         lease=LEASE,
         records=(PendingRecord.from_record(EEERecord({"timestamp": "original"})),),
         github_login="login",
+        evaluation_complete=True,
     )
 
     class MustNotEvaluate:
