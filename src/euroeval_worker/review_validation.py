@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections.abc as c
+import hashlib
 import json
 import math
 import os
@@ -109,6 +110,7 @@ def validate_manifest(
     expected_sets = _validate_scope_policy(
         manifest=manifest, expected_scope=expected_scope, scope_policy=scope_policy
     )
+    modern_mixed = isinstance(manifest.get("reused_results"), list)
     _validate_covered_records(manifest=manifest, scope=expected_scope, store=store)
     raw_count = expected_scope.get("count")
     if raw_count is not None and (
@@ -116,7 +118,10 @@ def validate_manifest(
     ):
         raise ReviewError("Manifest expected-scope count is inconsistent")
     raw_results = manifest.get("results")
-    if not isinstance(raw_results, list) or not raw_results:
+    reused = manifest.get("reused_results", [])
+    if not isinstance(raw_results, list) or not isinstance(reused, list):
+        raise ReviewError("Manifest result collections must be lists")
+    if not raw_results and not reused:
         raise ReviewError("Manifest results must be a non-empty list")
     paths: list[str] = []
     for entry in raw_results:
@@ -143,6 +148,16 @@ def validate_manifest(
         )
         for entry, path in zip(raw_results, paths, strict=True)
     )
+    reused_records = _validate_reused_entries(
+        entries=reused,
+        store=store,
+        model_id=model_id,
+        revision=revision,
+        language=language,
+        euroeval_version=euroeval_version,
+        model_type=model_type,
+    )
+    records = (*records, *reused_records)
     actual = tuple(record.identity for record in records)
     raise_on_identity_collisions(actual)
     ordinary_actual = tuple(
@@ -160,14 +175,24 @@ def validate_manifest(
         json.dumps(identity[1:], ensure_ascii=False, separators=(",", ":"))
         for identity in ordinary_actual
     )
-    actual_set = set(actual_suffixes)
-    matched = next(
-        (
-            alternative
-            for alternative in expected_sets
-            if set(alternative) == actual_set
-        ),
-        None,
+    canonical_covered = _string_list(
+        manifest.get("canonical_covered_identity_suffixes", []),
+        "Canonical covered identities",
+    )
+    _validate_covered_records(
+        manifest=manifest,
+        scope={
+            "covered_identity_suffixes": canonical_covered,
+            "mutable_main": modern_mixed,
+        },
+        store=store,
+    )
+    actual_set = set(actual_suffixes) | set(canonical_covered)
+    matched = _match_actual_scope(
+        manifest=manifest,
+        expected_sets=expected_sets,
+        actual_set=actual_set,
+        modern_mixed=modern_mixed,
     )
     canary_instruction = manifest.get("contamination_canary")
     canary_required = (
@@ -177,12 +202,17 @@ def validate_manifest(
     expected_canary_count = 1 if canary_required else 0
     if (
         matched is None
-        or len(actual_suffixes) != len(actual_set)
+        or len(actual_suffixes) + len(canonical_covered) != len(actual_set)
         or len(canary_actual) != expected_canary_count
     ):
         raise ReviewError("Manifest expected and actual canonical identities differ")
     expected = _expected_identities(value=list(matched), model_id=model_id)
-    if set(ordinary_actual) != set(expected):
+    canonical_identities = (
+        _expected_identities(value=canonical_covered, model_id=model_id)
+        if canonical_covered
+        else ()
+    )
+    if set(ordinary_actual) | set(canonical_identities) != set(expected):
         raise ReviewError("Manifest expected and actual canonical identities differ")
     if raw_count is not None and raw_count != len(matched):
         raise ReviewError("Manifest expected-scope count is inconsistent")
@@ -487,6 +517,59 @@ def _identity_suffix_sets(
     return tuple(alternatives)
 
 
+def _match_actual_scope(
+    manifest: JsonObject,
+    expected_sets: tuple[tuple[str, ...], ...],
+    actual_set: set[str],
+    modern_mixed: bool,
+) -> tuple[str, ...] | None:
+    """Match observed identities against the applicable trusted work plan.
+
+    Returns:
+        The matching suffix set, or ``None`` when observed identities differ.
+
+    Raises:
+        ReviewError: If modern applicable identities are malformed or untrusted.
+    """
+    if not modern_mixed:
+        return next(
+            (
+                alternative
+                for alternative in expected_sets
+                if set(alternative) == actual_set
+            ),
+            None,
+        )
+    applicable = _string_list(
+        manifest.get("applicable_identity_suffixes"), "Applicable identity suffixes"
+    )
+    if (
+        not applicable
+        or len(set(applicable)) != len(applicable)
+        or not any(set(applicable) == set(item) for item in expected_sets)
+    ):
+        raise ReviewError("Applicable identity suffixes are malformed or untrusted")
+    return tuple(applicable) if set(applicable) == actual_set else None
+
+
+def _string_list(value: object, context: str) -> list[str]:
+    """Validate and return a list containing only strings.
+
+    Args:
+        value: Value to validate.
+        context: Description used in the validation error.
+
+    Returns:
+        The input list, typed as a list of strings.
+
+    Raises:
+        ReviewError: If ``value`` is not a list of strings.
+    """
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ReviewError(f"{context} must be a list of strings")
+    return t.cast(list[str], value)
+
+
 def _required_object(parent: JsonObject, key: str) -> JsonObject:
     """Return a required dictionary field.
 
@@ -523,24 +606,6 @@ def _required_string(parent: JsonObject, key: str) -> str:
     if not isinstance(value, str) or not value:
         raise ReviewError(f"{key} must be a non-empty string")
     return value
-
-
-def _string_list(value: object, context: str) -> list[str]:
-    """Validate and return a list containing only strings.
-
-    Args:
-        value: Value to validate.
-        context: Description used in the validation error.
-
-    Returns:
-        The input list, typed as a list of strings.
-
-    Raises:
-        ReviewError: If ``value`` is not a list of strings.
-    """
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise ReviewError(f"{context} must be a list of strings")
-    return t.cast(list[str], value)
 
 
 def _validate_covered_records(
@@ -595,7 +660,8 @@ def _validate_covered_records(
         version = _required_string(library, "version")
         if (
             actual != identity
-            or canonical_model.get("revision") != revision
+            or not scope.get("mutable_main")
+            and canonical_model.get("revision") != revision
             or library.get("name") != "euroeval"
         ):
             raise ReviewError(
@@ -607,7 +673,7 @@ def _validate_covered_records(
             raise ReviewError(
                 f"Covered canonical EuroEval version is malformed: {path}"
             ) from error
-        if not compatible:
+        if not compatible and not scope.get("mutable_main"):
             raise ReviewError(
                 f"Covered canonical EuroEval version is incompatible: {path}"
             )
@@ -871,7 +937,8 @@ def _validate_record_contract(
             or evidence.model_id != model_id
             or evidence.requested_revision != revision
             or evidence.resolved_revision != revision
-            or evidence.identity_kind != "immutable"
+            or evidence.identity_kind
+            != ("mutable" if revision == "main" else "immutable")
             or (
                 model_type == "encoder"
                 and (
@@ -902,6 +969,96 @@ def _normalise_version(value: str) -> str:
         The version with a terminal ``.dev`` plus digits suffix removed, if present.
     """
     return _VERSION_SUFFIX_RE.sub("", value)
+
+
+def _validate_reused_entries(
+    entries: list[object],
+    store: BucketStore,
+    model_id: str,
+    revision: str,
+    language: str,
+    euroeval_version: str,
+    model_type: str,
+) -> tuple[ValidatedRecord, ...]:
+    """Load immutable checkpoint-backed results without attributing production.
+
+    Returns:
+        Independently validated checkpoint-backed records.
+
+    Raises:
+        ReviewError: If provenance, bytes, identity, or EEE evidence is invalid.
+    """
+    validated: list[ValidatedRecord] = []
+    for value in entries:
+        if not isinstance(value, dict):
+            raise ReviewError("Reused result entry must be an object")
+        digest = _required_string(value, "digest")
+        source = _required_string(value, "source_submission")
+        path = _required_string(value, "path")
+        identity = _identity_from_manifest(value.get("identity"))
+        if identity[0] != model_id or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ReviewError("Reused result identity or digest is invalid")
+        checkpoint_path = (
+            f"volunteer/checkpoints/{hashlib.sha256(model_id.encode()).hexdigest()}"
+            f"/{source}/{digest}.json"
+        )
+        checkpoint = load_object(
+            store.read(store.staging_bucket, checkpoint_path), context=checkpoint_path
+        )
+        for field in (
+            "path",
+            "digest",
+            "identity",
+            "source_submission",
+            "issue_number",
+            "verified_contributor",
+            "euroeval_version",
+        ):
+            if checkpoint.get(field) != value.get(field):
+                raise ReviewError("Reused result differs from its immutable checkpoint")
+        if path != f"volunteer/submissions/{source}/results/{digest}.json":
+            raise ReviewError("Reused result path differs from its producer")
+        for decision_path in store.list_decisions(submission_id=source):
+            decision_bytes = store.read(bucket=store.staging_bucket, path=decision_path)
+            decision = load_object(content=decision_bytes, context=decision_path)
+            if (
+                decision_path != f"volunteer/decisions/{source}.json"
+                and decision_path
+                != f"volunteer/decisions/{source}/{content_digest(decision_bytes)}.json"
+            ):
+                raise ReviewError("Reused source decision integrity is invalid")
+            if (
+                decision.get("submission_id") != source
+                or decision.get("outcome") == "rejected"
+            ):
+                raise ReviewError("Reused result source is rejected or untrusted")
+        content = store.read(store.staging_bucket, path)
+        if content_digest(content) != digest:
+            raise ReviewError(f"Reused bytes do not match SHA256 for {path}")
+        record = load_object(content=content, context=path)
+        canonical_identity = identity_from_eee_record(record=record)
+        if canonical_identity != identity:
+            raise ReviewError("Reused result bytes differ from checkpoint identity")
+        # Reuse the full reviewer checks while preserving the original staged path.
+        synthetic = dict(value)
+        synthetic["path"] = f"volunteer/submissions/{source}/results/{digest}.json"
+        validated.append(
+            _validate_result_entry(
+                entry=synthetic,
+                content=content,
+                submission_id=source,
+                model_id=model_id,
+                revision=t.cast(
+                    str, t.cast(dict, record["model_info"]).get("revision") or "main"
+                ),
+                language=language,
+                euroeval_version=_required_string(
+                    _required_object(record, "eval_library"), "version"
+                ),
+                model_type=model_type,
+            )
+        )
+    return tuple(validated)
 
 
 def _validate_scope_policy(
@@ -952,6 +1109,10 @@ def _validate_scope_policy(
         manifest_language_group == expected_language_group == trusted_language_group
     ):
         raise ReviewError("Manifest language_group differs from trusted policy")
+    if isinstance(manifest.get("reused_results"), list):
+        _validate_modern_full_scope(
+            expected_scope=expected_scope, scope_policy=scope_policy
+        )
     trusted_sets = _identity_suffix_sets(value=trusted, context="Trusted policy")
     expected_sets = _identity_suffix_sets(
         value=expected_scope, context="Manifest expected scope", allow_legacy=True
@@ -1018,6 +1179,27 @@ def _validate_coverage_partition(
     }
     if frozenset() in missing or {frozenset(item) for item in remaining} != missing:
         raise ReviewError("Coverage scope is not an exact covered/missing partition")
+
+
+def _validate_modern_full_scope(
+    expected_scope: JsonObject, scope_policy: JsonObject
+) -> None:
+    """Require modern manifests to retain the complete trusted alternatives.
+
+    Raises:
+        ReviewError: If full trusted alternatives are absent or narrowed.
+    """
+    trusted = scope_policy.get("policies")
+    alternatives = expected_scope.get("allowed_identity_suffix_sets")
+    if not isinstance(trusted, list) or not isinstance(alternatives, list):
+        raise ReviewError("Modern manifest must expose complete expected scope")
+    # Full policy matching is performed by _validate_scope_policy; modern manifests
+    # must not use the historical covered/remaining narrowing representation.
+    if (
+        "original_identity_suffix_sets" in expected_scope
+        or "covered_identity_suffixes" in expected_scope
+    ):
+        raise ReviewError("Modern manifest cannot narrow the expected scope")
 
 
 def manifest_summary(manifest: JsonObject) -> tuple[str, int, str, str]:

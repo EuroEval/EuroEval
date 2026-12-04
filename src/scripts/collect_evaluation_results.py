@@ -101,6 +101,7 @@ from leaderboards.result_identity import (
     raise_on_collision,
     sanitise_model_dir_name,
 )
+from leaderboards.result_reconciliation import reconcile_final_winner
 
 load_dotenv()
 
@@ -1113,94 +1114,39 @@ def upload_results_to_hf(
                 item for item in decisions if item.evidence.identity != identity
             ]
             continue
-        original_record = json.loads(original_bytes)
         final_record = existing[identity]
         final_bytes = json.dumps(final_record, separators=(",", ":")).encode("utf-8")
-        prior = next(
-            item for item in reversed(decisions) if item.evidence.identity == identity
-        )
-        current_digest = hashlib.sha256(original_bytes).hexdigest()
-        final_digest = hashlib.sha256(final_bytes).hexdigest()
-        exact_pair = (
-            prior.evidence.current_sha256 == current_digest
-            and prior.evidence.candidate_sha256 == final_digest
-        )
-        if final_record == original_record:
-            decisions[:] = [
-                item for item in decisions if item.evidence.identity != identity
-            ]
-            continue
-        prior_choice = next(
-            (
-                item
-                for item in reversed(decisions)
-                if item.evidence.identity == identity
-            ),
-            None,
-        )
-        # A previous explicit choice selected this exact final contender. Bind it
-        # as incoming against the canonical predecessor; positional choices cannot
-        # be reused after the comparison roles have changed.
-        if prior_choice is not None and final_record != original_record:
-            prior = resolve_result_conflict(
-                current=original_record,
+        prior_choices = [
+            item for item in decisions if item.evidence.identity == identity
+        ]
+        try:
+            winner, decision = reconcile_final_winner(
                 candidate=final_record,
-                current_bytes=original_bytes,
-                candidate_bytes=final_bytes,
-                choice=ConflictChoice.INCOMING,
+                source=original_bytes,
+                identity=identity,
+                prior_decisions=prior_choices,
+                conflict_resolver=lambda **kwargs: resolve_result_interactively(
+                    **kwargs,
+                    model_choices=model_choices,
+                    model_conflicts=conflict_inventory.get(identity[0]),
+                ),
+                serialise=lambda record: json.dumps(
+                    record, separators=(",", ":")
+                ).encode("utf-8"),
+                # The batch already selected this final contender, including
+                # choices that kept a non-canonical stored alias. Comparison roles
+                # may differ when binding it to the canonical predecessor.
+                approved_candidate_bytes=final_bytes,
             )
-        elif not exact_pair:
-            automatic = resolve_result_conflict(
-                current=original_record,
-                candidate=final_record,
-                current_bytes=original_bytes,
-                candidate_bytes=final_bytes,
-            )
-            if accepted_results and accepted_results.get(
-                identity
-            ) == final_bytes.decode("utf-8"):
-                prior = resolve_result_conflict(
-                    current=original_record,
-                    candidate=final_record,
-                    current_bytes=original_bytes,
-                    candidate_bytes=final_bytes,
-                    choice=ConflictChoice.INCOMING,
-                )
-            elif automatic.needs_choice:
-                try:
-                    prior = resolve_result_interactively(
-                        current=original_record,
-                        candidate=final_record,
-                        current_bytes=original_bytes,
-                        candidate_bytes=final_bytes,
-                        model_choices=model_choices,
-                        model_conflicts=conflict_inventory.get(identity[0]),
-                    )
-                except UnresolvedResultConflictError as error:
-                    logger.error("Result collection aborted: %s", error)
-                    return False
-            else:
-                if automatic.selected is ConflictChoice.STORED:
-                    existing[identity] = original_record
-                decisions[:] = [
-                    item for item in decisions if item.evidence.identity != identity
-                ]
-                continue
+        except UnresolvedResultConflictError as error:
+            logger.error("Result collection aborted: %s", error)
+            return False
         decisions[:] = [
             item for item in decisions if item.evidence.identity != identity
         ]
-        if prior.selected is ConflictChoice.STORED:
-            existing[identity] = original_record
-        elif prior.selected is ConflictChoice.INCOMING:
-            decisions.append(
-                resolve_result_conflict(
-                    current=original_record,
-                    candidate=final_record,
-                    current_bytes=original_bytes,
-                    candidate_bytes=final_bytes,
-                    choice=ConflictChoice.INCOMING,
-                )
-            )
+        existing[identity] = winner
+        if decision is not None:
+            decisions.append(decision)
 
     # Check if we got any results
     if not existing:

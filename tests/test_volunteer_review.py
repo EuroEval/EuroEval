@@ -2574,6 +2574,109 @@ def test_show_and_acceptance_allow_raw_records_without_metadata() -> None:
     assert broker_calls
 
 
+@pytest.mark.parametrize("case", ["clean", "corrupt", "rejected", "incomplete"])
+def test_show_validates_mixed_provenance_reuse(case: str) -> None:
+    """Show accepts verified mixed-version reuse and rejects invalid coverage.
+
+    Args:
+        case: Reuse provenance condition to exercise.
+    """
+    api, reviewer, _ = _reviewer(record_count=2)
+    manifest_path = (STAGING, f"volunteer/manifests/{SUBMISSION}.json")
+    manifest = json.loads(api.files[manifest_path])
+    model = t.cast(dict[str, object], manifest["model"])
+    model["revision"] = "main"
+    entries = t.cast(list[dict[str, object]], manifest["results"])
+    own = entries[0]
+    own_record = _record(dataset="dataset-0")
+    own_model = t.cast(dict[str, object], own_record["model_info"])
+    own_model["revision"] = "main"
+    own_bytes = json.dumps(own_record, ensure_ascii=False).encode("utf-8")
+    own_digest = hashlib.sha256(own_bytes).hexdigest()
+    own_path = f"volunteer/submissions/{SUBMISSION}/results/{own_digest}.json"
+    api.files[(STAGING, own_path)] = own_bytes
+    own["digest"] = own_digest
+    own["path"] = own_path
+
+    source = "source-partial"
+    source_record = _record(dataset="dataset-1")
+    source_model = t.cast(dict[str, object], source_record["model_info"])
+    source_model["revision"] = "d" * 40
+    source_library = t.cast(dict[str, object], source_record["eval_library"])
+    source_library["version"] = "17.0.0"
+    source_bytes = json.dumps(source_record, ensure_ascii=False).encode("utf-8")
+    digest = hashlib.sha256(source_bytes).hexdigest()
+    source_path = f"volunteer/submissions/{source}/results/{digest}.json"
+    api.files[(STAGING, source_path)] = (
+        source_bytes[:-1] + b" " if case == "corrupt" else source_bytes
+    )
+    identity = t.cast(str, entries[1]["identity"])
+    source_pointer: dict[str, object] = {
+        "source_submission": source,
+        "issue_number": 12,
+        "verified_contributor": "bob",
+        "euroeval_version": "17.0.0",
+        "path": source_path,
+        "digest": digest,
+        "identity": identity,
+    }
+    model_hash = hashlib.sha256(b"org/model").hexdigest()
+    checkpoint_path = f"volunteer/checkpoints/{model_hash}/{source}/{digest}.json"
+    checkpoint = {
+        **source_pointer,
+        "model_id": "org/model",
+        "language": "da",
+        "worker_version": "1.0.0",
+        "image": "sha256:image",
+        "lease": {},
+        "failed": 0,
+    }
+    checkpoint_bytes = json.dumps(checkpoint, sort_keys=True).encode("utf-8")
+    api.files[(STAGING, checkpoint_path)] = checkpoint_bytes
+    manifest["results"] = [own]
+    manifest["reused_results"] = [source_pointer]
+    expected_scope = t.cast(dict[str, object], manifest["expected_scope"])
+    allowed = t.cast(list[list[str]], expected_scope["allowed_identity_suffix_sets"])
+    manifest["applicable_identity_suffixes"] = allowed[0]
+    manifest["canonical_covered_identity_suffixes"] = []
+    manifest["contributors"] = ["alice", "bob"]
+    checks = t.cast(dict[str, object], manifest["automated_checks"])
+    if case == "incomplete":
+        manifest["reused_results"] = []
+        manifest["applicable_identity_suffixes"] = allowed[0][:1]
+        checks["result_count"] = 1
+    _store_manifest(api=api, manifest=manifest)
+
+    if case == "rejected":
+        decision = json.dumps(
+            {
+                "artifact": "volunteer-review-decision/v1",
+                "submission_id": source,
+                "issue_number": 12,
+                "outcome": "rejected",
+            },
+            sort_keys=True,
+        ).encode("utf-8")
+        decision_digest = hashlib.sha256(decision).hexdigest()
+        api.files[(STAGING, f"volunteer/decisions/{source}/{decision_digest}.json")] = (
+            decision
+        )
+
+    if case != "clean":
+        with pytest.raises(ReviewError):
+            reviewer.show(submission_id=SUBMISSION)
+        return
+
+    report = reviewer.show(submission_id=SUBMISSION)
+    assert len(report.records) == 2
+    assert {record.staged_path for record in report.records} == {own_path, source_path}
+    assert {
+        json.loads(record.content)["eval_library"]["version"]
+        for record in report.records
+    } == {"18.1.0.dev4", "17.0.0"}
+    assert manifest["reused_results"] == [source_pointer]
+
+
 def test_stale_canonical_plan_cannot_be_approved() -> None:
     """Canonical drift after inspection requires a fresh human confirmation."""
     api, reviewer, broker_calls = _reviewer()

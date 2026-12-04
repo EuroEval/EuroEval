@@ -204,6 +204,8 @@ class ActiveLease:
     release_pending: bool = False
     release_reason: str | None = None
     managed_image_digest: str | None = None
+    applicable_identity_suffixes: tuple[str, ...] = ()
+    evaluation_complete: bool = False
 
 
 class StateStore:
@@ -222,6 +224,127 @@ class StateStore:
         self.submission_path = directory / "last-submission.json"
         self.archive_dir = directory / "archive"
         self._lock = threading.RLock()
+
+    def add_record(self, record: EEERecord) -> None:
+        """Durably append one unique evaluation record.
+
+        Raises:
+            RuntimeError: If there is no active lease.
+        """
+        with self._lock:
+            active = self.load_active()
+            if active is None:
+                raise RuntimeError("cannot add a record without an active lease")
+            if any(item.digest == record.digest for item in active.records):
+                return
+            self._write_active_update(
+                active, records=(*active.records, PendingRecord.from_record(record))
+            )
+
+    def _write_active_update(self, active: ActiveLease, **changes: object) -> None:
+        updated = dataclasses.replace(active, **changes)
+        self._atomic_write(self.active_path, _active_dict(updated))
+
+    def _atomic_write(self, path: Path, value: JsonObject) -> None:
+        """Atomic write.
+
+        Args:
+            path:
+                Path.
+            value:
+                Input value being decoded, validated, or serialised.
+        """
+        self.directory.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f".{path.name}.tmp")
+        temporary.write_text(
+            json.dumps(
+                value,
+                ensure_ascii=False,
+                allow_nan=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        os.chmod(temporary, 0o600)
+        with temporary.open("rb") as handle:
+            os.fsync(handle.fileno())
+        temporary.replace(path)
+        os.chmod(path, 0o600)
+
+    def load_active(self) -> ActiveLease | None:
+        """Load the active lease, rejecting malformed or mixed state.
+
+        Returns:
+            The active lease, or ``None`` when no work is in progress.
+
+        Raises:
+            RuntimeError:
+                If the active state is malformed.
+            ValueError:
+                If a stored record is not valid JSON.
+        """
+        if not self.active_path.exists():
+            return None
+        try:
+            raw = json.loads(self.active_path.read_text(encoding="utf-8"))
+            lease = _lease_from_state(raw["lease"])
+            raw_records = raw["records"]
+            if not isinstance(raw_records, list):
+                raise ValueError("records is not a list")
+            records = tuple(_pending_from_dict(item) for item in raw_records)
+            github_login = raw.get("github_login")
+            if github_login is not None and not isinstance(github_login, str):
+                raise ValueError("github_login is malformed")
+            evaluation_failures = raw.get("evaluation_failures", 0)
+            if (
+                not isinstance(evaluation_failures, int)
+                or isinstance(evaluation_failures, bool)
+                or evaluation_failures < 0
+            ):
+                raise ValueError("evaluation_failures is malformed")
+            release_pending = raw.get("release_pending", False)
+            if not isinstance(release_pending, bool):
+                raise ValueError("release_pending is malformed")
+            finalised_submission_id = raw.get("finalised_submission_id")
+            if finalised_submission_id is not None and (
+                not isinstance(finalised_submission_id, str)
+                or not finalised_submission_id
+            ):
+                raise ValueError("finalised_submission_id is malformed")
+            release_reason = raw.get("release_reason")
+            if release_reason is not None and not isinstance(release_reason, str):
+                raise ValueError("release_reason is malformed")
+            suffixes = raw.get("applicable_identity_suffixes", [])
+            evaluation_complete = raw.get("evaluation_complete", False)
+            if not isinstance(suffixes, list) or not all(
+                isinstance(item, str) for item in suffixes
+            ):
+                raise ValueError("applicable_identity_suffixes is malformed")
+            if not isinstance(evaluation_complete, bool):
+                raise ValueError("evaluation_complete is malformed")
+            managed_image_digest = raw.get("managed_image_digest")
+            if managed_image_digest is not None and (
+                not isinstance(managed_image_digest, str) or not managed_image_digest
+            ):
+                raise ValueError("managed_image_digest is malformed")
+            return ActiveLease(
+                lease=lease,
+                records=records,
+                github_login=github_login,
+                finalised_submission_id=finalised_submission_id,
+                evaluation_failures=evaluation_failures,
+                release_pending=release_pending,
+                release_reason=release_reason,
+                managed_image_digest=managed_image_digest,
+                applicable_identity_suffixes=tuple(suffixes),
+                evaluation_complete=evaluation_complete,
+            )
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            raise RuntimeError(
+                f"invalid active worker state: {self.active_path}"
+            ) from error
 
     def archive_active(self) -> None:
         """Move expired or lost work aside before claiming another lease."""
@@ -285,6 +408,18 @@ class StateStore:
             ) from error
         return value if isinstance(value, str) and value else None
 
+    def mark_evaluation_complete(self) -> None:
+        """Mark evaluation complete while retaining records and acknowledgements.
+
+        Raises:
+            RuntimeError: If there is no active lease.
+        """
+        with self._lock:
+            active = self.load_active()
+            if active is None:
+                raise RuntimeError("cannot complete a missing active lease")
+            self._write_active_update(active, evaluation_complete=True)
+
     def mark_finalised(self, submission_id: str) -> None:
         """Persist ordinary finalisation for restart-safe acknowledgement.
 
@@ -310,69 +445,6 @@ class StateStore:
             managed_image_digest=active.managed_image_digest,
         )
 
-    def load_active(self) -> ActiveLease | None:
-        """Load the active lease, rejecting malformed or mixed state.
-
-        Returns:
-            The active lease, or ``None`` when no work is in progress.
-
-        Raises:
-            RuntimeError:
-                If the active state is malformed.
-            ValueError:
-                If a stored record is not valid JSON.
-        """
-        if not self.active_path.exists():
-            return None
-        try:
-            raw = json.loads(self.active_path.read_text(encoding="utf-8"))
-            lease = _lease_from_state(raw["lease"])
-            raw_records = raw["records"]
-            if not isinstance(raw_records, list):
-                raise ValueError("records is not a list")
-            records = tuple(_pending_from_dict(item) for item in raw_records)
-            github_login = raw.get("github_login")
-            if github_login is not None and not isinstance(github_login, str):
-                raise ValueError("github_login is malformed")
-            evaluation_failures = raw.get("evaluation_failures", 0)
-            if (
-                not isinstance(evaluation_failures, int)
-                or isinstance(evaluation_failures, bool)
-                or evaluation_failures < 0
-            ):
-                raise ValueError("evaluation_failures is malformed")
-            release_pending = raw.get("release_pending", False)
-            if not isinstance(release_pending, bool):
-                raise ValueError("release_pending is malformed")
-            finalised_submission_id = raw.get("finalised_submission_id")
-            if finalised_submission_id is not None and (
-                not isinstance(finalised_submission_id, str)
-                or not finalised_submission_id
-            ):
-                raise ValueError("finalised_submission_id is malformed")
-            release_reason = raw.get("release_reason")
-            if release_reason is not None and not isinstance(release_reason, str):
-                raise ValueError("release_reason is malformed")
-            managed_image_digest = raw.get("managed_image_digest")
-            if managed_image_digest is not None and (
-                not isinstance(managed_image_digest, str) or not managed_image_digest
-            ):
-                raise ValueError("managed_image_digest is malformed")
-            return ActiveLease(
-                lease=lease,
-                records=records,
-                github_login=github_login,
-                finalised_submission_id=finalised_submission_id,
-                evaluation_failures=evaluation_failures,
-                release_pending=release_pending,
-                release_reason=release_reason,
-                managed_image_digest=managed_image_digest,
-            )
-        except (OSError, KeyError, TypeError, ValueError) as error:
-            raise RuntimeError(
-                f"invalid active worker state: {self.active_path}"
-            ) from error
-
     def save_active(
         self,
         lease: Lease,
@@ -383,6 +455,8 @@ class StateStore:
         release_pending: bool = False,
         release_reason: str | None = None,
         managed_image_digest: str | None = None,
+        applicable_identity_suffixes: tuple[str, ...] | None = None,
+        evaluation_complete: bool | None = None,
     ) -> None:
         """Atomically save a lease before evaluation or submission starts.
 
@@ -403,6 +477,10 @@ class StateStore:
                 Durable reason to send when retrying a pending release.
             managed_image_digest (optional):
                 Managed container image digest associated with the lease.
+            applicable_identity_suffixes:
+                Planned result identities; omission preserves existing state.
+            evaluation_complete:
+                Whether evaluation is complete; omission preserves existing state.
 
         Raises:
             RuntimeError:
@@ -411,10 +489,18 @@ class StateStore:
         with self._lock:
             previous = self.load_active()
             if previous is not None and previous.lease.lease_id == lease.lease_id:
+                if (
+                    managed_image_digest is not None
+                    and previous.managed_image_digest
+                    not in (None, managed_image_digest)
+                ):
+                    raise RuntimeError("cannot change active managed image provenance")
                 if managed_image_digest is None:
                     managed_image_digest = previous.managed_image_digest
-                elif previous.managed_image_digest not in (None, managed_image_digest):
-                    raise RuntimeError("cannot change active managed image provenance")
+                if applicable_identity_suffixes is None:
+                    applicable_identity_suffixes = previous.applicable_identity_suffixes
+                if evaluation_complete is None:
+                    evaluation_complete = previous.evaluation_complete
             self._atomic_write(
                 self.active_path,
                 _active_dict(
@@ -427,37 +513,11 @@ class StateStore:
                         release_pending=release_pending,
                         release_reason=release_reason,
                         managed_image_digest=managed_image_digest,
+                        applicable_identity_suffixes=applicable_identity_suffixes or (),
+                        evaluation_complete=bool(evaluation_complete),
                     )
                 ),
             )
-
-    def _atomic_write(self, path: Path, value: JsonObject) -> None:
-        """Atomic write.
-
-        Args:
-            path:
-                Path.
-            value:
-                Input value being decoded, validated, or serialised.
-        """
-        self.directory.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.tmp")
-        temporary.write_text(
-            json.dumps(
-                value,
-                ensure_ascii=False,
-                allow_nan=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        os.chmod(temporary, 0o600)
-        with temporary.open("rb") as handle:
-            os.fsync(handle.fileno())
-        temporary.replace(path)
-        os.chmod(path, 0o600)
 
     def mark_release_pending(
         self, *, lease_id: str, github_login: str, reason: str = "worker_failed"
@@ -596,6 +656,20 @@ class StateStore:
         os.chmod(path, 0o600)
         return path
 
+    def save_plan(self, applicable_identity_suffixes: tuple[str, ...]) -> None:
+        """Persist the evaluator's applicable result identity plan.
+
+        Raises:
+            RuntimeError: If there is no active lease.
+        """
+        with self._lock:
+            active = self.load_active()
+            if active is None:
+                raise RuntimeError("cannot save a plan without an active lease")
+            self._write_active_update(
+                active, applicable_identity_suffixes=applicable_identity_suffixes
+            )
+
     def save_records(self, records: tuple[PendingRecord, ...]) -> None:
         """Atomically replace result and acknowledgement state for the lease.
 
@@ -620,6 +694,8 @@ class StateStore:
                 release_pending=active.release_pending,
                 release_reason=active.release_reason,
                 managed_image_digest=active.managed_image_digest,
+                applicable_identity_suffixes=active.applicable_identity_suffixes,
+                evaluation_complete=active.evaluation_complete,
             )
 
     def save_submission_id(self, submission_id: str) -> None:

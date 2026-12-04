@@ -45,6 +45,7 @@ from .result_loading import (
     load_raw_results,
     reset_leaderboard_result_filter,
 )
+from .result_reconciliation import reconcile_final_winner
 
 logger = logging.getLogger(__name__)
 
@@ -351,12 +352,13 @@ def _upload_per_model_files(
     ):
         source = source_bytes.get(identity)
         if source is not None:
-            record, decision = _reconcile_canonical_record(
+            record, decision = reconcile_final_winner(
                 candidate=record,
                 source=source,
                 identity=identity,
                 prior_decisions=input_decisions.get(identity, []),
                 conflict_resolver=conflict_resolver,
+                serialise=lambda value: _serialise_record(record=value),
             )
             if decision is not None:
                 decisions[identity] = decision
@@ -449,67 +451,45 @@ def _capture_local_sources(
     return sources
 
 
-def _reconcile_canonical_record(
+def _select_collision_record(
     *,
+    existing_record: dict[str, t.Any],
     candidate: dict[str, t.Any],
-    source: bytes,
     identity: ResultIdentity,
-    prior_decisions: list[ConflictDecision],
     conflict_resolver: Callable[..., ConflictDecision] | None,
 ) -> tuple[dict[str, t.Any], ConflictDecision | None]:
-    """Reconcile a final input winner against its exact local predecessor.
+    """Select the winner between two processed contenders for one identity.
 
     Args:
-        candidate: Final record selected from processed input contenders.
-        source: Captured canonical predecessor bytes.
-        identity: Record identity.
-        prior_decisions: Earlier explicit contender choices for this identity.
+        existing_record: Current processed winner.
+        candidate: Next processed contender.
+        identity: Shared canonical storage identity.
         conflict_resolver: Optional terminal adapter for unresolved conflicts.
 
     Returns:
-        The final payload and an incoming explicit choice that authorises it.
+        The selected record and any explicit choice evidence.
     """
-    stored = json.loads(source)
+    current_bytes = _serialise_record(record=existing_record)
     candidate_bytes = _serialise_record(record=candidate)
     decision = resolve_result_conflict(
-        current=stored,
+        current=existing_record,
         candidate=candidate,
-        current_bytes=source,
+        current_bytes=current_bytes,
         candidate_bytes=candidate_bytes,
     )
-    if not decision.needs_choice:
-        if decision.selected is ConflictChoice.STORED:
-            return stored, None
-        return candidate, None
-
-    expected = resolve_result_conflict(
-        current=stored,
-        candidate=candidate,
-        current_bytes=source,
-        candidate_bytes=candidate_bytes,
-        choice=ConflictChoice.INCOMING,
-    )
-    for prior in reversed(prior_decisions):
-        if (
-            prior.reason.value == "explicit_choice"
-            and prior.selected is ConflictChoice.INCOMING
-            and prior.evidence == expected.evidence
-        ):
-            decision = prior
-            break
-    else:
+    if decision.needs_choice:
         decision = _resolve_with_adapter(
-            current=stored,
+            current=existing_record,
             candidate=candidate,
-            current_bytes=source,
+            current_bytes=current_bytes,
             candidate_bytes=candidate_bytes,
             identity=identity,
             conflict_resolver=conflict_resolver,
         )
-
-    if decision.selected is ConflictChoice.STORED:
-        return stored, None
-    return candidate, decision
+    selected = (
+        existing_record if decision.selected is ConflictChoice.STORED else candidate
+    )
+    return (selected, decision if decision.reason.value == "explicit_choice" else None)
 
 
 def _resolve_with_adapter(
@@ -602,47 +582,6 @@ def _serialise_record(*, record: dict[str, t.Any]) -> bytes:
     return json.dumps(
         record, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     ).encode("utf-8")
-
-
-def _select_collision_record(
-    *,
-    existing_record: dict[str, t.Any],
-    candidate: dict[str, t.Any],
-    identity: ResultIdentity,
-    conflict_resolver: Callable[..., ConflictDecision] | None,
-) -> tuple[dict[str, t.Any], ConflictDecision | None]:
-    """Select the winner between two processed contenders for one identity.
-
-    Args:
-        existing_record: Current processed winner.
-        candidate: Next processed contender.
-        identity: Shared canonical storage identity.
-        conflict_resolver: Optional terminal adapter for unresolved conflicts.
-
-    Returns:
-        The selected record and any explicit choice evidence.
-    """
-    current_bytes = _serialise_record(record=existing_record)
-    candidate_bytes = _serialise_record(record=candidate)
-    decision = resolve_result_conflict(
-        current=existing_record,
-        candidate=candidate,
-        current_bytes=current_bytes,
-        candidate_bytes=candidate_bytes,
-    )
-    if decision.needs_choice:
-        decision = _resolve_with_adapter(
-            current=existing_record,
-            candidate=candidate,
-            current_bytes=current_bytes,
-            candidate_bytes=candidate_bytes,
-            identity=identity,
-            conflict_resolver=conflict_resolver,
-        )
-    selected = (
-        existing_record if decision.selected is ConflictChoice.STORED else candidate
-    )
-    return (selected, decision if decision.reason.value == "explicit_choice" else None)
 
 
 def _write_record_file(

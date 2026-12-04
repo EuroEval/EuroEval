@@ -6,10 +6,16 @@ from pathlib import Path
 
 import pytest
 from click import ParamType
+from pydantic import ValidationError
 
 from euroeval import __version__
 from euroeval.benchmarker import Benchmarker
-from euroeval.data_models import BenchmarkConfig, BenchmarkConfigParams, BenchmarkResult
+from euroeval.data_models import (
+    BenchmarkConfig,
+    BenchmarkConfigParams,
+    BenchmarkResult,
+    ResultIdentity,
+)
 from euroeval.metrics import HuggingFaceMetric, Metric
 
 
@@ -33,7 +39,16 @@ class TestBenchmarkParametersAreConsistent:
         ) - {"run_with_cli"}
         benchmark_method_params = set(
             inspect.signature(Benchmarker.benchmark).parameters.keys()
-        ) - {"self", "model", "batch_size", "dataset_language", "model_language"}
+        ) - {
+            "self",
+            "model",
+            "batch_size",
+            "dataset_language",
+            "model_language",
+            "completed_identities",
+            "on_plan",
+            "on_result",
+        }
         assert benchmark_config_params == benchmark_method_params
 
     def test_config_params_is_the_same_as_benchmarker_init(self) -> None:
@@ -267,6 +282,22 @@ class TestBenchmarkResult:
         """
         assert BenchmarkResult.from_dict(config) == expected
 
+    def test_identity_matches_result_fields(
+        self, benchmark_result: BenchmarkResult
+    ) -> None:
+        """The public identity property reflects its result record.
+
+        Args:
+            benchmark_result:
+                Result record whose identity is exposed to callers.
+        """
+        assert benchmark_result.identity == ResultIdentity(
+            model=benchmark_result.model,
+            dataset=benchmark_result.dataset,
+            validation_split=benchmark_result.validation_split,
+            few_shot=benchmark_result.few_shot,
+        )
+
     @pytest.mark.parametrize(
         "model", ["synthetic}{model", "x\u0085y", "x\u2028y", "x\u2029y"]
     )
@@ -384,3 +415,77 @@ class TestMetric:
                 Metric supplied to the test.
         """
         assert isinstance(metric, Metric)
+
+
+class TestResultIdentity:
+    """Tests for the public result identity contract."""
+
+    def test_is_frozen(self) -> None:
+        """Identity instances cannot be changed after construction."""
+        identity = ResultIdentity(
+            model="model", dataset="dataset", validation_split=True, few_shot=False
+        )
+        with pytest.raises(ValidationError):
+            setattr(identity, "model", "other")
+
+    @pytest.mark.parametrize(
+        "values",
+        [
+            {
+                "model": "",
+                "dataset": "dataset",
+                "validation_split": None,
+                "few_shot": None,
+            },
+            {
+                "model": "model",
+                "dataset": "",
+                "validation_split": None,
+                "few_shot": None,
+            },
+            {
+                "model": "model",
+                "dataset": "dataset",
+                "validation_split": 1,
+                "few_shot": None,
+            },
+            {
+                "model": "model",
+                "dataset": "dataset",
+                "validation_split": None,
+                "few_shot": "false",
+            },
+            {"model": "model", "dataset": "dataset", "validation_split": None},
+            {
+                "model": "model",
+                "dataset": "dataset",
+                "validation_split": None,
+                "few_shot": None,
+                "extra": True,
+            },
+        ],
+    )
+    def test_rejects_invalid_values(self, values: dict[str, object]) -> None:
+        """Invalid names, flags and field sets are rejected.
+
+        Args:
+            values:
+                Invalid identity fields to validate.
+        """
+        with pytest.raises(ValidationError):
+            ResultIdentity.model_validate(values)
+
+    def test_validation_and_roundtrip(self) -> None:
+        """Valid nullable flags and JSON serialisation preserve identity."""
+        identity = ResultIdentity(
+            model="model@revision#param",
+            dataset="dataset",
+            validation_split=None,
+            few_shot=False,
+        )
+
+        restored = ResultIdentity.model_validate_json(identity.model_dump_json())
+
+        assert restored == identity
+        assert restored.model == "model@revision#param"
+        assert hash(restored) == hash(identity)

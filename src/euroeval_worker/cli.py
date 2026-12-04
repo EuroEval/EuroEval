@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+import os
 from pathlib import Path
 
 from . import __version__
@@ -23,9 +24,9 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = _parser()
     arguments = parser.parse_args(argv)
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
-    )
+    if arguments.non_interactive:
+        os.environ["NO_COLOR"] = "1"
+        os.environ.pop("FORCE_COLOR", None)
     if arguments.gpu_health_check and not arguments.inspect_state:
         return _run_gpu_health_check()
     from .broker import BrokerClient, BrokerError  # noqa: PLC0415
@@ -66,6 +67,7 @@ def main(argv: list[str] | None = None) -> int:
                 state=state,
                 gpu_memory_utilisation=arguments.gpu_memory_utilisation,
                 image_digest=arguments.image_digest,
+                progress_bar=not arguments.non_interactive,
             ).run(once=arguments.once, launcher_managed=arguments.launcher_managed)
             or 0
         )
@@ -107,6 +109,11 @@ def _parser() -> argparse.ArgumentParser:
         "--once", action="store_true", help="Claim at most one piece of work."
     )
     parser.add_argument("--launcher-managed", action="store_true")
+    parser.add_argument(
+        "--non-interactive",
+        action="store_true",
+        help="Disable colour and evaluation progress bars.",
+    )
     parser.add_argument("--image-digest")
     parser.add_argument("--inspect-state", action="store_true")
     parser.add_argument(
