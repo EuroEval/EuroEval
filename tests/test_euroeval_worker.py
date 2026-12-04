@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from euroeval.benchmark_config_factory import prepare_dataset_configs
-from euroeval.data_models import DatasetConfig
+from euroeval.data_models import DatasetConfig, ResultIdentity
 from euroeval.enums import ShotMode
 from euroeval.languages import get_all_languages
 from euroeval_worker import cli, evaluator, hardware, runtime
@@ -3597,7 +3597,12 @@ def test_required_canary_preserves_partial_ordinary_scope(
             return [
                 config.name
                 for config in resolved
-                if json.dumps([config.name, True, True], separators=(",", ":"))
+                if ResultIdentity(
+                    model=LEASE.model_id,
+                    dataset=config.name,
+                    validation_split=True,
+                    few_shot=True,
+                )
                 not in completed
             ]
 

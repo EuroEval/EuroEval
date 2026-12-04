@@ -33,7 +33,16 @@ class TestBenchmarkParametersAreConsistent:
         ) - {"run_with_cli"}
         benchmark_method_params = set(
             inspect.signature(Benchmarker.benchmark).parameters.keys()
-        ) - {"self", "model", "batch_size", "dataset_language", "model_language"}
+        ) - {
+            "self",
+            "model",
+            "batch_size",
+            "dataset_language",
+            "model_language",
+            "completed_identities",
+            "on_plan",
+            "on_result",
+        }
         assert benchmark_config_params == benchmark_method_params
 
     def test_config_params_is_the_same_as_benchmarker_init(self) -> None:

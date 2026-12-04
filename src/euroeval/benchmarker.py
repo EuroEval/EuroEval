@@ -3,7 +3,6 @@
 import collections.abc as c
 import contextlib
 import datetime as dt
-import json
 import logging
 import os
 import re
@@ -32,6 +31,7 @@ from .data_models import (
     BenchmarkConfigParams,
     BenchmarkResult,
     DatasetConfig,
+    ResultIdentity,
     Task,
     get_package_version,
 )
@@ -366,8 +366,8 @@ class Benchmarker:
         vocabulary_size: int | None = None,
         num_parameters: int | None = None,
         served_model: str | None = None,
-        completed_identities: c.Collection[str] | None = None,
-        on_plan: c.Callable[[c.Sequence[str]], None] | None = None,
+        completed_identities: c.Collection[ResultIdentity] | None = None,
+        on_plan: c.Callable[[c.Sequence[ResultIdentity]], None] | None = None,
         on_result: c.Callable[[BenchmarkResult], None] | None = None,
     ) -> c.Sequence[BenchmarkResult]:
         """Benchmarks models on datasets.
@@ -436,11 +436,28 @@ class Benchmarker:
             served_model (optional):
                 Expected served model ID for a typed decision endpoint.
             completed_identities (optional):
-                Result identities already completed by a resumable caller.
+                Collection of ``ResultIdentity`` objects to skip because the caller
+                has already completed those evaluations. Match includes the model,
+                dataset, split and shot mode. This does not load previous results;
+                use ``result.identity`` to collect identities from ``on_result``.
+                Defaults to None, with no additional evaluations skipped.
             on_plan (optional):
-                Callback receiving the pending result identities after planning.
+                User-supplied hook called once for each planned model, before any
+                new evaluations run. Receives a sequence of ``ResultIdentity``
+                objects describing applicable dataset-and-shot-mode evaluations.
+                Normal result-cache filtering has already happened, and the model
+                may already be loaded. Identities in ``completed_identities`` are
+                still included, so resumed progress can retain its original total.
+                Defaults to None, with no hook called. Exceptions from the hook
+                propagate and stop the benchmark after model resource cleanup.
             on_result (optional):
-                Callback invoked after each successfully completed result.
+                User-supplied hook called immediately after each new evaluation
+                completes. Receives its ``BenchmarkResult``, including its
+                ``identity`` property. An evaluation is one dataset in one shot
+                mode, not one sample or the whole benchmark. Includes canary
+                results, but does not replay cached or explicitly skipped results.
+                Defaults to None, with no hook called. Exceptions from the hook
+                propagate and stop the benchmark after model resource cleanup.
             num_iterations (optional):
                 The number of times each model should be evaluated. This is only meant
                 to be used for power users, and scores will not be allowed on the
@@ -502,6 +519,9 @@ class Benchmarker:
             A list of benchmark results.
 
         Raises:
+            TypeError:
+                If ``completed_identities`` contains anything other than
+                ``ResultIdentity`` objects.
             ValueError:
                 If both `task` and `dataset` are specified.
             InvalidModel:
@@ -509,6 +529,12 @@ class Benchmarker:
         """
         if task is not None and dataset is not None:
             raise ValueError("Only one of `task` and `dataset` can be specified.")
+        if completed_identities is not None and any(
+            not isinstance(identity, ResultIdentity)
+            for identity in completed_identities
+        ):
+            raise TypeError("completed_identities must contain ResultIdentity objects")
+        completed = frozenset(completed_identities or ())
 
         # Determine verbose mode
         is_verbose = (
@@ -644,22 +670,28 @@ class Benchmarker:
                 current_results.extend(
                     record for record in cached_results if record not in current_results
                 )
+                model_name = model_config.model_id
+                if model_config.revision != "main":
+                    model_name += f"@{model_config.revision}"
+                if model_config.param is not None:
+                    model_name += f"#{model_config.param}"
+                planned_identities: dict[tuple[ShotMode, str], ResultIdentity] = {}
+                for mode, config in pending_benchmarks:
+                    few_shot_value, validation_split = result_identity_values(
+                        shot_mode=mode,
+                        dataset_config=config,
+                        evaluate_test_split=model_benchmark_config.evaluate_test_split,
+                    )
+                    planned_identities[(mode, config.name)] = ResultIdentity(
+                        model=model_name,
+                        dataset=config.name,
+                        validation_split=validation_split,
+                        few_shot=few_shot_value,
+                    )
                 if on_plan is not None:
                     on_plan(
                         [
-                            json.dumps(
-                                (
-                                    config.name,
-                                    *reversed(
-                                        result_identity_values(
-                                            shot_mode=mode,
-                                            dataset_config=config,
-                                            evaluate_test_split=model_benchmark_config.evaluate_test_split,
-                                        )
-                                    ),
-                                ),
-                                separators=(",", ":"),
-                            )
+                            planned_identities[(mode, config.name)]
                             for mode, config in pending_benchmarks
                             if not (
                                 loaded_model is not None
@@ -670,24 +702,11 @@ class Benchmarker:
                             )
                         ]
                     )
-                if completed_identities:
+                if completed:
                     pending_benchmarks = [
                         item
                         for item in pending_benchmarks
-                        if json.dumps(
-                            (
-                                item[1].name,
-                                *reversed(
-                                    result_identity_values(
-                                        shot_mode=item[0],
-                                        dataset_config=item[1],
-                                        evaluate_test_split=model_benchmark_config.evaluate_test_split,
-                                    )
-                                ),
-                            ),
-                            separators=(",", ":"),
-                        )
-                        not in completed_identities
+                        if planned_identities[(item[0], item[1].name)] not in completed
                     ]
                 total_benchmarks += len(pending_benchmarks)
                 if load_error is not None:

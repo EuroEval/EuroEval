@@ -1,11 +1,12 @@
 """Adapter from broker leases to the existing EuroEval evaluator."""
 
+import json
 import os
 import typing as t
 from pathlib import Path
 
 from euroeval.benchmarker import Benchmarker
-from euroeval.data_models import BenchmarkResult, DatasetConfig
+from euroeval.data_models import BenchmarkResult, DatasetConfig, ResultIdentity
 from euroeval.dataset_configs import get_all_dataset_configs
 from euroeval.eee_utils import benchmark_result_to_eee_dict
 from euroeval.enums import ShotMode
@@ -161,6 +162,20 @@ class EuroEvalEvaluator(Evaluator):
         )
         records: list[EEERecord] = []
         checkpointed_results: set[int] = set()
+        completed_results: set[ResultIdentity] | None = (
+            set() if completed_identities is not None else None
+        )
+        if completed_results is not None:
+            for raw in completed_identities or ():
+                dataset_name, validation_split, few_shot = json.loads(raw)
+                completed_results.add(
+                    ResultIdentity(
+                        model=lease.model_id,
+                        dataset=dataset_name,
+                        validation_split=validation_split,
+                        few_shot=few_shot,
+                    )
+                )
         output_path.parent.mkdir(parents=True, exist_ok=True)
         with output_path.open("a", encoding="utf-8") as handle:
 
@@ -180,6 +195,28 @@ class EuroEvalEvaluator(Evaluator):
                 if on_result is not None:
                     on_result(record)
 
+            def report_plan(identities: t.Sequence[ResultIdentity]) -> None:
+                """Adapt public identities to the durable volunteer protocol.
+
+                Args:
+                    identities:
+                        Applicable identities for the leased model.
+                """
+                if on_plan is not None:
+                    on_plan(
+                        [
+                            json.dumps(
+                                [
+                                    identity.dataset,
+                                    identity.validation_split,
+                                    identity.few_shot,
+                                ],
+                                separators=(",", ":"),
+                            )
+                            for identity in identities
+                        ]
+                    )
+
             results = benchmarker.benchmark(
                 model=lease.model_id,
                 task=None,
@@ -194,8 +231,8 @@ class EuroEvalEvaluator(Evaluator):
                 few_shot=ShotMode.AUTO,
                 force=True,
                 raise_errors=True,
-                completed_identities=completed_identities,
-                on_plan=on_plan,
+                completed_identities=completed_results,
+                on_plan=report_plan if on_plan is not None else None,
                 on_result=checkpoint,
             )
             # Keep compatibility with benchmarker implementations that return cached
@@ -221,7 +258,7 @@ class EuroEvalEvaluator(Evaluator):
                         few_shot=ShotMode.AUTO,
                         force=True,
                         raise_errors=True,
-                        completed_identities=completed_identities,
+                        completed_identities=completed_results,
                         on_result=checkpoint,
                     )
                     for result in canary_results:
