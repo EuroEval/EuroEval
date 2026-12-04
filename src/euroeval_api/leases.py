@@ -25,6 +25,7 @@ class LeaseScope(t.TypedDict):
     identity_suffixes: t.NotRequired[list[str]]
     original_identity_suffix_sets: t.NotRequired[list[list[str]]]
     covered_identity_suffixes: t.NotRequired[list[str]]
+    covered_records: t.NotRequired[list[dict[str, object]]]
     count: t.NotRequired[int]
 
 
@@ -49,6 +50,7 @@ class Lease(state.LeaseRecord):
     released: t.NotRequired[bool]
     result_count: t.NotRequired[int]
     contamination_canary: t.NotRequired[dict[str, object]]
+    applicable_identity_suffixes: t.NotRequired[list[str]]
 
 
 async def require_live_lease(redis: Redis, lease_id: str, contributor: str) -> Lease:

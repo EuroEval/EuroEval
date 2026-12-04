@@ -18,6 +18,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
 
+from . import progress
 from .auth import authenticate, enforce_rate_limit
 from .canary import reserve_canary
 from .coverage import narrow_coverage
@@ -89,6 +90,9 @@ async def claim(request: Request) -> JSONResponse:
     started = time.monotonic()
     identity = await authenticate(request=request)
     redis = await get_redis(request=request)
+    await progress.reconcile_pending_progress(
+        http=get_http(request=request), redis=redis, identity=identity
+    )
     await enforce_rate_limit(
         redis=redis,
         key=f"euroeval:worker:limit:claim:{identity['hash']}",
@@ -882,6 +886,7 @@ class _Claim:
                     "original_identity_suffix_sets"
                 ],
                 "covered_identity_suffixes": coverage["covered_identity_suffixes"],
+                "covered_records": coverage["covered_records"],
                 "task_groups": trusted["task_groups"][:],
                 "warnings": trusted["warnings"][:],
             },

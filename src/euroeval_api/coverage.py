@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import re
 import typing as t
 from urllib.parse import quote
@@ -13,7 +14,9 @@ import httpx
 from fastapi import HTTPException
 from huggingface_hub import HfApi
 
+from . import markers
 from .dependencies import require_env
+from .github import GitHub
 from .policy import TrustedScope
 
 OBJECT_LIMIT_BYTES = 1_048_576
@@ -29,36 +32,6 @@ class Coverage(t.TypedDict):
     original_identity_suffix_sets: list[list[str]]
     covered_identity_suffixes: list[str]
     covered_records: list[dict[str, object]]
-
-
-def _compare_version(left: str, right: str) -> int | None:
-    """Compare versions using the canonical restricted EuroEval grammar.
-
-    Returns:
-        Ordering value, or ``None`` for an invalid version.
-    """
-    pattern = re.compile(r"^(\d+(?:\.\d+)*)(?:(a|b|rc|\.dev)(\d*))?$", re.IGNORECASE)
-
-    def parse(value: str) -> list[int] | None:
-        value = value[:-4] + ".dev0" if value.endswith(".dev") else value
-        match = pattern.fullmatch(value)
-        if match is None:
-            return None
-        phase = (match.group(2) or "").lower()
-        stage = {".dev": -4, "a": -3, "b": -2, "rc": -1, "": 0}[phase]
-        return [
-            *(int(part) for part in match.group(1).split(".")),
-            stage,
-            int(match.group(3) or 0),
-        ]
-
-    first, second = parse(left), parse(right)
-    if first is None or second is None:
-        return None
-    width = max(len(first), len(second))
-    first.extend([0] * (width - len(first)))
-    second.extend([0] * (width - len(second)))
-    return (first > second) - (first < second)
 
 
 async def narrow_coverage(
@@ -134,9 +107,7 @@ async def narrow_coverage(
             status_code=503, detail="Canonical coverage unavailable"
         ) from error
     original = [list(group) for group in scope["allowed_identity_suffix_sets"]]
-    narrowed = [
-        list(group) for group in original if not all(item in covered for item in group)
-    ]
+    narrowed = [list(group) for group in original]
     return {
         "allowed_identity_suffix_sets": narrowed,
         "original_identity_suffix_sets": original,
@@ -291,9 +262,19 @@ async def _read_bounded(response: httpx.Response) -> bytes:
 async def _staged_records(
     *, http: httpx.AsyncClient, model_id: str, suffixes: list[str]
 ) -> list[tuple[str, dict[str, object]]]:
-    """Discover and verify this model's durable staged checkpoints."""
-    token = require_env(name="HF_TOKEN")
-    bucket = require_env(name="HF_STAGING_BUCKET")
+    """Verify model-scoped checkpoint pointers without full maintainer review.
+
+    Args:
+        http: Authenticated provider client.
+        model_id: Requested model, using main without revision-based filtering.
+        suffixes: Current applicable identity alternatives.
+
+    Returns:
+        Distinct ordinary identities with verified bytes and producer provenance.
+    """
+    if not os.getenv("HF_STAGING_BUCKET"):
+        return []
+    bucket, token = require_env(name="HF_STAGING_BUCKET"), require_env(name="HF_TOKEN")
     prefix = f"volunteer/checkpoints/{hashlib.sha256(model_id.encode()).hexdigest()}"
     api = HfApi(endpoint="https://huggingface.co", token=token)
     files = await asyncio.to_thread(
@@ -301,71 +282,173 @@ async def _staged_records(
             api.list_bucket_tree(bucket_id=bucket, prefix=prefix, recursive=True)
         )
     )
-    paths = [getattr(item, "path", None) for item in files]
-    if any(not isinstance(path, str) or ".." in path.split("/") for path in paths):
-        raise _CoverageError("Unsafe checkpoint listing")
-    expected = {suffix: _identity(suffix) for suffix in suffixes}
-    result: list[tuple[str, dict[str, object]]] = []
-    seen: set[str] = set()
-    for path in paths:
-        if not path.endswith(".json") or path.count("/") != 4:
-            continue
-        try:
-            response = await http.get(
-                f"https://huggingface.co/buckets/{bucket}/resolve/{quote(path, safe='/')}",
-                headers={"authorization": f"Bearer {token}"},
-                follow_redirects=True,
-            )
+    semaphore = asyncio.Semaphore(COVERAGE_PARALLELISM)
+    rejections: dict[tuple[str, int], asyncio.Task[bool]] = {}
+
+    async def read(path: str) -> bytes:
+        """Read bounded private evidence using server-owned paths.
+
+        Args:
+            path: Validated object path.
+
+        Returns:
+            Exact UTF-8 object bytes.
+
+        """
+        async with http.stream(
+            "GET",
+            f"https://huggingface.co/buckets/{bucket}/resolve/{quote(path, safe='/')}",
+            headers={"authorization": f"Bearer {token}"},
+            follow_redirects=True,
+        ) as response:
             response.raise_for_status()
-            checkpoint = response.json()
-            if not isinstance(checkpoint, dict):
-                continue
-            source = path.split("/")[3]
-            digest = path.rsplit("/", 1)[1][:-5]
-            if hashlib.sha256(response.content).hexdigest() == "":
-                continue
-            record_path = checkpoint.get("path")
-            if (
-                checkpoint.get("model_id") != model_id
-                or checkpoint.get("digest") != digest
-                or checkpoint.get("identity") not in suffixes
-                or not isinstance(record_path, str)
-                or record_path.startswith("/")
-                or ".." in record_path.split("/")
-                or not record_path.startswith("volunteer/submissions/")
-            ):
-                continue
-            suffix = checkpoint["identity"]
-            if suffix in seen:
-                continue
-            result_response = await http.get(
-                f"https://huggingface.co/buckets/{bucket}/resolve/{quote(record_path, safe='/')}",
-                headers={"authorization": f"Bearer {token}"},
-                follow_redirects=True,
-            )
-            result_response.raise_for_status()
-            raw = result_response.content
-            if hashlib.sha256(raw).hexdigest() != digest:
-                continue
-            record = json.loads(raw)
-            if not _valid_staged_result(record, model_id, expected[suffix]):
-                continue
-            result.append(
-                (
-                    suffix,
-                    {**checkpoint, "source_submission": source, "identity": suffix},
+            return await _read_bounded(response)
+
+    async def rejected(source: str, number: int) -> bool:
+        """Check both durable rejection decisions and current signed issue state.
+
+        Args:
+            source: Original producing submission.
+            number: Source evaluation request.
+
+        Returns:
+            Whether the source is rejected or cannot be trusted for reuse.
+        """
+        issue = await GitHub(http=http).get_issue(number=number)
+        marker = markers.parse_volunteer_marker(body=issue["body"])
+        if (
+            marker is None
+            or not markers.verify_volunteer_marker(issue_number=number, marker=marker)
+            or markers.extract_model_id(title=issue["title"], body=issue["body"])
+            != model_id
+        ):
+            return True
+        if any(
+            item["submission_id"] == source and item["status"] == "rejected"
+            for item in marker.get("submissions", [])
+        ):
+            return True
+        decision_prefix = f"volunteer/decisions/{source}"
+        decisions = await asyncio.to_thread(
+            lambda: list(
+                api.list_bucket_tree(
+                    bucket_id=bucket, prefix=decision_prefix, recursive=True
                 )
             )
-            seen.add(suffix)
-        except (httpx.HTTPError, ValueError, TypeError, KeyError):
-            continue
-    return result
+        )
+        for item in decisions:
+            path = getattr(item, "path", "")
+            if not (
+                path == decision_prefix + ".json"
+                or path.startswith(decision_prefix + "/")
+            ) or not path.endswith(".json"):
+                continue
+            raw = await read(path)
+            if (
+                path != decision_prefix + ".json"
+                and path.rsplit("/", 1)[1] != hashlib.sha256(raw).hexdigest() + ".json"
+            ):
+                return True
+            decision = json.loads(raw)
+            if (
+                not isinstance(decision, dict)
+                or decision.get("submission_id") != source
+                or decision.get("issue_number") != number
+                or decision.get("artifact") != "volunteer-review-decision/v1"
+            ):
+                return True
+            if decision.get("outcome") == "rejected":
+                return True
+        return False
+
+    async def check(path: str) -> tuple[str, dict[str, object]] | None:
+        """Validate one immutable checkpoint and its exact referenced result.
+
+        Args:
+            path: Listed checkpoint path.
+
+        Returns:
+            Verified reference, or none when this checkpoint is unusable.
+        """
+        async with semaphore:
+            try:
+                parts = path.split("/")
+                if (
+                    len(parts) != 5
+                    or "/".join(parts[:3]) != prefix
+                    or any(part in {"", ".", ".."} for part in parts)
+                    or "\\" in path
+                ):
+                    return None
+                source, digest = parts[3], parts[4].removesuffix(".json")
+                if not re.fullmatch(r"[0-9a-f]{64}", digest):
+                    return None
+                checkpoint = json.loads(await read(path))
+                if not isinstance(checkpoint, dict):
+                    return None
+                identity = checkpoint.get("identity")
+                if not isinstance(identity, str):
+                    return None
+                full = json.loads(identity)
+                if not isinstance(full, list) or len(full) != 4 or full[0] != model_id:
+                    return None
+                suffix = json.dumps(full[1:], separators=(",", ":"), ensure_ascii=False)
+                record_path = f"volunteer/submissions/{source}/results/{digest}.json"
+                number = checkpoint.get("issue_number")
+                if (
+                    checkpoint.get("path") != record_path
+                    or checkpoint.get("digest") != digest
+                    or checkpoint.get("model_id") != model_id
+                    or suffix not in suffixes
+                    or str(full[1]).startswith("contamination-canary")
+                    or not isinstance(number, int)
+                    or isinstance(number, bool)
+                    or not isinstance(checkpoint.get("verified_contributor"), str)
+                    or not checkpoint["verified_contributor"]
+                ):
+                    return None
+                key = (source, number)
+                if key not in rejections:
+                    rejections[key] = asyncio.create_task(rejected(source, number))
+                if await rejections[key]:
+                    return None
+                raw = await read(record_path)
+                if hashlib.sha256(
+                    raw
+                ).hexdigest() != digest or not _valid_staged_result(
+                    json.loads(raw), model_id, _identity(suffix)
+                ):
+                    return None
+                return suffix, {**checkpoint, "source_submission": source}
+            except (httpx.HTTPError, ValueError, TypeError, KeyError, HTTPException):
+                return None
+
+    paths = [
+        getattr(item, "path", "")
+        for item in files
+        if getattr(item, "type", "file") == "file"
+    ]
+    found = await asyncio.gather(*(check(path) for path in paths))
+    unique = {}
+    for value in found:
+        if value is not None:
+            unique.setdefault(value[0], value)
+    return list(unique.values())
 
 
 def _valid_staged_result(
     record: object, model_id: str, identity: tuple[str, bool | None, bool | None]
 ) -> bool:
-    """Check staged result identity and supported persisted schema."""
+    """Check staged result identity and supported persisted schema.
+
+    Args:
+        record: Decoded result object.
+        model_id: Requested model.
+        identity: Expected dataset, split and shot identity.
+
+    Returns:
+        Whether the persisted structure and identity are reusable.
+    """
     if not isinstance(record, dict) or record.get("schema_version") not in {
         "0.2.1",
         "0.3.0",
@@ -379,7 +462,13 @@ def _valid_staged_result(
         or library.get("name") != "euroeval"
     ):
         return False
-    if not isinstance(details, dict):
+    if (
+        not isinstance(details, dict)
+        or not isinstance(library.get("version"), str)
+        or not library["version"]
+        or not isinstance(record.get("evaluation_results"), list)
+        or not record["evaluation_results"]
+    ):
         return False
     aliases = [
         model.get("id"),

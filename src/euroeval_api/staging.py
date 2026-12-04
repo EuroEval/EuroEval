@@ -1,11 +1,11 @@
 """Upload volunteer staging records to a verified private Hugging Face bucket."""
 
 import asyncio
+import collections.abc as c
 import hashlib
 import json
 import re
 import time
-import typing as t
 
 import httpx
 from fastapi import HTTPException
@@ -19,7 +19,9 @@ _bucket_cache: dict[str, tuple[bool, float]] = {}
 
 
 async def upload_checkpoint(
-    http: httpx.AsyncClient, lease: dict[str, t.Any], entry: dict[str, t.Any]
+    http: httpx.AsyncClient,
+    lease: c.Mapping[str, object],
+    entry: c.Mapping[str, object],
 ) -> None:
     """Persist immutable provenance for an already uploaded submission record.
 
@@ -48,7 +50,7 @@ async def upload_checkpoint(
         "euroeval_version": lease.get("euroeval_version"),
         "worker_version": lease.get("worker_version"),
         "image": lease.get("image_digest"),
-        "hardware": lease.get("hardware"),
+        "lease": dict(lease),
     }
     checkpoint = hashlib.sha256(model_id.encode()).hexdigest()
     lease_id = lease.get("lease_id")

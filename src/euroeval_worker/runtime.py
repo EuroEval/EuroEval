@@ -767,6 +767,14 @@ class Worker:
                         f"cannot safely evaluate on the leased GPU: {error}"
                     ) from error
                 heartbeat.start()
+                if active is not None and active.records:
+                    self._submit_records(
+                        credential=self._credential,
+                        lease=lease,
+                        records=active.records,
+                        heartbeat=heartbeat,
+                    )
+                    active = self.state.load_active()
                 output = self.state.directory / "results" / f"{lease.lease_id}.jsonl"
                 corpus_path = self._canary_corpus_path(lease=lease)
                 with (
@@ -814,7 +822,9 @@ class Worker:
                             heartbeat.check()
 
                         completed_identities = set(
-                            active.applicable_identity_suffixes if active else ()
+                            lease.expected_scope.covered_identity_suffixes
+                            if lease.expected_scope is not None
+                            else ()
                         )
                         if active is not None:
                             completed_identities.update(
@@ -857,8 +867,18 @@ class Worker:
                         self.state.mark_evaluation_complete()
                 heartbeat.check()
                 try:
-                    records = self._durable_records(active=active, evaluated=evaluated)
-                    self.state.save_records(records)
+                    if streamed:
+                        latest = self.state.load_active()
+                        if latest is None:
+                            raise RuntimeError(
+                                "active lease disappeared during evaluation"
+                            )
+                        records = latest.records
+                    else:
+                        records = self._durable_records(
+                            active=active, evaluated=evaluated
+                        )
+                        self.state.mark_evaluation_complete()
                 except RuntimeError:
                     self.client.release(
                         credential=self._credential,
@@ -1082,8 +1102,23 @@ class Worker:
         auth_attempted = False
         for attempt in range(self._max_submission_attempts):
             try:
-                self.client.submit_result(
-                    credential=self._credential, lease=lease, result=record
+                latest = self.state.load_active()
+                submit_kwargs: dict[str, object] = {
+                    "credential": self._credential,
+                    "lease": lease,
+                    "result": record,
+                }
+                if (
+                    latest is not None
+                    and latest.applicable_identity_suffixes
+                    and "applicable_identity_suffixes"
+                    in inspect.signature(self.client.submit_result).parameters
+                ):
+                    submit_kwargs["applicable_identity_suffixes"] = (
+                        latest.applicable_identity_suffixes
+                    )
+                t.cast(c.Callable[..., None], self.client.submit_result)(
+                    **submit_kwargs
                 )
                 return
             except BrokerError as error:

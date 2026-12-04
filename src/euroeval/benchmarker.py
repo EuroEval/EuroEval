@@ -650,10 +650,12 @@ class Benchmarker:
                             json.dumps(
                                 (
                                     config.name,
-                                    *result_identity_values(
-                                        shot_mode=mode,
-                                        dataset_config=config,
-                                        evaluate_test_split=model_benchmark_config.evaluate_test_split,
+                                    *reversed(
+                                        result_identity_values(
+                                            shot_mode=mode,
+                                            dataset_config=config,
+                                            evaluate_test_split=model_benchmark_config.evaluate_test_split,
+                                        )
                                     ),
                                 ),
                                 separators=(",", ":"),
@@ -675,10 +677,12 @@ class Benchmarker:
                         if json.dumps(
                             (
                                 item[1].name,
-                                *result_identity_values(
-                                    shot_mode=item[0],
-                                    dataset_config=item[1],
-                                    evaluate_test_split=model_benchmark_config.evaluate_test_split,
+                                *reversed(
+                                    result_identity_values(
+                                        shot_mode=item[0],
+                                        dataset_config=item[1],
+                                        evaluate_test_split=model_benchmark_config.evaluate_test_split,
+                                    )
                                 ),
                             ),
                             separators=(",", ":"),

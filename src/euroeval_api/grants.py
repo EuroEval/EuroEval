@@ -326,7 +326,10 @@ class UserGrants:
         hash_value = identity["hash"]
         grant_key = f"{_PREFIX}{hash_value}"
         op_key = hashlib.sha256(progress_key.encode()).hexdigest()
-        pending_key = f"{grant_key}:progress:{issue_number}:{op_key}"
+        contributor_key = identity["contributor"].casefold()
+        pending_key = (
+            f"{_PREFIX}progress-comment:{contributor_key}:{issue_number}:{op_key}"
+        )
         marker = f"<!-- euroeval-progress:{op_key} -->"
 
         async def history(access: str) -> list[dict[str, object]]:
@@ -448,7 +451,7 @@ class UserGrants:
                         )
                     else:
                         response = await self.http.patch(
-                            f"{url}/{target.get('id')}",
+                            f"https://api.github.com/repos/EuroEval/EuroEval/issues/comments/{target.get('id')}",
                             headers={
                                 "accept": "application/vnd.github+json",
                                 "authorization": f"Bearer {grant['access']}",
