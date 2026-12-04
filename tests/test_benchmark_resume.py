@@ -1,6 +1,7 @@
 """Public-interface tests for resuming benchmark evaluations."""
 
 from collections.abc import Callable, Generator, Sequence
+from copy import copy
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
@@ -16,6 +17,7 @@ from euroeval.data_models import (
     ResultIdentity,
 )
 from euroeval.enums import GenerativeType, ModelType, ShotMode
+from euroeval.tasks import CONTAMINATION_DETECTION
 
 
 class FakeModel:
@@ -208,6 +210,82 @@ def run_benchmark(
     )
 
 
+def test_canary_plan_matches_results_and_completed_identity_skips_it(
+    benchmarker: tuple[Benchmarker, list[FakeModel]],
+    dataset_config: DatasetConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Canary identities use their emitted name and absent split/shot flags.
+
+    Args:
+        benchmarker:
+            Runner with a local execution adapter.
+        dataset_config:
+            Configuration supplying the evaluated language.
+        monkeypatch:
+            Pytest fixture replacing the private corpus provider.
+    """
+    runner, _ = benchmarker
+    canary = DatasetConfig(
+        task=CONTAMINATION_DETECTION,
+        languages=dataset_config.languages,
+        name="custom-canary",
+    )
+
+    def missing_corpus(**kwargs: object) -> None:
+        """Model an unavailable private corpus without accessing the network.
+
+        Args:
+            **kwargs:
+                Cache settings passed to the corpus provider.
+
+        Raises:
+            FileNotFoundError:
+                The fixture deliberately has no private corpus.
+        """
+        raise FileNotFoundError("No fixture corpus")
+
+    monkeypatch.setattr(benchmarker_module, "load_canary_prompts", missing_corpus)
+    planned: list[ResultIdentity] = []
+    reported: list[BenchmarkResult] = []
+    results = runner.benchmark(
+        model="model-a@revision-x#adapter",
+        dataset=[canary],
+        language="da",
+        few_shot=ShotMode.AUTO,
+        generative_type=GenerativeType.INSTRUCTION_TUNED,
+        force=True,
+        on_plan=planned.extend,
+        on_result=reported.append,
+    )
+    expected = ResultIdentity(
+        model="model-a@revision-x#adapter",
+        dataset="contamination-canary-da",
+        validation_split=None,
+        few_shot=None,
+    )
+    assert planned == [expected]
+    assert [result.identity for result in results] == [expected]
+    assert [result.identity for result in reported] == [expected]
+
+    resumed_plan: list[ResultIdentity] = []
+    resumed_results: list[BenchmarkResult] = []
+    resumed = runner.benchmark(
+        model="model-a@revision-x#adapter",
+        dataset=[canary],
+        language="da",
+        few_shot=ShotMode.AUTO,
+        generative_type=GenerativeType.INSTRUCTION_TUNED,
+        force=True,
+        completed_identities={result.identity for result in results},
+        on_plan=resumed_plan.extend,
+        on_result=resumed_results.append,
+    )
+    assert resumed == []
+    assert resumed_plan == [expected]
+    assert resumed_results == []
+
+
 def test_completed_model_does_not_skip_other_models(
     benchmarker: tuple[Benchmarker, list[FakeModel]], dataset_config: DatasetConfig
 ) -> None:
@@ -351,14 +429,9 @@ def test_plan_preserves_not_applicable_identity_flags(
             Whether the task always uses zero-shot evaluation.
     """
     runner, _ = benchmarker
-    configured = dataset_config.model_copy(
-        update={
-            "val_split": None if without_validation else dataset_config.val_split,
-            "task": dataset_config.task.model_copy(
-                update={"requires_zero_shot": forced_zero_shot}
-            ),
-        }
-    )
+    configured = copy(dataset_config)
+    configured.val_split = None if without_validation else dataset_config.val_split
+    configured.task = replace(dataset_config.task, requires_zero_shot=forced_zero_shot)
     planned: list[ResultIdentity] = []
     results = run_benchmark(runner, configured, on_plan=planned.extend)
 

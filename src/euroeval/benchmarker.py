@@ -682,9 +682,19 @@ class Benchmarker:
                         dataset_config=config,
                         evaluate_test_split=model_benchmark_config.evaluate_test_split,
                     )
+                    dataset_name = config.name
+                    if self._is_canary_dataset(config):
+                        languages = model_benchmark_config.languages
+                        dataset_name = (
+                            f"{CANARY_RESULT_DATASET}-{languages[0].code}"
+                            if len(languages) == 1
+                            else CANARY_RESULT_DATASET
+                        )
+                        few_shot_value = None
+                        validation_split = None
                     planned_identities[(mode, config.name)] = ResultIdentity(
                         model=model_name,
-                        dataset=config.name,
+                        dataset=dataset_name,
                         validation_split=validation_split,
                         few_shot=few_shot_value,
                     )
