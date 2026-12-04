@@ -80,9 +80,15 @@ export function createResultsWorkflow({
   let closed = false;
   let actionSignal;
   let ownedPipeline = false;
+  let adoptedPipeline = null;
+  let completedAdoption = null;
+  const decisionJournal = resolve(project, ".pi/euroeval-results/review-decision.pending.json");
+  let prepared = false;
   let ownedSession = false;
   let decisionUncertain = false;
   let attempt = null;
+  let workRevision = 0;
+  let attemptWorkRevision = -1;
   let reviewListed = false;
   let pausedPipelineStopped = false;
   let exclusionHarvestWritten = false;
@@ -158,25 +164,141 @@ export function createResultsWorkflow({
       );
   }
 
-  async function pipelineActive() {
-    const result = await command("pgrep", [
-      "-fl",
-      "collect_evaluation_results.py|make (force-)?leaderboards|generate_leaderboards.py",
-    ]);
-    if (result.code === 1) return [];
-    if (result.code !== 0)
-      throw new Error(
-        `Could not safely inspect active collection processes: ${result.stderr}`,
-      );
-    return result.stdout
-      .split("\n")
-      .filter(Boolean)
-      .filter(
-        (line) => !line.includes("workflow.mjs") && !line.includes("run.mjs"),
-      );
+  async function runtime(args) {
+    const result = await checked("uv", ["run", "python", "-m", "leaderboards.collection_runtime", ...args]);
+    try {
+      return JSON.parse(result.stdout);
+    } catch {
+      throw new Error("Collection runtime returned invalid JSON.");
+    }
+  }
+
+  async function processSnapshot() {
+    const result = await checked("ps", ["-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "tpgid=", "-o", "tty=", "-o", "lstart=", "-o", "command="]);
+    return result.stdout.split("\n").flatMap((line) => {
+      const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(\S+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.+)$/);
+      return match ? [{ pid: match[1], ppid: match[2], pgid: match[3], tpgid: match[4], tty: match[5], start: match[6], command: match[7] }] : [];
+    });
+  }
+
+  function terminalName(value) {
+    return value.replace(/^\/dev\//, "").replace(/^tty/, "");
+  }
+
+  async function initialPrompt(pane) {
+    const cursor = await checked("tmux", ["display-message", "-p", "-t", pane, "#{cursor_y}|#{cursor_x}|#{pane_current_path}|#{pane_pid}|#{pane_tty}"]);
+    const output = await checked("tmux", ["capture-pane", "-p", "-t", pane]);
+    const [y, x, cwd, shellPid, tty] = cursor.stdout.trim().split("|");
+    const lines = cleanOutput(output.stdout).split("\n");
+    if (!/^\d+$/.test(y) || !/^\d+$/.test(x) || !/^\d+$/.test(shellPid)) return null;
+    if (cwd !== project || lines.slice(Number(y) + 1).some((line) => line.trim())) return null;
+    const current = lines.slice(0, Number(y) + 1).map((line) => line.trimEnd()).join("").trimEnd();
+    if (!current.endsWith("Review volunteer submissions before continuing with leaderboard generation? [y/N]:") && !current.endsWith("External volunteer review complete? [y/N]:")) return null;
+    if (Number(x) < (lines[Number(y)]?.trimEnd().length ?? 0)) return null;
+    return { token: token(output.stdout + cursor.stdout), shellPid, tty };
+  }
+
+  async function recoverLegacyPreflight() {
+    const panes = await command("tmux", ["list-panes", "-a", "-F", "#{pane_id}|#{pane_current_path}|#{pane_pid}|#{pane_tty}"]);
+    if (panes.code !== 0) return false;
+    const before = await processSnapshot();
+    const collectors = before.filter((item) => /(?:^|\/)python(?:[\d.]+)?\s+/.test(item.command) && /(?:^|\s)(?:\S+\/)?src\/scripts\/collect_evaluation_results\.py(?:\s+--(?:force|no-colour|local-review))*\s*$/.test(item.command));
+    const leaves = collectors.filter((item) => !collectors.some((child) => child.ppid === item.pid));
+    if (leaves.length !== 1) return false;
+    const collector = leaves[0];
+    let supervisor = collector;
+    while (collectors.some((item) => item.pid === supervisor.ppid)) supervisor = collectors.find((item) => item.pid === supervisor.ppid);
+    const uv = before.find((item) => item.pid === supervisor.ppid && /(?:^|\/)uv\s+run\s+python\s+/.test(item.command));
+    const make = uv && before.find((item) => item.pid === uv.ppid && /(?:^|\/)(?:gnu)?make\s+(?:force-)?leaderboards\s*$/.test(item.command));
+    const shell = make && before.find((item) => item.pid === make.ppid && SHELLS.has(item.command.split(/\s/)[0].split("/").at(-1).replace(/^-/, "")));
+    if (!shell || collector.pgid !== make.pgid || uv.pgid !== make.pgid || shell.tpgid !== make.pgid || shell.pgid === make.pgid) return false;
+    if (before.some((item) => item.ppid === shell.pid && item.pid !== make.pid)) return false;
+    const pane = panes.stdout.split("\n").map((line) => line.split("|")).find((parts) => parts[1] === project && parts[2] === shell.pid && terminalName(parts[3] ?? "") === terminalName(collector.tty));
+    if (!pane) return false;
+    const original = await initialPrompt(pane[0]);
+    if (!original || original.shellPid !== shell.pid || terminalName(original.tty) !== terminalName(collector.tty)) return false;
+    const latest = await processSnapshot();
+    for (const prior of [shell, make, uv, ...collectors]) {
+      const now = latest.find((item) => item.pid === prior.pid);
+      if (!now || JSON.stringify(now) !== JSON.stringify(prior)) return false;
+    }
+    const current = await initialPrompt(pane[0]);
+    if (!current || current.token !== original.token) return false;
+    await checked("tmux", ["send-keys", "-t", pane[0], "C-c"]);
+    const deadline = Date.now() + 5000;
+    do {
+      const remaining = await processSnapshot();
+      const now = remaining.find((item) => item.pid === shell.pid && item.start === shell.start);
+      if (now && now.pgid === now.tpgid && !remaining.some((item) => item.pgid === make.pgid || item.ppid === shell.pid)) {
+        findings.push("Recovered an existing pipeline at its initial volunteer-review prompt; staged results and the original tmux session were preserved.");
+        return true;
+      }
+      await delay(100);
+    } while (Date.now() < deadline);
+    throw new Error("Initial preflight was interrupted but its process family has not stopped; no writer or replacement was started.");
+  }
+
+  async function pipelinePrepare() {
+    requireRunId();
+    await assertDecisionCertain();
+    if (prepared) return { prepared: true, adopted: Boolean(adoptedPipeline) };
+    const legacy = await command("pgrep", ["-fl", "collect_evaluation_results.py|make (force-)?leaderboards|generate_leaderboards.py"]);
+    if (![0, 1].includes(legacy.code)) throw new Error("Could not safely inspect legacy collection processes.");
+    const legacyLines = legacy.code === 0 ? legacy.stdout.split("\n").filter(Boolean).filter((line) => !line.includes("workflow.mjs") && !line.includes("run.mjs")) : [];
+    const snapshot = await runtime(["inspect", "--root", project]);
+    if (!Array.isArray(snapshot?.pipelines)) throw new Error("Collection runtime inventory is invalid.");
+    const live = snapshot.pipelines.filter((item) => !item.exited);
+    if (live.length > 1) throw new Error(`Multiple live collection pipelines require manual resolution: ${live.map((item) => `${item.instance_id} (${item.phase}, pid ${item.pid})`).join("; ")}`);
+    if (legacyLines.length && live.length === 0) {
+      const recovered = await recoverLegacyPreflight();
+      if (!recovered) throw new Error(`Legacy/uninstrumented collection detected; read-only status only, no safe receipt or automatic recovery is available: ${legacyLines.join("; ")}`);
+    }
+    if (live.length === 1 && live[0].phase === "initial-preflight") {
+      if (!(await recoverLegacyPreflight())) throw new Error("Existing initial preflight is not freshly verified; no interruption or adoption was attempted.");
+    } else if (live.length === 1) {
+      const item = live[0];
+      const processes = await processSnapshot();
+      const covered = new Set([String(item.pid), String(item.supervisor_pid)]);
+      let parent = processes.find((row) => row.pid === String(item.supervisor_pid));
+      while (parent && !covered.has(parent.ppid)) {
+        covered.add(parent.ppid);
+        parent = processes.find((row) => row.pid === parent.ppid);
+      }
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const row of processes) if (covered.has(row.ppid) && !covered.has(row.pid) && Number(row.pgid) === item.pgid) { covered.add(row.pid); changed = true; }
+      }
+      if (legacyLines.some((line) => !covered.has(line.trim().split(/\s+/)[0]))) throw new Error("An additional unbound results pipeline is active; adoption is blocked.");
+      if (item.repo_root !== project) throw new Error(`Live collection belongs to a different repository root: ${item.repo_root}.`);
+      const adopted = await runtime(["adopt", "--root", project, "--instance", item.instance_id, "--owner", id, "--owner-pid", String(process.pid)]);
+      if (
+        adopted?.adopted !== true ||
+        adopted.pipeline?.instance_id !== item.instance_id ||
+        adopted.pipeline?.owner_run_id !== id ||
+        adopted.pipeline?.repo_root !== project ||
+        adopted.pipeline?.local_only !== true ||
+        adopted.pipeline?.pid !== item.pid ||
+        adopted.pipeline?.process_start !== item.process_start
+      ) throw new Error("Collection runtime did not confirm the exact requested adoption.");
+      adoptedPipeline = adopted.pipeline;
+    }
+    prepared = true;
+    return { prepared: true, adopted: Boolean(adoptedPipeline), pipeline: adoptedPipeline };
+  }
+
+  async function assertNoLegacyWriters() {
+    await assertDecisionCertain();
+    const bound = adoptedPipeline ?? completedAdoption;
+    if (bound && (await processSnapshot()).some((item) => Number(item.pgid) === bound.pgid)) throw new Error("Adopted collection process-family members remain; writes are deferred.");
+    const result = await command("pgrep", ["-fl", "collect_evaluation_results.py|make (force-)?leaderboards|generate_leaderboards.py"]);
+    if (![0, 1].includes(result.code)) throw new Error("Could not safely inspect collection processes.");
+    const lines = result.code === 0 ? result.stdout.split("\n").filter(Boolean).filter((line) => !line.includes("workflow.mjs") && !line.includes("run.mjs")) : [];
+    if (lines.length) throw new Error(`An active collection or writer process is still present; writes and pipeline start are blocked: ${lines.join("; ")}`);
   }
 
   async function harvest(write) {
+    if (write) await assertNoLegacyWriters();
     await refreshDurableRejections();
     if (decisionUncertain)
       throw new Error("Comment harvest is blocked by an uncertain review decision.");
@@ -184,10 +306,6 @@ export function createResultsWorkflow({
     if (excluded.unknown.length)
       throw new Error(
         `Cannot safely exclude unresolved submissions without a trusted model ID: ${excluded.unknown.join(", ")}.`,
-      );
-    if (write && excluded.models.length && !pausedPipelineStopped)
-      throw new Error(
-        "Stop the pipeline at its external-review pause before writing the exclusion-filtered comment harvest.",
       );
     if (write && excluded.models.length && !exclusionPreviewSafe)
       throw new Error(
@@ -201,10 +319,9 @@ export function createResultsWorkflow({
       throw new Error(
         "Owned pipeline still has a foreground job or writer children; harvest writes are unsafe.",
       );
-    if (write && (await pipelineActive()).length)
-      throw new Error(
-        "Refusing to write harvested results while any collection pipeline is active.",
-      );
+    if (write && !prepared) throw new Error("Run pipeline-prepare before harvest writes.");
+    if (write && adoptedPipeline && !(await adoptedPipelineFinished()))
+      throw new Error("Harvest writes are deferred until the adopted collection and writer children finish.");
     if (excluded.models.length) {
       if (write) exclusionHarvestWritten = false;
       else exclusionPreviewSafe = false;
@@ -230,6 +347,7 @@ export function createResultsWorkflow({
     }
     if (!write && excluded.models.length) exclusionPreviewSafe = true;
     if (write && excluded.models.length) exclusionHarvestWritten = true;
+    if (write) workRevision++;
     return report;
   }
 
@@ -381,13 +499,16 @@ export function createResultsWorkflow({
 
   async function pipelineStart() {
     requireRunId();
+    await assertNoLegacyWriters();
+    if (!prepared) throw new Error("Run pipeline-prepare before starting a collection pipeline.");
+    if (adoptedPipeline) {
+      if (!(await adoptedPipelineFinished())) throw new Error("An adopted collection is still running or has not completed safely.");
+      completedAdoption = await adoptionReceipt();
+      await assertAdoptionScope(completedAdoption);
+      adoptedPipeline = null;
+    }
     if (decisionUncertain)
       throw new Error("Uncertain review decision blocks pipeline restart.");
-    const active = await pipelineActive();
-    if (active.length)
-      throw new Error(
-        "An evaluation-results pipeline is active; refusing to start another.",
-      );
     const name = `${session}-pipeline`;
     const existing = await command("tmux", ["has-session", "-t", name]);
     if (existing.code === 0) {
@@ -411,6 +532,7 @@ export function createResultsWorkflow({
     attempt = `EUROEVAL_EXIT_${randomUUID().replaceAll("-", "")}`;
     const commandText = `EUROEVAL_RESULTS_LOCAL_REVIEW=1 EUROEVAL_RESULTS_REPORT_PATH=${shellQuote(collectorReport)} make leaderboards; printf '\\n${attempt}:%s\\n' "$?"`;
     ownedPipeline = true;
+    attemptWorkRevision = workRevision;
     await sendOwned(name, commandText);
     pausedPipelineStopped = false;
     await startWatcher(name);
@@ -430,7 +552,40 @@ export function createResultsWorkflow({
     return current;
   }
 
+  async function adoptedTerminal() {
+    const item = await adoptionReceipt();
+    if (!item.live || item.exited || item.phase === "production" || !item.tty) return null;
+    const panes = await checked("tmux", ["list-panes", "-a", "-F", "#{pane_id}|#{pane_current_path}|#{pane_pid}|#{pane_tty}"]);
+    const matches = panes.stdout.split("\n").map((line) => line.split("|")).filter((pane) => pane[1] === project && terminalName(pane[3] ?? "") === terminalName(item.tty));
+    if (matches.length !== 1) return null;
+    const pane = matches[0];
+    const processes = await processSnapshot();
+    const child = processes.find((row) => row.pid === String(item.pid));
+    const shell = processes.find((row) => row.pid === pane[2]);
+    if (!child || !shell || Number(child.pgid) !== item.pgid || child.tpgid !== child.pgid || shell.tpgid !== child.pgid || shell.pgid === child.pgid) return null;
+    const cursor = await checked("tmux", ["display-message", "-p", "-t", pane[0], "#{cursor_y}|#{cursor_x}|#{pane_current_path}|#{pane_pid}|#{pane_tty}"]);
+    const output = await checked("tmux", ["capture-pane", "-p", "-t", pane[0]]);
+    const [y, x, cwd, pid, tty] = cursor.stdout.trim().split("|");
+    const lines = cleanOutput(output.stdout).split("\n");
+    if (!/^\d+$/.test(y) || !/^\d+$/.test(x) || cwd !== project || pid !== pane[2] || tty !== pane[3] || lines.slice(Number(y) + 1).some((line) => line.trim()) || Number(x) < (lines[Number(y)]?.trimEnd().length ?? 0)) return null;
+    const joined = await checked("tmux", ["capture-pane", "-J", "-p", "-t", pane[0]]);
+    const final = await adoptionReceipt();
+    const latest = await processSnapshot();
+    const currentChild = latest.find((row) => row.pid === child.pid);
+    const currentShell = latest.find((row) => row.pid === shell.pid);
+    if (!final.live || final.exited || final.phase === "production" || !currentChild || !currentShell || JSON.stringify(currentChild) !== JSON.stringify(child) || JSON.stringify(currentShell) !== JSON.stringify(shell)) return null;
+    return { pane: pane[0], output: cleanOutput(joined.stdout), token: token(output.stdout + cursor.stdout + joined.stdout) };
+  }
+
   async function inspectPipeline() {
+    if (adoptedPipeline) {
+      const item = await adoptionReceipt();
+      if (item.exited) return { state: item.exit_code === 0 && item.phase === "completed" && item.local_only && item.report?.status === "completed" ? "completed" : "failed", exit_code: item.exit_code, report: item.report, instance_id: item.instance_id };
+      const terminal = await adoptedTerminal();
+      const prompt = terminal ? discoverPrompt(terminal.output) : null;
+      if (prompt && prompt.prompt_kind !== "external-review") return { state: "waiting", ...prompt, prompt_token: terminal.token, instance_id: item.instance_id, output: terminal.output.slice(-6000) };
+      return { state: "running", phase: item.phase, instance_id: item.instance_id, local_only: item.local_only };
+    }
     if (!ownedPipeline || !attempt)
       throw new Error("No pipeline owned by this workflow.");
     const name = `${session}-pipeline`;
@@ -486,6 +641,41 @@ export function createResultsWorkflow({
         ...details,
       };
     return { state: "running", ...details };
+  }
+
+  async function adoptionReceipt() {
+    const bound = adoptedPipeline ?? completedAdoption;
+    if (!bound) throw new Error("No adopted collection is bound to this workflow.");
+    const snapshot = await runtime(["inspect", "--root", project, "--instance", bound.instance_id]);
+    const item = snapshot?.pipelines?.find((candidate) => candidate.instance_id === bound.instance_id);
+    if (!item || item.repo_root !== project || item.owner_run_id !== id || item.owner_pid !== process.pid || item.owner_start !== bound.owner_start || item.pid !== bound.pid || item.process_start !== bound.process_start || item.supervisor_pid !== bound.supervisor_pid || item.supervisor_start !== bound.supervisor_start || item.local_only !== true) throw new Error("Adopted collection identity, owner, or irreversible local-only receipt changed.");
+    return item;
+  }
+
+  async function adoptedPipelineFinished() {
+    if (!adoptedPipeline) return true;
+    const item = await adoptionReceipt();
+    return Boolean(item.exited && item.exit_code === 0 && item.phase === "completed" && item.report?.status === "completed");
+  }
+
+  async function assertAdoptionScope(item) {
+    await refreshDurableRejections();
+    const excluded = excludedReviewModels();
+    if (!reviewListed || [...listedSubmissions].some((sid) => !reviewedSubmissions.has(sid)) || excluded.unknown.length) throw new Error("List and show all pending volunteer submissions before completing adopted work.");
+    if (!Array.isArray(item.consumed_manual_models)) throw new Error("Adopted collection lacks its consumed manual-model inventory.");
+    const conflicts = item.consumed_manual_models.filter((model) => excluded.models.includes(exclusionModelId(model)));
+    if (conflicts.length) throw new Error("Adopted collection consumed excluded or unresolved manual results; manual resolution is required: " + conflicts.join(", "));
+  }
+
+  async function assertDecisionCertain() {
+    try {
+      await lstat(decisionJournal);
+    } catch (error) {
+      if (error.code === "ENOENT") return;
+      throw error;
+    }
+    decisionUncertain = true;
+    throw new Error("An earlier terminal review decision has an uncertain durable outcome; do not retry it automatically.");
   }
 
   async function readCollectionReport() {
@@ -590,6 +780,9 @@ export function createResultsWorkflow({
   }
 
   async function reviewDecision(action, input) {
+    await assertDecisionCertain();
+    await assertNoLegacyWriters();
+    if (adoptedPipeline && !(await adoptedPipelineFinished())) throw new Error("Terminal review decisions are deferred until the adopted collection finishes.");
     if (decisionUncertain)
       throw new Error(
         "A previous terminal review decision had an uncertain outcome; no further decisions are allowed.",
@@ -651,6 +844,8 @@ export function createResultsWorkflow({
       ...input.reasons.flatMap((reason) => ["--reason", reason.trim()]),
       "--quiet",
     );
+    await mkdir(resolve(project, ".pi/euroeval-results"), { recursive: true, mode: 0o700 });
+    await writeFile(decisionJournal, JSON.stringify({ run_id: id, submission_id: sid, action, fingerprint: shown.fingerprint }), { flag: "wx", mode: 0o600 });
     let result;
     try {
       result = await command("uv", args);
@@ -664,6 +859,8 @@ export function createResultsWorkflow({
         `Review decision outcome is uncertain; do not retry. ${(result.stderr || result.stdout).slice(-3000)}`,
       );
     }
+    await rm(decisionJournal);
+    if (action === "review-approve") workRevision++;
     decisions.set(sid, {
       outcome: action === "review-approve" ? "accepted" : "rejected",
       reasons: input.reasons,
@@ -894,7 +1091,18 @@ export function createResultsWorkflow({
   }
 
   async function answerPrompt(input) {
-    if (!ownedPipeline) throw new Error("No pipeline owned by this workflow.");
+    if (adoptedPipeline) {
+      if (decisionUncertain) throw new Error("Uncertain review decision blocks prompt answers.");
+      const current = await inspectPipeline();
+      if (current.state !== "waiting" || current.prompt_kind === "external-review" || current.prompt !== input.prompt || current.prompt_token !== input.prompt_token || !current.choices.includes(input.answer)) throw new Error("The adopted metadata prompt or foreground process changed; no response was sent.");
+      const fresh = await adoptedTerminal();
+      if (!fresh || fresh.token !== input.prompt_token || discoverPrompt(fresh.output)?.prompt !== input.prompt) throw new Error("Adopted prompt changed; no response was sent.");
+      const value = { yes: "y", no: "n", null: "0", base: "1", instruction_tuned: "2", reasoning: "3" }[input.answer];
+      await checked("tmux", ["send-keys", "-t", fresh.pane, "-l", "--", value]);
+      await checked("tmux", ["send-keys", "-t", fresh.pane, "Enter"]);
+      return { state: "answered", answer: input.answer };
+    }
+    if (!ownedPipeline && !decisionUncertain) throw new Error("No pipeline owned by this workflow.");
     if (decisionUncertain)
       throw new Error(
         "An uncertain review decision blocks pipeline continuation.",
@@ -1023,16 +1231,23 @@ export function createResultsWorkflow({
       throw new Error(
         "Cannot finalize after an uncertain terminal review decision.",
       );
-    if (!ownedPipeline || !attempt)
-      throw new Error(
-        "Cannot finalize without an owned pipeline successfully finished by this workflow.",
-      );
-    const collection = await readCollectionReport();
+    if ((!ownedPipeline || !attempt) && !adoptedPipeline)
+      throw new Error("Cannot finalize without an owned pipeline or a verified adopted collection.");
+    await assertNoLegacyWriters();
+    if (workRevision > attemptWorkRevision && workRevision > 0) throw new Error("Accepted work or harvest writes require a new successful serialized collection before finalization.");
+    const adoption = adoptedPipeline || completedAdoption ? await adoptionReceipt() : null;
+    if (adoption) await assertAdoptionScope(adoption);
+    let collection = adoptedPipeline ? adoption.report : await readCollectionReport();
+    if (completedAdoption && collection?.status === "completed") {
+      const reports = [adoption.report, collection];
+      collection = { status: "completed", has_new_results: reports.some((report) => report.has_new_results), newly_added_models: [...new Set(reports.flatMap((report) => report.newly_added_models ?? []))], updated_models: [...new Set(reports.flatMap((report) => report.updated_models ?? []))] };
+    }
+    if (adoptedPipeline && !(await adoptedPipelineFinished())) throw new Error("Adopted collection has not exited successfully with a completed local-only report.");
     if (!collection || collection.status !== "completed")
       throw new Error(
         "Cannot finalize without a successful collection report for this run.",
       );
-    if (ownedPipeline) {
+    if (ownedPipeline && !adoptedPipeline) {
       const pipeline = await inspectPipeline();
       if (pipeline.state !== "completed")
         throw new Error(
@@ -1087,6 +1302,8 @@ export function createResultsWorkflow({
     actionSignal = signal;
     try {
       switch (input.action) {
+        case "pipeline-prepare":
+          return await pipelinePrepare();
         case "harvest-preview":
           return await harvest(false);
         case "harvest-write":
@@ -1223,25 +1440,7 @@ export function createResultsWorkflow({
 
   async function close() {
     closed = true;
-    if (ownedPipeline && ownedSession) {
-      try {
-        const options = {
-          allowClosed: true,
-          signal: AbortSignal.timeout(2000),
-        };
-        await verifyOwned(`${session}-pipeline`, options);
-        if ((await foreground(`${session}-pipeline`, options)).child) {
-          await verifyOwned(`${session}-pipeline`, options);
-          await checked(
-            "tmux",
-            ["send-keys", "-t", `${session}-pipeline:0.0`, "C-c"],
-            options,
-          );
-        }
-      } catch {
-        /* Best-effort cancellation only for our still-marked session. */
-      }
-    }
+    // Collection processes are durable user work and must survive workflow shutdown.
     // A successful preview deliberately survives worker shutdown.
   }
 

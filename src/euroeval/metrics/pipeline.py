@@ -169,12 +169,15 @@ class PipelineMetric(Metric):
         """
         log(f"Loading pipeline from {self.pipeline_repo}...", level=logging.DEBUG)
         with no_terminal_output():
-            folder_path = hf_hub.HfApi(
-                token=unscramble("XbjeOLhwebEaSaDUMqqaPaPIhgOcyOfDpGnX_")
-            ).snapshot_download(
-                repo_id=self.pipeline_repo, repo_type="model", cache_dir=cache_dir
+            model_path = Path(
+                hf_hub.hf_hub_download(
+                    repo_id=self.pipeline_repo,
+                    filename=self.pipeline_file_name,
+                    repo_type="model",
+                    cache_dir=cache_dir,
+                    token=unscramble("XbjeOLhwebEaSaDUMqqaPaPIhgOcyOfDpGnX_"),
+                )
             )
-        model_path = Path(folder_path, self.pipeline_file_name)
         try:
             with model_path.open(mode="rb") as f:
                 pipeline = cloudpickle.load(f)

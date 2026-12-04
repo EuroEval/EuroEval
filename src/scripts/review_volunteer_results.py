@@ -20,6 +20,8 @@ from euroeval_worker.review import (
     reviewer_from_environment,
 )
 from euroeval_worker.review_models import ValidatedRecord
+from leaderboards.collection_runtime import writer_lock
+from leaderboards.constants import REPO_ROOT
 from leaderboards.record_fields import get_num_failed_instances, get_total_scores
 from leaderboards.result_conflicts import resolve_result_conflict
 from leaderboards.score_extraction import get_scored_count
@@ -86,14 +88,15 @@ def main(argv: list[str] | None = None) -> int:
             _log_report(report, verbose=arguments.verbose)
             return 0
         outcome = "accepted" if arguments.command == "approve" else "rejected"
-        report = service.decide(
-            submission_id=arguments.submission_id,
-            outcome=outcome,
-            reviewer=reviewer,
-            reasons=arguments.reason,
-            plan_fingerprint=arguments.plan_fingerprint,
-            replace_existing=arguments.replace_existing,
-        )
+        with writer_lock(root=REPO_ROOT):
+            report = service.decide(
+                submission_id=arguments.submission_id,
+                outcome=outcome,
+                reviewer=reviewer,
+                reasons=arguments.reason,
+                plan_fingerprint=arguments.plan_fingerprint,
+                replace_existing=arguments.replace_existing,
+            )
         if not arguments.quiet:
             logger.info(
                 "%s %s (%s)",
@@ -103,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
                 extra={"review_success": True},
             )
         return 0
-    except ReviewError as error:
+    except (ReviewError, RuntimeError) as error:
         logger.error("Review failed: %s", error)
         return 1
 
