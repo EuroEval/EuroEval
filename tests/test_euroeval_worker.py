@@ -948,6 +948,7 @@ def test_continuous_worker_recovers_after_submission_retries_from_saved_records(
     first = dataclasses.replace(first, acknowledged=True)
     state = StateStore(tmp_path)
     state.save_active(lease=LEASE, records=(first, second), github_login="login")
+    state.mark_evaluation_complete()
 
     class FlakyUploadBroker(Broker):
         """Transiently reject the pending record before accepting its retry."""
