@@ -1095,8 +1095,11 @@ class PublicationSession:
                     raise PublicationError(f"Reviewed predecessor changed at {path}")
             if current is None:
                 if (
-                    accepted_records.get(identity) == candidate
-                    and identity not in accepted_predecessors
+                    identity not in accepted_predecessors
+                    and (
+                        identity in decisions
+                        or accepted_records.get(identity) == candidate
+                    )
                     and not self._approved_absence(
                         identity=identity, candidate=candidate, decisions=decisions
                     )

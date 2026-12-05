@@ -119,12 +119,12 @@ VOCAB_SIZE_MAPPING = {
     # xAI models
     XAI_PREFIX + r"grok.*": -1,
     # DeepSeek models
-    # Source: HF `deepseek-ai/DeepSeek-V4.1-Flash` `config.json` (vocab size).
     r"deepseek/deepseek-flash.*": 129_280,
     # Ordbogen models
     r"(ordbogen/)?odin-medium.*": -1,
     r"(ordbogen/)?odin-large.*": -1,
     # ALX models
+    r"alx/munin-2\.0": 131_072,
     r"(alx/)?qwen3\.5-397b.*": 248_320,
 }
 
@@ -162,34 +162,52 @@ MODEL_MAX_LENGTH_MAPPING = {
     # Anthropic models
     ANTHROPIC_PREFIX + r"claude-(opus|sonnet)-5": 1_000_000,
     ANTHROPIC_PREFIX + r"claude-(fable|mythos)-5(?:-1)?": 1_000_000,
-    (ANTHROPIC_PREFIX + r"claude-(?:(?:opus|sonnet|haiku)-5-5|fable-5-2)"): 1_000_000,
+    (
+        ANTHROPIC_PREFIX + r"claude-(?:(?:opus|sonnet|haiku)-5-5|(?:fable|mythos)-5-2)"
+    ): 1_000_000,
     ANTHROPIC_PREFIX + r"claude-opus-4-8": 1_000_000,
     ANTHROPIC_PREFIX + r"claude-sonnet-4-6": 1_000_000,
     ANTHROPIC_PREFIX + r"claude-haiku-4-5": 200_000,
     ANTHROPIC_PREFIX + r"claude-[1-9](-[1-9])?-(opus|sonnet|haiku)-[0-9]{8}": 200_000,
     ANTHROPIC_PREFIX + r"claude-(opus|sonnet|haiku)-[1-9](-[1-9])?-[0-9]{8}": 200_000,
     # Gemini models
+    r"(gemini/)?gemini-4-(carbon|neon|hydrogen|argon)": 1_048_576,
     r"(gemini/)?gemini-3\.1-(pro-preview(?:-customtools)?|flash-lite)": 1_048_576,
     r"(gemini/)?gemini-3\.(?:5-(?:flash|flash-lite)|[678]-flash)": 1_048_576,
     r"(gemini/)?gemini-1\.5-flash.*": 1_048_576,
     r"(gemini/)?gemini-1\.5-pro.*": 2_097_152,
     r"(gemini/)?gemini-(?:2(?:\.[05])?|3(?:\.0)?)-(flash|pro).*": 1_048_576,
+    # Mistral models
+    r"(?:mistral/)?mistral-large-4(?:-0)?": 1_000_000,
+    r"(?:mistral/)?mistral-large": 1_000_000,
+    r"(?:mistral/)?mistral-small-(?:2603|latest|4-0-26-03)": 262_144,
+    r"mistral/zai-glm-(?:5(?:-[34])?|latest)": 1_000_000,
+    r"mistral/zai-glm-5-3-flash": 1_000_000,
+    r"mistral/deepseek-v4-1-flash-1017": 1_000_000,
     # xAI models
     (r"(?:bedrock(?:_mantle)?/)?(?:(?:global|us)\.)?xai\.grok-4\.7"): 524_288,
     XAI_PREFIX + r"grok-4\.3": 1_000_000,
     XAI_PREFIX + r"grok-4\.(5|6|7)": 500_000,
     # DeepSeek models
-    # Source: HF `deepseek-ai/DeepSeek-V4.1-Flash` `config.json` (context length).
+    r"deepseek/deepseek-v4-pro": 1_048_576,
     r"deepseek/deepseek-flash.*": 1_048_576,
     # Ordbogen models
     r"(ordbogen/)?odin-medium.*": 131_072,
     r"(ordbogen/)?odin-large.*": 202_752,
     # ALX models
+    r"alx/munin-2\.0": 131_072,
+    r"alx/glm-5\.3-flash": -1,
     r"(alx/)?qwen3\.5-397b.*": 262_144,
 }
 
 
 NUM_PARAMS_MAPPING = {
+    r"(?:mistral/)?mistral-large(?:-4(?:-0)?)?": 1_050_000_000_000,
+    r"(?:mistral/)?mistral-small-(?:2603|latest|4-0-26-03)": 119_000_000_000,
+    r"mistral/zai-glm-5-3": 753_000_000_000,
+    r"mistral/zai-glm-5-3-flash": 320_000_000_000,
+    r"mistral/deepseek-v4-1-flash-1017": 763_000_000_000,
+    r"deepseek/deepseek-v4-pro": 1_600_000_000_000,
     # OpenAI models
     OPENAI_PREFIX + r"gpt-5.*": -1,
     OPENAI_PREFIX + r"gpt-4.*": -1,
@@ -203,12 +221,13 @@ NUM_PARAMS_MAPPING = {
     # xAI models
     XAI_PREFIX + r"grok.*": -1,
     # DeepSeek models
-    # Source: DeepSeek-V4.1-Flash model card (552B params).
     r"deepseek/deepseek-flash.*": 552_000_000_000,
     # Ordbogen models
     r"(ordbogen/)?odin-medium.*": -1,
     r"(ordbogen/)?odin-large.*": -1,
     # ALX models
+    r"alx/munin-2\.0": 120_000_000_000,
+    r"alx/glm-5\.3-flash": 320_000_000_000,
     r"(alx/)?qwen3\.5-397b.*": 403_000_000_000,
 }
 
@@ -291,7 +310,12 @@ MODEL_RELEASE_DATE_MAPPING = {
     (ANTHROPIC_PREFIX + r"claude-haiku-5-5"): "2026-10-07",
     (ANTHROPIC_PREFIX + r"claude-fable-5-2"): "2026-11-09",
     ANTHROPIC_PREFIX + r"claude-(?:fable|mythos)-5-1": "2026-09-01",
+    ANTHROPIC_PREFIX + r"claude-mythos-5-2": "2026-11-09",
     # Google
+    r"(gemini/)?gemini-4-argon": "2026-10-13",
+    r"(gemini/)?gemini-4-carbon": "2026-11-10",
+    r"(gemini/)?gemini-4-hydrogen": "2026-11-12",
+    r"(gemini/)?gemini-4-neon": "2026-11-18",
     r"(gemini/)?gemini-1\.5-pro.*": "2024-02-15",
     r"(gemini/)?gemini-1\.5-flash.*": "2024-05-14",
     r"(gemini/)?gemini-2\.0-flash.*": "2024-12-11",
@@ -320,13 +344,27 @@ MODEL_RELEASE_DATE_MAPPING = {
     XAI_PREFIX + r"grok-4\.5.*": "2026-07-08",
     XAI_PREFIX + r"grok-4\.6.*": "2026-08-12",
     XAI_PREFIX + r"grok-4\.7": "2026-09-17",
+    r"(?:mistral/)?mistral-large(?:-4(?:-0)?)?": "2026-10-06",
+    r"(?:mistral/)?mistral-small-(?:2603|latest|4-0-26-03)": "2026-03-16",
+    r"mistral/zai-glm-5-3": "2026-09-28",
+    r"mistral/zai-glm-5-3-flash": "2026-10-22",
     # DeepSeek
+    r"deepseek/deepseek-v4-pro": "2026-04-24",
     r"deepseek/deepseek-flash.*": "2026-09-10",
     # Typesafe
     r"typesafe/jev-1\.13\.0": "2026-09-15",
 }
 
 REASONING_MODELS = [
+    r"(?:openai/)?gpt-6-rosalind",
+    r"alx/(?:munin-2\.0|glm-5\.3-flash)",
+    r"(?:mistral/)?mistral-large(?:-4(?:-0)?)?",
+    r"(?:mistral/)?mistral-small-(?:2603|latest|4-0-26-03)",
+    r"mistral/zai-glm-(?:5(?:-[34])?|latest)",
+    r"mistral/zai-glm-5-3-flash",
+    r"mistral/deepseek-v4-1-flash-1017",
+    r"(gemini/)?gemini-4-(carbon|neon|hydrogen|argon)",
+    r"deepseek/deepseek-v4-pro",
     OPENAI_PREFIX + r"gpt-6(?:\.[12])?-(?:astra|sol|luna|terra|cyber)",
     OPENAI_PREFIX + r"gpt-5\.(?:4|5|6)(?:-(?:sol|terra|luna|cyber))?",
     OPENAI_PREFIX + r"gpt-daybreak-blue-(?:5\.6-sol|6-(?:sol|luna))",
@@ -338,7 +376,7 @@ REASONING_MODELS = [
     XAI_PREFIX + r"grok-3-mini.*",
     r"deepseek/deepseek-flash.*",
     r".*gpt-oss.*",
-    (ANTHROPIC_PREFIX + r"claude-(?:(?:opus|sonnet|haiku)-5-5|fable-5-2)"),
+    (ANTHROPIC_PREFIX + r"claude-(?:(?:opus|sonnet|haiku)-5-5|(?:fable|mythos)-5-2)"),
     r"(ordbogen/)?odin-.*",
 ]
 

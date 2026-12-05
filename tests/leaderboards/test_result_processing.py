@@ -11,7 +11,12 @@ import pytest
 from huggingface_hub import BucketFile
 from huggingface_hub.errors import HfHubHTTPError
 
-from leaderboards import bucket_sync, result_loading, result_processing
+from leaderboards import (
+    bucket_sync,
+    result_conflict_prompt,
+    result_loading,
+    result_processing,
+)
 from leaderboards.cache import Cache
 from leaderboards.result_conflict_prompt import resolve_result_interactively
 from leaderboards.result_conflicts import (
@@ -96,8 +101,9 @@ class TestUploadPerModelFilesPerRecordTree:
                 return_value="test_token",
             ):
                 with pytest.raises(UnresolvedResultConflictError):
-                    result_processing._upload_per_model_files(
-                        processed_records=[older_record, newer_record],
+                    _process_supplied_records(
+                        monkeypatch=monkeypatch,
+                        records=[older_record, newer_record],
                         upload_to_bucket=True,
                     )
 
@@ -121,11 +127,9 @@ class TestUploadPerModelFilesPerRecordTree:
         """
         monkeypatch.setattr(result_processing, "RESULTS_DIR", tmp_path)
 
-        mock_api = MagicMock()
-
-        # Invalid record (missing model_info.id and name)
+        # Invalid record (unresolvable shot flag)
         invalid_record: dict[str, t.Any] = {
-            "model_info": {"additional_details": {}},
+            "model_info": {"additional_details": {}, "id": "org/model"},
             "dataset": {"name": "mmlu"},
             "task": {"name": "classification"},
             "eval_library": {
@@ -133,22 +137,22 @@ class TestUploadPerModelFilesPerRecordTree:
                 "version": "1.0.0",
                 "additional_details": {
                     "dataset": "mmlu",
-                    "few_shot": False,
+                    "few_shot": "invalid",
                     "validation_split": False,
                 },
             },
             "results": {},
         }
 
-        with patch("leaderboards.result_processing.HfApi", return_value=mock_api):
-            with patch(
-                "leaderboards.result_processing.resolve_hf_token",
-                return_value="test_token",
-            ):
-                with caplog.at_level("WARNING"):
-                    result_processing._upload_per_model_files(
-                        processed_records=[invalid_record], upload_to_bucket=True
-                    )
+        with caplog.at_level("WARNING"):
+            assert (
+                _process_supplied_records(
+                    monkeypatch=monkeypatch,
+                    records=[invalid_record],
+                    upload_to_bucket=False,
+                )
+                == []
+            )
 
         # No files should be written
         assert list(tmp_path.iterdir()) == []
@@ -203,8 +207,8 @@ class TestUploadPerModelFilesPerRecordTree:
                 "leaderboards.result_processing.resolve_hf_token",
                 return_value="test_token",
             ):
-                result_processing._upload_per_model_files(
-                    processed_records=[record], upload_to_bucket=True
+                _process_supplied_records(
+                    monkeypatch=monkeypatch, records=[record], upload_to_bucket=True
                 )
 
         model_dir = tmp_path / "org_model"
@@ -298,8 +302,10 @@ class TestUploadPerModelFilesPerRecordTree:
                 return_value="test_token",
             ):
                 with pytest.raises(ValueError, match="Identity collision detected"):
-                    result_processing._upload_per_model_files(
-                        processed_records=[record_a, record_b], upload_to_bucket=True
+                    _process_supplied_records(
+                        monkeypatch=monkeypatch,
+                        records=[record_a, record_b],
+                        upload_to_bucket=True,
                     )
 
         # No files should be written on collision
@@ -601,7 +607,7 @@ class TestUploadPerModelFilesPerRecordTree:
     def test_writes_expected_directory_tree(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """Test that _upload_per_model_files writes the expected directory structure.
+        """Test that processing writes the expected directory structure.
 
         Args:
             monkeypatch:
@@ -637,8 +643,8 @@ class TestUploadPerModelFilesPerRecordTree:
                 "leaderboards.result_processing.resolve_hf_token",
                 return_value="test_token",
             ):
-                result_processing._upload_per_model_files(
-                    processed_records=[record], upload_to_bucket=True
+                _process_supplied_records(
+                    monkeypatch=monkeypatch, records=[record], upload_to_bucket=True
                 )
 
         # Check directory structure
@@ -722,6 +728,47 @@ class MemoryBucketApi:
             )
             for path, content in self.objects.items()
         ]
+
+
+def _process_supplied_records(
+    *, monkeypatch: pytest.MonkeyPatch, records: list[dict], upload_to_bucket: bool
+) -> list[dict]:
+    """Run public processing with a supplied set of already-repaired records.
+
+    Args:
+        monkeypatch: Fixture for substituting upstream loading and metadata services.
+        records: Result records supplied to the processing pipeline.
+        upload_to_bucket: Whether to exercise the canonical publisher.
+
+    Returns:
+        The processed leaderboard records.
+    """
+    monkeypatch.setattr(
+        result_processing, "load_raw_results", MagicMock(return_value=records)
+    )
+    monkeypatch.setattr(Cache, "from_results_dir", lambda _: Cache())
+    monkeypatch.setattr(
+        result_processing,
+        "process_contamination_canaries",
+        lambda records, **_: (records, [], set(), {"status": "scored"}),
+    )
+    monkeypatch.setattr(
+        result_processing, "deduplicate_records", lambda records: records
+    )
+    monkeypatch.setattr(result_processing, "fix_metadata", lambda record: record)
+    monkeypatch.setattr(result_processing, "record_is_valid", lambda **kwargs: True)
+    monkeypatch.setattr(
+        result_processing, "add_missing_entries", lambda record, **kwargs: record
+    )
+    return result_processing.process_results(
+        min_version="0.0.0",
+        min_number_of_model_records=0,
+        banned_versions=[],
+        banned_model_patterns=[],
+        api_model_patterns=[],
+        trained_from_scratch_patterns=[],
+        upload_to_bucket=upload_to_bucket,
+    )
 
 
 def test_cache_freshness_load_before_cache_construction(
@@ -872,7 +919,9 @@ def test_generation_reviews_all_datasets_once_per_model(
         )
 
     monkeypatch.setattr(result_processing, "RESULTS_DIR", tmp_path)
-    monkeypatch.setattr(result_processing, "resolve_result_interactively", terminal)
+    monkeypatch.setattr(
+        result_conflict_prompt, "resolve_result_interactively", terminal
+    )
     load = MagicMock(return_value=records)
     with (
         patch.object(result_processing, "load_raw_results", load),
@@ -1249,7 +1298,7 @@ def test_sync_bucket_raises_without_hf_token(
 def test_upload_per_model_files_passes_hf_token(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Test that _upload_per_model_files passes the resolved HF token.
+    """Test that processing passes the resolved HF token.
 
     Args:
         monkeypatch:
@@ -1284,8 +1333,8 @@ def test_upload_per_model_files_passes_hf_token(
         with patch(
             "leaderboards.result_processing.resolve_hf_token", return_value="test_token"
         ):
-            result_processing._upload_per_model_files(
-                processed_records=[record], upload_to_bucket=True
+            _process_supplied_records(
+                monkeypatch=monkeypatch, records=[record], upload_to_bucket=True
             )
 
     assert mock_api.uploaded == [("EuroEval/results", "test_token")]
@@ -1294,7 +1343,7 @@ def test_upload_per_model_files_passes_hf_token(
 def test_upload_per_model_files_raises_on_sync_failure(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Test that _upload_per_model_files raises when bucket sync fails.
+    """Test that processing raises when bucket sync fails.
 
     Args:
         monkeypatch:
@@ -1314,8 +1363,9 @@ def test_upload_per_model_files_raises_on_sync_failure(
             "leaderboards.result_processing.resolve_hf_token", return_value="test_token"
         ):
             with pytest.raises(HfHubHTTPError, match="Bucket sync failed"):
-                result_processing._upload_per_model_files(
-                    processed_records=[
+                _process_supplied_records(
+                    monkeypatch=monkeypatch,
+                    records=[
                         {
                             "model_info": {"id": "org/model"},
                             "eval_library": {
@@ -1330,7 +1380,7 @@ def test_upload_per_model_files_raises_on_sync_failure(
 def test_upload_per_model_files_raises_without_hf_token(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Test that _upload_per_model_files raises without HF_TOKEN set.
+    """Test that processing raises without HF_TOKEN set.
 
     RuntimeError is raised when HF_TOKEN is missing.
 
@@ -1346,8 +1396,8 @@ def test_upload_per_model_files_raises_without_hf_token(
     # Patch resolve_hf_token to return None (simulating missing HF_TOKEN)
     with patch("leaderboards.result_processing.resolve_hf_token", return_value=None):
         with pytest.raises(RuntimeError, match="HF_TOKEN not set"):
-            result_processing._upload_per_model_files(
-                processed_records=[], upload_to_bucket=True
+            _process_supplied_records(
+                monkeypatch=monkeypatch, records=[], upload_to_bucket=True
             )
 
 
