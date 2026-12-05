@@ -124,8 +124,8 @@ VOCAB_SIZE_MAPPING = {
     # Ordbogen models
     r"(ordbogen/)?odin-medium.*": -1,
     r"(ordbogen/)?odin-large.*": -1,
-    r"alx/munin-2\.0": 131_072,
     # ALX models
+    r"alx/munin-2\.0": 131_072,
     r"(alx/)?qwen3\.5-397b.*": 248_320,
 }
 
@@ -196,10 +196,10 @@ MODEL_MAX_LENGTH_MAPPING = {
     # Ordbogen models
     r"(ordbogen/)?odin-medium.*": 131_072,
     r"(ordbogen/)?odin-large.*": 202_752,
+    # ALX models
     r"alx/munin-2\.0": 131_072,
     # The deployment context limit is not published for this alias.
     r"alx/glm-5\.3-flash": -1,
-    # ALX models
     r"(alx/)?qwen3\.5-397b.*": 262_144,
 }
 
@@ -230,10 +230,10 @@ NUM_PARAMS_MAPPING = {
     # Ordbogen models
     r"(ordbogen/)?odin-medium.*": -1,
     r"(ordbogen/)?odin-large.*": -1,
+    # ALX models
     # Published model counts: Munin model card and Mistral's GLM 5.3 Flash card.
     r"alx/munin-2\.0": 120_000_000_000,
     r"alx/glm-5\.3-flash": 320_000_000_000,
-    # ALX models
     r"(alx/)?qwen3\.5-397b.*": 403_000_000_000,
 }
 
