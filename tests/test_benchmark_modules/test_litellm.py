@@ -814,7 +814,7 @@ def test_frontier_api_model_metadata(
     model = LiteLLMModel(
         model_config=dataclasses.replace(model_config, model_id=model_id),
         dataset_config=dataset_config,
-        benchmark_config=benchmark_config,
+        benchmark_config=dataclasses.replace(benchmark_config),
         log_metadata=False,
     )
     assert model.model_max_length == context_length
