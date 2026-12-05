@@ -168,17 +168,25 @@ MODEL_MAX_LENGTH_MAPPING = {
     ANTHROPIC_PREFIX + r"claude-haiku-4-5": 200_000,
     ANTHROPIC_PREFIX + r"claude-[1-9](-[1-9])?-(opus|sonnet|haiku)-[0-9]{8}": 200_000,
     ANTHROPIC_PREFIX + r"claude-(opus|sonnet|haiku)-[1-9](-[1-9])?-[0-9]{8}": 200_000,
-    # Gemini models
+    # Gemini models; source: https://ai.google.dev/gemini-api/docs/models
+    r"(gemini/)?gemini-4-(carbon|neon|hydrogen|argon)": 1_048_576,
     r"(gemini/)?gemini-3\.1-(pro-preview(?:-customtools)?|flash-lite)": 1_048_576,
     r"(gemini/)?gemini-3\.(?:5-(?:flash|flash-lite)|[678]-flash)": 1_048_576,
     r"(gemini/)?gemini-1\.5-flash.*": 1_048_576,
     r"(gemini/)?gemini-1\.5-pro.*": 2_097_152,
     r"(gemini/)?gemini-(?:2(?:\.[05])?|3(?:\.0)?)-(flash|pro).*": 1_048_576,
+    # Mistral models: https://docs.mistral.ai/models/mistral-large-4-0
+    r"mistral-large-4-0": 1_000_000,
+    r"mistral-large": 1_000_000,
+    # https://docs.mistral.ai/models/mistral-small-4-0-26-03
+    r"mistral-small-(?:2603|latest|4-0-26-03)": 262_144,
     # xAI models
     (r"(?:bedrock(?:_mantle)?/)?(?:(?:global|us)\.)?xai\.grok-4\.7"): 524_288,
     XAI_PREFIX + r"grok-4\.3": 1_000_000,
     XAI_PREFIX + r"grok-4\.(5|6|7)": 500_000,
     # DeepSeek models
+    # Source: https://api-docs.deepseek.com/quick_start/pricing
+    r"deepseek/deepseek-v4-pro": 1_048_576,
     # Source: HF `deepseek-ai/DeepSeek-V4.1-Flash` `config.json` (context length).
     r"deepseek/deepseek-flash.*": 1_048_576,
     # Ordbogen models
@@ -291,7 +299,11 @@ MODEL_RELEASE_DATE_MAPPING = {
     (ANTHROPIC_PREFIX + r"claude-haiku-5-5"): "2026-10-07",
     (ANTHROPIC_PREFIX + r"claude-fable-5-2"): "2026-11-09",
     ANTHROPIC_PREFIX + r"claude-(?:fable|mythos)-5-1": "2026-09-01",
-    # Google
+    # Google; dates: https://ai.google.dev/gemini-api/docs/changelog
+    r"(gemini/)?gemini-4-argon": "2026-10-13",
+    r"(gemini/)?gemini-4-carbon": "2026-11-10",
+    r"(gemini/)?gemini-4-hydrogen": "2026-11-12",
+    r"(gemini/)?gemini-4-neon": "2026-11-18",
     r"(gemini/)?gemini-1\.5-pro.*": "2024-02-15",
     r"(gemini/)?gemini-1\.5-flash.*": "2024-05-14",
     r"(gemini/)?gemini-2\.0-flash.*": "2024-12-11",
@@ -320,13 +332,17 @@ MODEL_RELEASE_DATE_MAPPING = {
     XAI_PREFIX + r"grok-4\.5.*": "2026-07-08",
     XAI_PREFIX + r"grok-4\.6.*": "2026-08-12",
     XAI_PREFIX + r"grok-4\.7": "2026-09-17",
-    # DeepSeek
+    # DeepSeek API updates: https://api-docs.deepseek.com/updates
+    r"deepseek/deepseek-v4-pro": "2026-04-24",
     r"deepseek/deepseek-flash.*": "2026-09-10",
     # Typesafe
     r"typesafe/jev-1\.13\.0": "2026-09-15",
 }
 
 REASONING_MODELS = [
+    r"mistral-large(?:-4-0)?",
+    r"(gemini/)?gemini-4-(carbon|neon|hydrogen|argon)",
+    r"deepseek/deepseek-v4-pro",
     OPENAI_PREFIX + r"gpt-6(?:\.[12])?-(?:astra|sol|luna|terra|cyber)",
     OPENAI_PREFIX + r"gpt-5\.(?:4|5|6)(?:-(?:sol|terra|luna|cyber))?",
     OPENAI_PREFIX + r"gpt-daybreak-blue-(?:5\.6-sol|6-(?:sol|luna))",

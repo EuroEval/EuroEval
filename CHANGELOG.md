@@ -9,6 +9,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Refreshed LiteLLM metadata for Gemini 4, DeepSeek V4-Pro and documented Mistral
+  Large/Small API model identifiers.
 - Added resumable benchmarking with typed result identities and optional hooks.
 - Added Claude 5.5 and Fable 5.2 release/context metadata and native Bedrock routing.
 - Added Bedrock and Bedrock Mantle routing and metadata for OpenAI and Grok models.
