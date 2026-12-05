@@ -340,7 +340,7 @@ class TestUploadPerModelFilesPerRecordTree:
         monkeypatch.setattr(
             result_processing,
             "process_contamination_canaries",
-            lambda records: (records, [], set(), {"status": "scored"}),
+            lambda records, **_: (records, [], set(), {"status": "scored"}),
         )
         monkeypatch.setattr(Cache, "from_results_dir", lambda results_dir: Cache())
         monkeypatch.setattr(
@@ -514,7 +514,7 @@ class TestUploadPerModelFilesPerRecordTree:
         monkeypatch.setattr(
             result_processing,
             "process_contamination_canaries",
-            lambda records: (records, [], set(), {"status": "scored"}),
+            lambda records, **_: (records, [], set(), {"status": "scored"}),
         )
         monkeypatch.setattr(Cache, "from_results_dir", lambda results_dir: Cache())
         monkeypatch.setattr(
@@ -742,7 +742,10 @@ def test_cache_freshness_load_before_cache_construction(
     call_sequence: list[CallOrder] = []
 
     def fake_load_raw_results(
-        *, backup_offsite: bool = True, deduplicate: bool = True
+        *,
+        backup_offsite: bool = True,
+        deduplicate: bool = True,
+        refresh_bucket: bool = False,
     ) -> list[dict[str, t.Any]]:
         """Record the raw-results load in the call sequence.
 
@@ -937,7 +940,10 @@ def test_process_results_clears_cache_after_upload(
         cache_clear_called = True
 
     def fake_load_raw_results(
-        *, backup_offsite: bool = True, deduplicate: bool = True
+        *,
+        backup_offsite: bool = True,
+        deduplicate: bool = True,
+        refresh_bucket: bool = False,
     ) -> list[dict[str, t.Any]]:
         """Return no raw results for this test.
 
@@ -1057,7 +1063,7 @@ def test_process_results_loads_ambiguous_aliases_for_batch_resolution(
     monkeypatch.setattr(
         result_processing,
         "process_contamination_canaries",
-        lambda records: (records, [], set(), {"status": "scored"}),
+        lambda records, **_: (records, [], set(), {"status": "scored"}),
     )
     monkeypatch.setattr(Cache, "from_results_dir", lambda results_dir: Cache())
     monkeypatch.setattr(

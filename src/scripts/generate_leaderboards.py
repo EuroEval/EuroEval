@@ -32,6 +32,7 @@ from leaderboards.constants import (
     REPO_ROOT,
     TRAINED_FROM_SCRATCH_PATTERNS,
 )
+from leaderboards.contamination_canary import load_canary_exclusions
 from leaderboards.enums import LeaderboardCategory
 from leaderboards.leaderboard_generation import (
     generate_leaderboard,
@@ -132,6 +133,7 @@ def main(
             Whether to sync processed results to the Hugging Face results
             bucket. Defaults to False.
     """
+    persisted_exclusions = load_canary_exclusions()
     # If the results directory isn't populated, restore the newest backup.
     restore_from_backup_if_missing()
 
@@ -146,9 +148,12 @@ def main(
             upload_to_bucket=upload,
             conflict_resolver=resolve_result_interactively,
             backup_offsite=False,
+            persisted_exclusions=persisted_exclusions,
         )
     else:
-        processed_records = load_leaderboard_results(backup_offsite=False)
+        processed_records = load_leaderboard_results(
+            backup_offsite=False, persisted_exclusions=persisted_exclusions
+        )
 
     with action_progress(description="Preparing leaderboard result scopes"):
         # Both paths have already applied the confirmed exclusions for this run.
