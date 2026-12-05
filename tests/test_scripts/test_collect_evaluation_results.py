@@ -4,7 +4,6 @@ import hashlib
 import json
 import signal
 import typing as t
-from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -21,6 +20,7 @@ from leaderboards import (
 )
 from leaderboards.result_conflicts import ConflictChoice, ConflictDecision
 from leaderboards.result_identity import (
+    ResultIdentity,
     UnresolvedResultConflictError,
     identity_from_eee_record,
     identity_to_path,
@@ -196,7 +196,17 @@ def clear_bucket_adapter() -> None:
 
 
 @pytest.mark.parametrize(
-    "local_state", ["present", "new", "missing", "outdated", "local-changed"]
+    "local_state",
+    [
+        "present",
+        "new",
+        "alias-only",
+        "missing",
+        "outdated",
+        "local-changed",
+        "malformed-appeared",
+        "unresolvable-appeared",
+    ],
 )
 def test_accepted_incoming_result_is_published_without_another_prompt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local_state: str
@@ -211,10 +221,22 @@ def test_accepted_incoming_result_is_published_without_another_prompt(
     old = json.dumps(record).encode()
     destination = results / path
     destination.parent.mkdir(parents=True)
-    if local_state not in {"missing", "new"}:
+    reviewed_absent = local_state in {
+        "new",
+        "alias-only",
+        "malformed-appeared",
+        "unresolvable-appeared",
+    }
+    if not reviewed_absent and local_state != "missing":
         destination.write_bytes(old)
-    if local_state != "new":
+    if not reviewed_absent:
         FakeHfApi.objects[path] = old
+    if local_state == "alias-only":
+        destination.with_name("legacy.json").write_bytes(old)
+    appeared = {
+        "malformed-appeared": b"not JSON",
+        "unresolvable-appeared": b'{"model_info": {}}',
+    }.get(local_state)
     selected = _ranked_collector_record(score=40.0)
     accepted_line = json.dumps(selected, separators=(",", ":"))
     other = json.dumps(_ranked_collector_record(score=90.0))
@@ -273,8 +295,11 @@ def test_accepted_incoming_result_is_published_without_another_prompt(
         """
         del prompt
         answer = next(answers)
-        if answer == "a" and local_state == "local-changed":
-            destination.write_text(json.dumps(_ranked_collector_record(score=81.0)))
+        if answer == "a":
+            if local_state == "local-changed":
+                destination.write_text(json.dumps(_ranked_collector_record(score=81.0)))
+            if appeared is not None:
+                destination.write_bytes(appeared)
         return answer
 
     monkeypatch.setattr("builtins.input", choose)
@@ -296,7 +321,7 @@ def test_accepted_incoming_result_is_published_without_another_prompt(
         accepted_results=accepted,
         accepted_predecessors=predecessors,
     )
-    assert succeeded is (local_state in {"present", "new"})
+    assert succeeded is (local_state in {"present", "new", "alias-only"})
     if succeeded:
         assert json.loads(FakeHfApi.objects[path]) == selected
         if local_state == "present":
@@ -304,6 +329,10 @@ def test_accepted_incoming_result_is_published_without_another_prompt(
                 FakeHfApi.objects[f"_history/{hashlib.sha256(old).hexdigest()}.bin"]
                 == old
             )
+    elif appeared is not None:
+        assert destination.read_bytes() == appeared
+        assert source.read_text() == accepted_line + "\n"
+        assert FakeHfApi.objects == {}
     else:
         assert FakeHfApi.objects[path] == old
         assert not any(name.startswith("_history/") for name in FakeHfApi.objects)
@@ -319,7 +348,12 @@ def _enable_real_collector_publisher(
 
 
 def _ranked_collector_record(
-    *, version: str = "1.0.0", timestamp: int = 1704067200, score: float = 0.5
+    *,
+    version: str = "1.0.0",
+    timestamp: int = 1704067200,
+    score: float = 0.5,
+    dataset: str = "task",
+    engine: str | None = None,
 ) -> dict[str, object]:
     """Build an EEE record with an evaluation payload.
 
@@ -327,15 +361,20 @@ def _ranked_collector_record(
         version: EEE library version.
         timestamp: Result retrieval timestamp.
         score: Evaluation score.
+        dataset: Evaluated dataset.
+        engine: Inference engine, when recorded.
 
     Returns:
         An EEE result record.
     """
+    model_info: dict[str, object] = {"id": "foo/bar"}
+    if engine is not None:
+        model_info["inference_engine"] = {"name": engine}
     return {
-        "model_info": {"id": "foo/bar"},
+        "model_info": model_info,
         "eval_library": {
             "additional_details": {
-                "dataset": "task",
+                "dataset": dataset,
                 "few_shot": False,
                 "validation_split": False,
             },
@@ -416,7 +455,12 @@ def test_collector_captures_predecessors_without_second_tree_read(
         return original_read(self)
 
     monkeypatch.setattr(Path, "read_bytes", count_read)
-    assert collect_evaluation_results.upload_results_to_hf(new_results_path=new_results)
+    identity = identity_from_eee_record(incoming)
+    assert collect_evaluation_results.upload_results_to_hf(
+        new_results_path=new_results,
+        accepted_results={identity: json.dumps(incoming, separators=(",", ":"))},
+        accepted_predecessors={identity: hashlib.sha256(predecessor).hexdigest()},
+    )
     assert reads == 1
     history = f"_history/{hashlib.sha256(predecessor).hexdigest()}.bin"
     assert FakeHfApi.objects[history] == predecessor
@@ -476,62 +520,6 @@ def test_collector_falls_back_to_exact_bytes_when_metadata_is_unavailable(
     assert FakeHfApi.objects[history] == predecessor
 
 
-def test_collector_forwards_explicit_choice_proof_through_publication(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Explicit intent reaches both durable prepare and publish with exact bytes."""
-    results_dir = tmp_path / "results"
-    record_path = results_dir / "foo_bar" / "task__test__zeroshot.json"
-    record_path.parent.mkdir(parents=True)
-    stored = _ranked_collector_record()
-    predecessor = (json.dumps(stored, indent=2) + "\n").encode()
-    record_path.write_bytes(predecessor)
-    incoming = json.loads(json.dumps(stored))
-    incoming["evaluation_results"][0]["score_details"]["score"] = 0.8
-    staging = tmp_path / "new_results.jsonl"
-    staging.write_text("existing staging\n", encoding="utf-8")
-    monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results_dir)
-    monkeypatch.setattr(collect_evaluation_results, "NEW_RESULTS_PATH", staging)
-    monkeypatch.setattr(collect_evaluation_results, "HfApi", FakeHfApi)
-    monkeypatch.setenv("HF_TOKEN", "test-token")
-    checkpoints: list[dict[str, object]] = []
-
-    class Publisher:
-        """Capture the public publisher calls without performing network I/O."""
-
-        def __init__(self, **_kwargs: object) -> None:
-            pass
-
-        def prepare(self, **kwargs: object) -> None:
-            checkpoints.append(kwargs)
-
-        def publish(self, **kwargs: object) -> None:
-            checkpoints.append(kwargs)
-
-        def session(self) -> object:
-            return nullcontext(self)
-
-    monkeypatch.setattr(collect_evaluation_results, "CanonicalPublisher", Publisher)
-    actual_resolver = result_conflict_prompt.resolve_result_interactively
-    monkeypatch.setattr(
-        result_conflict_prompt,
-        "resolve_result_interactively",
-        lambda **kwargs: actual_resolver(
-            **kwargs, input_fn=lambda _prompt: "incoming", interactive=True
-        ),
-    )
-    assert collect_evaluation_results.upload_results_to_hf(
-        new_results_path=staging, pending_lines=[json.dumps(incoming)]
-    )
-    prepared = checkpoints[0]
-    published = checkpoints[2]
-    decision = t.cast(list[ConflictDecision], prepared["decisions"])[0]
-    final_bytes = json.dumps(incoming, separators=(",", ":")).encode("utf-8")
-    assert decision.evidence.current_sha256 == hashlib.sha256(predecessor).hexdigest()
-    assert decision.evidence.candidate_sha256 == hashlib.sha256(final_bytes).hexdigest()
-    assert published["decisions"] == prepared["decisions"]
-
-
 def test_collector_prepare_failure_leaves_local_files_untouched(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -560,12 +548,83 @@ def test_collector_prepare_failure_leaves_local_files_untouched(
         lambda self, records, sources: (_ for _ in ()).throw(RuntimeError("prepare")),
     )
 
+    original_staging = incoming.read_bytes()
     assert not collect_evaluation_results.upload_results_to_hf(
-        new_results_path=incoming
+        new_results_path=incoming, pending_lines=[json.dumps(incoming_record)]
     )
     assert record_path.read_bytes() == original_bytes
+    assert incoming.read_bytes() == original_staging
     assert stale.read_bytes() == b"keep\n"
     assert FakeHfApi.objects == {}
+
+
+def test_collector_retries_a_checkpointed_choice_without_overwriting_new_remote_bytes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A failed upload retains exact owner evidence, not permission for new bytes."""
+    results_dir = tmp_path / "results"
+    original = _ranked_collector_record(score=0.2)
+    relative = identity_to_path(identity_from_eee_record(original))
+    remote_path = relative.as_posix()
+    record_path = results_dir / relative
+    record_path.parent.mkdir(parents=True)
+    predecessor = (json.dumps(original, indent=2) + "\n").encode()
+    record_path.write_bytes(predecessor)
+    FakeHfApi.objects[remote_path] = predecessor
+    staging = tmp_path / "new_results.jsonl"
+    incoming = _ranked_collector_record(score=0.8)
+    staging.write_text(json.dumps(incoming), encoding="utf-8")
+    monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results_dir)
+    _enable_real_collector_publisher(monkeypatch=monkeypatch, tmp_path=tmp_path)
+    resolver = result_conflict_prompt.resolve_result_interactively
+    inputs = iter(["incoming"])
+    monkeypatch.setattr(
+        result_conflict_prompt,
+        "resolve_result_interactively",
+        lambda **kwargs: resolver(
+            **kwargs, input_fn=lambda _prompt: next(inputs), interactive=True
+        ),
+    )
+    upload = FakeHfApi.batch_bucket_files
+    should_fail = True
+
+    def upload_with_interruption(
+        self: FakeHfApi,
+        bucket_id: str,
+        add: list[tuple[str | Path | bytes, str]] | None = None,
+        delete: list[str] | None = None,
+        **kwargs: object,
+    ) -> None:
+        """Interrupt the first canonical upload after history has been written.
+
+        Raises:
+            RuntimeError: To simulate a network failure during result upload.
+        """
+        nonlocal should_fail
+        if should_fail and any(name == remote_path for _, name in add or []):
+            should_fail = False
+            raise RuntimeError("network interrupted")
+        upload(self, bucket_id=bucket_id, add=add, delete=delete, **kwargs)
+
+    monkeypatch.setattr(FakeHfApi, "batch_bucket_files", upload_with_interruption)
+    assert not collect_evaluation_results.upload_results_to_hf(new_results_path=staging)
+    assert json.loads(record_path.read_bytes()) == incoming
+    history = f"_history/{hashlib.sha256(predecessor).hexdigest()}.bin"
+    assert FakeHfApi.objects == {remote_path: predecessor, history: predecessor}
+
+    concurrent = json.dumps(_ranked_collector_record(score=0.6)).encode()
+    FakeHfApi.objects[remote_path] = concurrent
+    assert not collect_evaluation_results.upload_results_to_hf(new_results_path=staging)
+    assert FakeHfApi.objects == {remote_path: concurrent, history: predecessor}
+
+    del FakeHfApi.objects[remote_path]
+    assert not collect_evaluation_results.upload_results_to_hf(new_results_path=staging)
+    assert FakeHfApi.objects == {history: predecessor}
+
+    FakeHfApi.objects[remote_path] = predecessor
+    assert collect_evaluation_results.upload_results_to_hf(new_results_path=staging)
+    assert json.loads(FakeHfApi.objects[remote_path]) == incoming
+    assert FakeHfApi.objects[history] == predecessor
 
 
 def test_collector_reuses_model_choice_for_newline_predecessors(
@@ -971,6 +1030,65 @@ def test_main_pauses_before_harvesting(monkeypatch: pytest.MonkeyPatch) -> None:
     callback = collect_evaluation_results.main.callback
     assert callback is not None
     assert callback(force=False) is None
+
+
+def test_model_preview_excludes_reviewed_replacements_but_keeps_alias_conflicts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The bounded terminal preview shows unresolved choices, not approved scores."""
+    results = tmp_path / "results"
+    monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results)
+    _enable_real_collector_publisher(monkeypatch=monkeypatch, tmp_path=tmp_path)
+    approved = {}
+    predecessors: dict[ResultIdentity, str | None] = {}
+    expected = {}
+    lines = []
+    for dataset in ("approved-a", "approved-b", "approved-c", "unresolved"):
+        stored = _ranked_collector_record(score=0.2, dataset=dataset)
+        incoming = _ranked_collector_record(score=0.9, dataset=dataset)
+        identity = identity_from_eee_record(stored)
+        relative = identity_to_path(identity)
+        canonical = results / relative
+        canonical.parent.mkdir(parents=True, exist_ok=True)
+        content = json.dumps(stored).encode()
+        canonical.write_bytes(content)
+        FakeHfApi.objects[relative.as_posix()] = content
+        line = json.dumps(incoming, separators=(",", ":"))
+        lines.append(line)
+        if dataset == "unresolved":
+            expected[relative.as_posix()] = stored
+        else:
+            approved[identity] = line
+            predecessors[identity] = hashlib.sha256(content).hexdigest()
+            expected[relative.as_posix()] = incoming
+    alias = results / "legacy" / "alias.json"
+    alias.parent.mkdir()
+    alias.write_text(
+        json.dumps(_ranked_collector_record(score=0.5, dataset="approved-c"))
+    )
+    resolver = result_conflict_prompt.resolve_result_interactively
+    inputs = iter(["current"])
+    monkeypatch.setattr(
+        result_conflict_prompt,
+        "resolve_result_interactively",
+        lambda **kwargs: resolver(
+            **kwargs, input_fn=lambda _prompt: next(inputs), interactive=True
+        ),
+    )
+
+    assert collect_evaluation_results.upload_results_to_hf(
+        new_results_path=tmp_path / "incoming.jsonl",
+        pending_lines=lines,
+        accepted_results=approved,
+        accepted_predecessors=predecessors,
+    )
+
+    preview = capsys.readouterr().out
+    assert "approved-a |" not in preview
+    assert "approved-b |" not in preview
+    assert "approved-c |" in preview
+    assert "unresolved |" in preview
+    assert {path: json.loads(FakeHfApi.objects[path]) for path in expected} == expected
 
 
 def test_pending_upload_leaves_unrelated_alias_for_full_retry(
@@ -1393,6 +1511,23 @@ def test_public_upload_preserves_nullable_identity_flags(
         )
 
 
+def test_public_upload_preserves_unicode_separators_in_jsonl_strings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only a newline, not a Unicode line or paragraph separator, ends a record."""
+    results = tmp_path / "results"
+    monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results)
+    _enable_real_collector_publisher(monkeypatch=monkeypatch, tmp_path=tmp_path)
+    record = {**_ranked_collector_record(), "name": "text\u2028line\u2029paragraph"}
+    staging = tmp_path / "incoming.jsonl"
+    staging.write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
+    path = identity_to_path(identity_from_eee_record(record))
+
+    assert collect_evaluation_results.upload_results_to_hf(new_results_path=staging)
+    assert json.loads((results / path).read_bytes()) == record
+    assert json.loads(FakeHfApi.objects[path.as_posix()]) == record
+
+
 def test_public_upload_reapproves_final_winner_after_multiple_contenders(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1608,6 +1743,65 @@ def test_standalone_upload_includes_unstaged_local_results(
         assert identity is not None
         path = identity_to_path(identity).as_posix()
         assert json.loads(FakeHfApi.objects[path]) == record
+
+
+@pytest.mark.parametrize("choice", ["abort", "incoming", "earlier-stored"])
+def test_upload_checks_final_engine_winner_against_canonical_record(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, choice: str
+) -> None:
+    """Automatic alias and engine preferences do not authorise a canonical conflict."""
+    results = tmp_path / "results"
+    original = _ranked_collector_record(score=0.2)
+    predecessor = (json.dumps(original, indent=2) + "\n").encode()
+    path = identity_to_path(identity_from_eee_record(original))
+    canonical = results / path
+    canonical.parent.mkdir(parents=True)
+    canonical.write_bytes(predecessor)
+    FakeHfApi.objects[path.as_posix()] = predecessor
+    legacy = results / "legacy"
+    legacy.mkdir()
+    (legacy / "a.json").write_text(
+        json.dumps(_ranked_collector_record(score=0.2, engine="LiteLLM"))
+    )
+    if choice == "earlier-stored":
+        (legacy / "b.json").write_text(
+            json.dumps(_ranked_collector_record(score=0.4, engine="LiteLLM"))
+        )
+    candidate = _ranked_collector_record(score=0.9, engine="vLLM")
+    staging = tmp_path / "incoming.jsonl"
+    staging.write_bytes(b"existing staging\n")
+    monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results)
+    _enable_real_collector_publisher(monkeypatch=monkeypatch, tmp_path=tmp_path)
+    resolver = result_conflict_prompt.resolve_result_interactively
+    inputs = iter(["stored" if choice == "earlier-stored" else choice])
+    monkeypatch.setattr(
+        result_conflict_prompt,
+        "resolve_result_interactively",
+        lambda **kwargs: resolver(
+            **kwargs, input_fn=lambda _prompt: next(inputs), interactive=True
+        ),
+    )
+
+    succeeded = collect_evaluation_results.upload_results_to_hf(
+        new_results_path=staging, pending_lines=[json.dumps(candidate)]
+    )
+
+    assert succeeded is (choice != "abort")
+    if choice == "incoming":
+        assert json.loads(canonical.read_bytes()) == candidate
+        assert json.loads(staging.read_bytes()) == candidate
+        assert json.loads(FakeHfApi.objects[path.as_posix()]) == candidate
+        assert (
+            FakeHfApi.objects[f"_history/{hashlib.sha256(predecessor).hexdigest()}.bin"]
+            == predecessor
+        )
+    else:
+        assert canonical.read_bytes() == predecessor
+        assert FakeHfApi.objects == {path.as_posix(): predecessor}
+        if choice == "abort":
+            assert staging.read_bytes() == b"existing staging\n"
+        else:
+            assert json.loads(staging.read_bytes()) == original
 
 
 @pytest.mark.parametrize(

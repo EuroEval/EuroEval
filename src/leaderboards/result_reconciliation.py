@@ -7,7 +7,6 @@ import typing as t
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from types import MappingProxyType
 
 from . import result_conflict_prompt
 from .result_conflicts import (
@@ -102,7 +101,7 @@ class _BatchChoices:
         Args:
             groups: Initial contenders grouped by identity.
             incoming: Collection contenders that follow the stored aliases.
-            predecessors: Processing predecessors compared only to input winners.
+            predecessors: Canonical predecessors compared only to final winners.
         """
         if self._resolver is not result_conflict_prompt.resolve_result_interactively:
             return
@@ -140,19 +139,19 @@ class _BatchChoices:
         )
 
     def select(
-        self, *, contenders: Sequence[_Contender]
-    ) -> tuple[_Contender, list[ConflictDecision]]:
+        self, *, contenders: Sequence[_Contender], explicitly_selected: bool = False
+    ) -> tuple[_Contender, list[ConflictDecision], bool]:
         """Fold ordered contenders using automatic policy and exact owner choices.
 
         Args:
             contenders: Nonempty sequence of contenders for one result identity.
+            explicitly_selected: Whether an earlier fold explicitly chose the first.
 
         Returns:
-            The winner and explicit adapter decisions made along the way.
+            The winner, explicit decisions, and whether the winner is explicit.
         """
         current = contenders[0]
         explicit: list[ConflictDecision] = []
-        explicitly_selected = False
         for candidate in contenders[1:]:
             decision = _compare(current=current, candidate=candidate)
             if decision.needs_choice:
@@ -184,7 +183,7 @@ class _BatchChoices:
             ):
                 explicitly_selected = decision.reason is ConflictReason.EXPLICIT_CHOICE
             current = winner
-        return current, explicit
+        return current, explicit, explicitly_selected
 
     def resolve(
         self,
@@ -476,7 +475,7 @@ class StoredResult:
 class CollectionResultBatch:
     """Resolve local aliases before merging eligible incoming result records.
 
-    Inspect ``sources`` to verify review predecessors before calling ``reconcile``.
+    Callers verify review predecessors before passing approvals to ``reconcile``.
     The batch does not touch the filesystem or publish anything.
     """
 
@@ -487,42 +486,33 @@ class CollectionResultBatch:
         incoming: Sequence[dict[str, t.Any]],
         conflict_resolver: Callable[..., ConflictDecision] | None = None,
     ) -> None:
-        """Resolve the stored aliases using the full batch's conflict inventory.
+        """Group the stored and incoming records for reconciliation.
 
         Args:
             stored: Local result records in tree traversal order.
             incoming: Eligible incoming records in staging order.
             conflict_resolver: Owner-choice adapter; None uses automatic policy only.
         """
-        aliases = _group_contenders(
+        self._aliases = _group_contenders(
             contenders=[
                 _Contender(content=item.content, record=item.record, path=item.path)
                 for item in stored
             ]
         )
+        self._predecessors = {
+            identity: item
+            for identity, contenders in self._aliases.items()
+            for item in contenders
+            if item.path == identity_to_path(identity)
+        }
         self._incoming = _group_contenders(
             contenders=[
                 _Contender(content=encode_collection_result(record), record=record)
                 for record in incoming
             ]
         )
-        _validate_paths(identities=(*aliases, *self._incoming))
-        self._choices = _BatchChoices(resolver=conflict_resolver)
-        self._choices.inventory(groups=aliases, incoming=self._incoming)
-        self._stored: dict[ResultIdentity, _Contender] = {}
-        self._explicit_aliases: set[ResultIdentity] = set()
-        sources: dict[ResultIdentity, bytes] = {}
-        for identity, contenders in aliases.items():
-            canonical_path = identity_to_path(identity)
-            winner, decisions = self._choices.select(contenders=contenders)
-            self._stored[identity] = winner
-            if decisions:
-                self._explicit_aliases.add(identity)
-            sources[identity] = next(
-                (item.content for item in contenders if item.path == canonical_path),
-                winner.content,
-            )
-        self.sources: Mapping[ResultIdentity, bytes] = MappingProxyType(sources)
+        _validate_paths(identities=(*self._aliases, *self._incoming))
+        self._conflict_resolver = conflict_resolver
 
     def reconcile(
         self, *, approved_records: Mapping[ResultIdentity, bytes] | None = None
@@ -535,47 +525,81 @@ class CollectionResultBatch:
         Returns:
             Final winners and only the proofs applicable to their predecessors.
         """
+        approved_records = approved_records or {}
+        approved_incoming = {
+            identity: item
+            for identity, approval in approved_records.items()
+            for item in self._incoming.get(identity, [])
+            if item.content == approval
+        }
+        incoming = {
+            identity: contenders
+            for identity, contenders in self._incoming.items()
+            if identity not in approved_records
+        }
+        choices = _BatchChoices(resolver=self._conflict_resolver)
+        choices.inventory(
+            groups=self._aliases,
+            incoming=incoming,
+            predecessors={
+                identity: item
+                for identity, item in self._predecessors.items()
+                if identity not in approved_incoming
+            },
+        )
+        stored = {
+            identity: choices.select(contenders=contenders)
+            for identity, contenders in self._aliases.items()
+        }
         records: dict[ResultIdentity, dict[str, t.Any]] = {}
+        sources: dict[ResultIdentity, bytes] = {}
         decisions: list[ConflictDecision] = []
-        for identity in dict.fromkeys((*self._stored, *self._incoming)):
-            contenders = self._incoming.get(identity, [])
-            approval = (approved_records or {}).get(identity)
-            stored = self._stored.get(identity)
-            if approval is not None:
-                # Review supersedes unapproved alternatives; it does not depend on
-                # which contender the automatic policy would have selected.
-                winner = next(
-                    (item for item in contenders if item.content == approval), stored
-                )
-                incoming_decisions: list[ConflictDecision] = []
-                if winner is None:
-                    continue
-            else:
-                if stored is not None:
-                    contenders = [stored, *contenders]
-                winner, incoming_decisions = self._choices.select(contenders=contenders)
+        for identity in dict.fromkeys((*stored, *self._incoming)):
+            local, _, explicitly_selected = stored.get(identity, (None, [], False))
+            canonical = self._predecessors.get(identity)
+            source = canonical or local
+            if source is not None:
+                sources[identity] = source.content
+            if identity in approved_incoming:
+                # The exact reviewed record supersedes incoming alternatives, not
+                # the owner choices needed for other conflicts in this model.
+                records[identity] = approved_incoming[identity].record
+                continue
+            contenders = incoming.get(identity, [])
+            if local is not None:
+                contenders = [local, *contenders]
+            if not contenders:
+                continue
+            winner, _, explicitly_selected = choices.select(
+                contenders=contenders, explicitly_selected=explicitly_selected
+            )
             record = winner.record
-            source = self.sources.get(identity)
-            if source is not None and (
-                identity in self._explicit_aliases or incoming_decisions
+            if (
+                source is not None
+                and record != source.record
+                and (canonical is not None or explicitly_selected)
             ):
-                # The owner's batch choice already selected this contender. Its
-                # role may flip when compared with the canonical predecessor.
+                # An explicit winner can change roles against the canonical file.
+                # Automatic winners must pass that comparison on their own merits.
                 record, decision = reconcile_final_winner(
                     candidate=record,
-                    source=source,
+                    source=source.content,
                     identity=identity,
                     prior_decisions=[],
-                    conflict_resolver=None,
+                    conflict_resolver=choices.resolve,
                     serialise=encode_collection_result,
-                    approved_candidate_bytes=encode_collection_result(record),
+                    approved_candidate_bytes=(
+                        encode_collection_result(record)
+                        if explicitly_selected
+                        else None
+                    ),
                 )
                 if decision is not None:
                     decisions.append(decision)
             records[identity] = record
         return _result_batch(
             records=records,
-            sources=self.sources,
+            sources=sources,
             decisions=decisions,
             serialise=encode_collection_result,
         )
@@ -629,7 +653,7 @@ def reconcile_processed_results(
         identity: choices.select(contenders=group)
         for identity, group in contenders.items()
     }
-    for identity, (winner, prior_decisions) in selected.items():
+    for identity, (winner, prior_decisions, _) in selected.items():
         record = winner.record
         if identity in predecessors:
             record, decision = reconcile_final_winner(

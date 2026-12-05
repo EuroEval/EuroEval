@@ -221,8 +221,6 @@ def test_collection_batch_binds_selected_alias_to_canonical_bytes(
             resolve_result_conflict, choice=ConflictChoice.STORED
         ),
     )
-    assert collection.sources == {identity: predecessor}
-
     batch = collection.reconcile()
 
     payload = serialise_record(alias)
