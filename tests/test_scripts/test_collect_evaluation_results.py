@@ -13,7 +13,12 @@ from click.testing import CliRunner
 
 from euroeval_worker.review import PublicStagingError, VolunteerReviewer
 from euroeval_worker.review_models import ReviewReport, ValidatedRecord
-from leaderboards import canonical_publication, constants, result_loading
+from leaderboards import (
+    canonical_publication,
+    constants,
+    result_conflict_prompt,
+    result_loading,
+)
 from leaderboards.result_conflicts import ConflictChoice, ConflictDecision
 from leaderboards.result_identity import (
     UnresolvedResultConflictError,
@@ -360,7 +365,7 @@ def test_collector_abort_preserves_staging_and_local_results(
     monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results_dir)
     monkeypatch.setattr(collect_evaluation_results, "NEW_RESULTS_PATH", staging)
     monkeypatch.setattr(
-        collect_evaluation_results,
+        result_conflict_prompt,
         "resolve_result_interactively",
         lambda **_kwargs: (_ for _ in ()).throw(
             UnresolvedResultConflictError("aborted")
@@ -507,9 +512,9 @@ def test_collector_forwards_explicit_choice_proof_through_publication(
             return nullcontext(self)
 
     monkeypatch.setattr(collect_evaluation_results, "CanonicalPublisher", Publisher)
-    actual_resolver = collect_evaluation_results.resolve_result_interactively
+    actual_resolver = result_conflict_prompt.resolve_result_interactively
     monkeypatch.setattr(
-        collect_evaluation_results,
+        result_conflict_prompt,
         "resolve_result_interactively",
         lambda **kwargs: actual_resolver(
             **kwargs, input_fn=lambda _prompt: "incoming", interactive=True
@@ -591,7 +596,7 @@ def test_collector_reuses_model_choice_for_newline_predecessors(
     staging.write_text("", encoding="utf-8")
     monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results_dir)
     _enable_real_collector_publisher(monkeypatch=monkeypatch, tmp_path=tmp_path)
-    actual_resolver = collect_evaluation_results.resolve_result_interactively
+    actual_resolver = result_conflict_prompt.resolve_result_interactively
     prompt_count = 0
 
     def choose(
@@ -620,9 +625,7 @@ def test_collector_reuses_model_choice_for_newline_predecessors(
             interactive=True,
         )
 
-    monkeypatch.setattr(
-        collect_evaluation_results, "resolve_result_interactively", choose
-    )
+    monkeypatch.setattr(result_conflict_prompt, "resolve_result_interactively", choose)
 
     assert collect_evaluation_results.upload_results_to_hf(
         new_results_path=staging, pending_lines=incoming_lines
@@ -666,7 +669,7 @@ def test_eof_after_earlier_choice_preserves_original_staging_and_records(
     incoming_second = json.loads(json.dumps(second))
     incoming_second["evaluation_results"][0]["score_details"]["score"] = 0.9
     answers = iter(["incoming"])
-    resolver = collect_evaluation_results.resolve_result_interactively
+    resolver = result_conflict_prompt.resolve_result_interactively
 
     def read_answer(_prompt: str) -> str:
         try:
@@ -695,9 +698,7 @@ def test_eof_after_earlier_choice_preserves_original_staging_and_records(
             interactive=True,
         )
 
-    monkeypatch.setattr(
-        collect_evaluation_results, "resolve_result_interactively", choose
-    )
+    monkeypatch.setattr(result_conflict_prompt, "resolve_result_interactively", choose)
     monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results_dir)
     monkeypatch.setattr(collect_evaluation_results, "NEW_RESULTS_PATH", staging)
     lines = [json.dumps(incoming_first), json.dumps(incoming_second)]
@@ -724,7 +725,7 @@ def test_harvested_conflict_abort_preserves_canonical_bytes(
     harvested = _ranked_collector_record(score=0.8)
     monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results_dir)
     monkeypatch.setattr(
-        collect_evaluation_results,
+        result_conflict_prompt,
         "resolve_result_interactively",
         lambda **_kwargs: (_ for _ in ()).throw(
             UnresolvedResultConflictError("aborted")
@@ -1407,7 +1408,7 @@ def test_public_upload_reapproves_final_winner_after_multiple_contenders(
     inputs = iter(["incoming", "stored", "incoming"])
     prompted_pairs: list[tuple[object, object]] = []
     approved_decisions: list[ConflictDecision] = []
-    resolver = collect_evaluation_results.resolve_result_interactively
+    resolver = result_conflict_prompt.resolve_result_interactively
 
     def choose(
         *,
@@ -1436,9 +1437,7 @@ def test_public_upload_reapproves_final_winner_after_multiple_contenders(
         approved_decisions.append(decision)
         return decision
 
-    monkeypatch.setattr(
-        collect_evaluation_results, "resolve_result_interactively", choose
-    )
+    monkeypatch.setattr(result_conflict_prompt, "resolve_result_interactively", choose)
     monkeypatch.setattr(collect_evaluation_results, "RESULTS_DIR", results_dir)
     _enable_real_collector_publisher(monkeypatch=monkeypatch, tmp_path=tmp_path)
     FakeHfApi.objects["foo_bar/task__test__zeroshot.json"] = original_bytes
@@ -1472,9 +1471,9 @@ def test_public_upload_restores_original_when_final_choice_is_stored(
     contender_b = _ranked_collector_record(score=0.5)
     contender_c = _ranked_collector_record(score=0.8)
     answers = iter(["stored"])
-    resolver = collect_evaluation_results.resolve_result_interactively
+    resolver = result_conflict_prompt.resolve_result_interactively
     monkeypatch.setattr(
-        collect_evaluation_results,
+        result_conflict_prompt,
         "resolve_result_interactively",
         lambda **kwargs: resolver(
             **kwargs, input_fn=lambda _prompt: next(answers), interactive=True
@@ -1521,9 +1520,9 @@ def test_staged_resolved_winner_is_not_reloaded_with_rejected_contender(
         result_loading, "_sync_results_from_bucket", lambda **_kwargs: None
     )
     _enable_real_collector_publisher(monkeypatch=monkeypatch, tmp_path=tmp_path)
-    resolver = collect_evaluation_results.resolve_result_interactively
+    resolver = result_conflict_prompt.resolve_result_interactively
     monkeypatch.setattr(
-        collect_evaluation_results,
+        result_conflict_prompt,
         "resolve_result_interactively",
         lambda **kwargs: resolver(
             **kwargs, input_fn=lambda _prompt: "stored", interactive=True
@@ -2076,9 +2075,9 @@ def test_upload_results_to_hf_manual_alias_choice_beats_canonical_path(
     canonical_bytes = json.dumps(canonical).encode("utf-8")
     canonical_path.write_bytes(canonical_bytes)
     answers = iter(["stored", "incoming"])
-    resolver = collect_evaluation_results.resolve_result_interactively
+    resolver = result_conflict_prompt.resolve_result_interactively
     monkeypatch.setattr(
-        collect_evaluation_results,
+        result_conflict_prompt,
         "resolve_result_interactively",
         lambda **kwargs: resolver(
             **kwargs, input_fn=lambda _prompt: next(answers), interactive=True

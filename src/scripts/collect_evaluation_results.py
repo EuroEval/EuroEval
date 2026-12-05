@@ -39,6 +39,7 @@ import tempfile
 import time
 import typing as t
 import urllib.error
+from collections.abc import Mapping
 from pathlib import Path
 
 import click
@@ -60,6 +61,7 @@ from euroeval_worker.review import (
     VolunteerReviewer,
     reviewer_from_environment,
 )
+from leaderboards import result_conflict_prompt
 from leaderboards.backup import backup_results
 from leaderboards.canonical_publication import BucketApi, CanonicalPublisher
 from leaderboards.collection_runtime import CollectionRuntime, writer_lock
@@ -83,12 +85,7 @@ from leaderboards.leaderboard_visibility import (
 from leaderboards.progress import action_progress
 from leaderboards.queue_parsing import extract_model_id
 from leaderboards.records import plain_model_id
-from leaderboards.result_conflict_prompt import (
-    collect_model_conflicts,
-    resolve_result_interactively,
-)
 from leaderboards.result_conflicts import (
-    ConflictChoice,
     ConflictDecision,
     ConflictReason,
     resolve_result_conflict,
@@ -98,10 +95,13 @@ from leaderboards.result_identity import (
     UnresolvedResultConflictError,
     identity_from_eee_record,
     identity_to_path,
-    raise_on_collision,
     sanitise_model_dir_name,
 )
-from leaderboards.result_reconciliation import reconcile_final_winner
+from leaderboards.result_reconciliation import (
+    CollectionResultBatch,
+    StoredResult,
+    encode_collection_result,
+)
 
 load_dotenv()
 
@@ -1064,179 +1064,95 @@ def upload_results_to_hf(
     Returns:
         True if upload succeeded, False otherwise.
     """
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-
-    # Capture exact predecessors during the existing load, not a second tree scan.
-    source_bytes: dict[ResultIdentity, bytes] = {}
-    decisions: list[ConflictDecision] = []
+    stored = _read_stored_results()
+    incoming = _read_incoming_results(path=new_results_path, lines=pending_lines)
+    approved = {
+        identity: line.encode("utf-8")
+        for identity, line in (accepted_results or {}).items()
+    }
+    eligible = [
+        record
+        for identity, record in incoming
+        if identity not in approved
+        or encode_collection_result(record) == approved[identity]
+    ]
     try:
-        model_choices: dict[str, ConflictChoice] = {}
-        local_records: list[tuple[Path, bytes, dict]] = []
-        conflict_inventory = _collect_model_conflicts(
-            lines=pending_lines,
-            source_path=new_results_path,
-            local_records=local_records,
+        collection = CollectionResultBatch(
+            stored=stored,
+            incoming=eligible,
+            conflict_resolver=result_conflict_prompt.resolve_result_interactively,
         )
-        existing = _load_existing_results(
-            sources=source_bytes,
-            decisions=decisions,
-            model_choices=model_choices,
-            model_conflicts=conflict_inventory,
-            local_records=local_records,
-        )
-
-        _assert_review_predecessors(
-            accepted_results=accepted_results or {},
-            accepted_predecessors=accepted_predecessors,
-            sources=source_bytes,
-        )
-
-        # Resolve the batch before touching staging, results, or checkpoints.
-        _process_new_results(
-            new_results_path,
-            existing,
-            decisions=decisions,
-            lines=pending_lines,
-            accepted_results=accepted_results,
-            model_choices=model_choices,
-            model_conflicts=conflict_inventory,
-        )
-    except (UnresolvedResultConflictError, ValueError) as error:
+        try:
+            _assert_review_predecessors(
+                accepted_results=accepted_results or {},
+                accepted_predecessors=accepted_predecessors,
+                sources=collection.sources,
+            )
+        except ValueError as error:
+            logger.error("Result collection aborted: %s", error)
+            return False
+        batch = collection.reconcile(approved_records=approved)
+    except UnresolvedResultConflictError as error:
         logger.error("Result collection aborted: %s", error)
         return False
 
-    # Bind publication evidence only to the canonical predecessor and final winner.
-    explicit_identities = {decision.evidence.identity for decision in decisions}
-    for identity in explicit_identities:
-        original_bytes = source_bytes.get(identity)
-        if original_bytes is None:
-            decisions[:] = [
-                item for item in decisions if item.evidence.identity != identity
-            ]
-            continue
-        final_record = existing[identity]
-        final_bytes = json.dumps(final_record, separators=(",", ":")).encode("utf-8")
-        prior_choices = [
-            item for item in decisions if item.evidence.identity == identity
-        ]
-        try:
-            winner, decision = reconcile_final_winner(
-                candidate=final_record,
-                source=original_bytes,
-                identity=identity,
-                prior_decisions=prior_choices,
-                conflict_resolver=lambda **kwargs: resolve_result_interactively(
-                    **kwargs,
-                    model_choices=model_choices,
-                    model_conflicts=conflict_inventory.get(identity[0]),
-                ),
-                serialise=lambda record: json.dumps(
-                    record, separators=(",", ":")
-                ).encode("utf-8"),
-                # The batch already selected this final contender, including
-                # choices that kept a non-canonical stored alias. Comparison roles
-                # may differ when binding it to the canonical predecessor.
-                approved_candidate_bytes=final_bytes,
-            )
-        except UnresolvedResultConflictError as error:
-            logger.error("Result collection aborted: %s", error)
-            return False
-        decisions[:] = [
-            item for item in decisions if item.evidence.identity != identity
-        ]
-        existing[identity] = winner
-        if decision is not None:
-            decisions.append(decision)
-
-    # Check if we got any results
-    if not existing:
+    if not batch.records:
         logger.warning("No valid results to upload.")
         return False
 
-    # === VALIDATE PHASE: build path->identity map before any mutation ===
-    _validate_paths(existing)
-    checkpoint_records, checkpoint_sources = _checkpoint_publication_inputs(
-        pending_lines=pending_lines,
-        existing=existing,
-        source_bytes=source_bytes,
-        decisions=decisions,
-    )
+    payloads = batch.payloads
+    sources = batch.sources
+    if pending_lines is not None:
+        staged_identities = {identity for identity, _ in incoming}
+        staged_identities.update(
+            decision.evidence.identity for decision in batch.decisions
+        )
+        payloads = {
+            identity: payload
+            for identity, payload in batch.payloads.items()
+            if identity in staged_identities
+        }
+        sources = {
+            identity: content
+            for identity, content in batch.sources.items()
+            if identity in payloads
+        }
+    publication_payloads = list(payloads.values())
     try:
         publisher = CanonicalPublisher(
             api=t.cast(BucketApi, HfApi()),
             token=os.environ.get("HF_TOKEN", ""),
             bucket=HF_RESULTS_BUCKET,
         )
-        prepare_options = {"decisions": decisions} if decisions else {}
+        prepare_options = {"decisions": batch.decisions} if batch.decisions else {}
         publisher.prepare(
-            records=checkpoint_records, sources=checkpoint_sources, **prepare_options
+            records=publication_payloads, sources=sources, **prepare_options
         )
     except (HfHubHTTPError, RuntimeError, ValueError) as error:
         logger.error("Could not checkpoint publication evidence: %s", error)
         return False
-    publication_identities: set[ResultIdentity] | None = None
+
     if pending_lines is not None:
-        publication_identities = _staged_result_identities(
-            lines=pending_lines, decisions=decisions
+        new_results_path.write_bytes(
+            b"".join(
+                payloads[identity] + b"\n"
+                for identity in sorted(payloads, key=identity_to_path)
+            )
         )
-        staged = [
-            json.dumps(existing[identity], separators=(",", ":"))
-            for identity in sorted(publication_identities, key=identity_to_path)
-            if identity in existing and not is_canary_record(existing[identity])
-        ]
-        new_results_path.write_text(
-            "\n".join(staged) + ("\n" if staged else ""), encoding="utf-8"
-        )
-    # === MUTATE PHASE: only after validation and evidence checkpoint ===
-    records_to_write = existing
-    if publication_identities is not None:
-        records_to_write = {
-            identity: record
-            for identity, record in existing.items()
-            if identity in publication_identities
-        }
     records_written, records_unchanged = _write_changed_records(
-        existing=records_to_write
+        payloads=payloads, records=batch.records
     )
-
-    # Remove stale ROOT-level RESULTS_DIR/*.jsonl artefacts
     _cleanup_stale_artefacts()
-
-    if not records_written:
-        logger.info(
-            f"All {records_unchanged:,} local records unchanged; verifying publication."
-        )
-
     logger.info(
         f"Wrote {records_written:,} changed record file(s) "
         f"({records_unchanged:,} unchanged) to {RESULTS_DIR}, uploading to bucket..."
     )
-
-    publication_records = existing
-    publication_sources = source_bytes
-    publication_decisions = decisions
-    if publication_identities is not None:
-        publication_records = {
-            identity: record
-            for identity, record in existing.items()
-            if identity in publication_identities
-        }
-        publication_sources = {
-            identity: content
-            for identity, content in source_bytes.items()
-            if identity in publication_identities
-        }
-        publication_decisions = [
-            decision
-            for decision in decisions
-            if decision.evidence.identity in publication_identities
-        ]
-
     return _upload_to_bucket(
-        records=publication_records,
-        source_bytes=publication_sources,
-        decisions=publication_decisions,
-        accepted_results=accepted_results,
+        publisher=publisher,
+        payloads=publication_payloads,
+        sources=sources,
+        decisions=batch.decisions,
+        accepted_records=approved,
         accepted_predecessors=accepted_predecessors,
     )
 
@@ -1244,7 +1160,7 @@ def upload_results_to_hf(
 def _assert_review_predecessors(
     accepted_results: dict[ResultIdentity, str],
     accepted_predecessors: dict[ResultIdentity, str | None] | None,
-    sources: dict[ResultIdentity, bytes],
+    sources: Mapping[ResultIdentity, bytes],
 ) -> None:
     """Check approval snapshots before local or remote publication changes.
 
@@ -1265,89 +1181,6 @@ def _assert_review_predecessors(
             raise ValueError("Canonical result changed since review; inspect again")
 
 
-def _checkpoint_publication_inputs(
-    *,
-    pending_lines: list[str] | None,
-    existing: dict[ResultIdentity, dict],
-    source_bytes: dict[ResultIdentity, bytes],
-    decisions: list[ConflictDecision],
-) -> tuple[list[bytes], dict[ResultIdentity, bytes]]:
-    """Select staged identities for the pre-mutation publication checkpoint.
-
-    Args:
-        pending_lines: Staged records supplied by the collector, if available.
-        existing: Reconciled local result records.
-        source_bytes: Exact bytes observed before local mutation.
-        decisions: Explicit conflict decisions requiring evidence.
-
-    Returns:
-        Candidate bytes and matching predecessor bytes for every identity that
-        the caller may mutate.
-    """
-    identities = {decision.evidence.identity for decision in decisions}
-    if pending_lines is None:
-        # Standalone publication may rewrite any loaded record, so checkpoint every
-        # possible candidate rather than relying on a staging-file subset.
-        identities.update(existing)
-    else:
-        identities.update(
-            _staged_result_identities(lines=pending_lines, decisions=decisions)
-        )
-
-    records = [
-        json.dumps(existing[identity], separators=(",", ":")).encode("utf-8")
-        for identity in identities
-        if identity in existing and not is_canary_record(existing[identity])
-    ]
-    sources = {
-        identity: source_bytes[identity]
-        for identity in identities
-        if identity in source_bytes
-    }
-    return records, sources
-
-
-def _staged_result_identities(
-    *, lines: list[str], decisions: list[ConflictDecision]
-) -> set[ResultIdentity]:
-    """Return identities named by staged lines or explicit conflict evidence.
-
-    Args:
-        lines: Staged JSONL records requested for publication.
-        decisions: Explicit decisions that must retain retry evidence.
-
-    Returns:
-        The staged and decision-bound result identities.
-    """
-    identities = {decision.evidence.identity for decision in decisions}
-    for line in lines:
-        if not line.strip():
-            continue
-        try:
-            identity = _extract_identity_key(json.loads(line))
-        except (json.JSONDecodeError, TypeError, ValueError):
-            continue
-        if identity is not None:
-            identities.add(identity)
-    return identities
-
-
-def _extract_identity_key(result: dict) -> ResultIdentity | None:
-    """Extract the identity key from a result record.
-
-    Args:
-        result:
-            The parsed result record.
-
-    Returns:
-        Identity tuple or None if extraction fails.
-    """
-    try:
-        return identity_from_eee_record(result)
-    except (ValueError, KeyError):
-        return None
-
-
 def _cleanup_stale_artefacts() -> None:
     """Remove stale ROOT-level RESULTS_DIR/*.jsonl artefacts."""
     for jsonl_file in RESULTS_DIR.glob("*.jsonl"):
@@ -1356,327 +1189,153 @@ def _cleanup_stale_artefacts() -> None:
             logger.info(f"Removed stale artefact {jsonl_file}")
 
 
-def _collect_model_conflicts(
-    *,
-    lines: list[str] | None,
-    source_path: Path,
-    local_records: list[tuple[Path, bytes, dict]] | None = None,
-) -> dict[str, list[tuple[dict, dict]]]:
-    """Inventory every local and incoming contender before prompting.
+def _read_incoming_results(
+    *, path: Path, lines: list[str] | None
+) -> list[tuple[ResultIdentity, dict]]:
+    """Parse eligible incoming records in staging order.
 
     Args:
-        lines: Incoming JSONL lines already harvested, or None to read the staging file.
-        source_path: Staging file used when incoming lines are not supplied.
-        local_records: Optional output of parsed local files for reuse by the loader.
+        path: Staging file when lines are not already supplied.
+        lines: Harvested and manually staged lines, if supplied.
 
     Returns:
-        Unresolved identity examples grouped by model for bounded prompts.
+        The public result records and their identities.
     """
-    contenders: dict[ResultIdentity, list[dict]] = {}
-    for path in sorted(RESULTS_DIR.glob("*/*.json")):
+    if lines is None:
+        if not path.exists():
+            logger.warning("Results file %s does not exist.", path)
+            return []
+        lines = path.read_text(encoding="utf-8").splitlines()
+    logger.info("Processing %s new result lines...", len(lines))
+    incoming = []
+    for line in lines:
+        if line.strip() and (parsed := _parse_public_record(content=line)) is not None:
+            incoming.append(parsed)
+    return incoming
+
+
+def _parse_public_record(*, content: str | bytes) -> tuple[ResultIdentity, dict] | None:
+    """Parse an eligible public result, excluding malformed and private canary input.
+
+    Args:
+        content: A stored JSON payload or incoming JSONL line.
+
+    Returns:
+        A valid public result identity and record, or None.
+    """
+    try:
+        record = json.loads(content)
+    except ValueError:
+        logger.warning("Skipping invalid result JSON.")
+        return None
+    if not isinstance(record, dict) or is_canary_record(record):
+        return None
+    try:
+        return identity_from_eee_record(record), record
+    except (ValueError, TypeError, AttributeError):
+        logger.debug("Skipping result without a valid identity.")
+        return None
+
+
+def _read_stored_results() -> list[StoredResult]:
+    """Read and parse eligible local records in one sorted tree traversal.
+
+    Returns:
+        Local contenders with the unmodified file bytes and tree-relative paths.
+    """
+    stored: list[StoredResult] = []
+    paths = sorted(RESULTS_DIR.glob("*/*.json"))
+    for path in tqdm(paths, desc="Loading local results", unit="file"):
         try:
             content = path.read_bytes()
-            record = json.loads(content)
-        except (OSError, json.JSONDecodeError):
+        except OSError:
+            logger.debug("Skipping unreadable file %s", path)
             continue
-        if local_records is not None:
-            local_records.append((path, content, record))
-        if is_canary_record(record):
-            continue
-        identity = _extract_identity_key(record)
-        if identity:
-            contenders.setdefault(identity, []).append(record)
-
-    if lines is None:
-        if not source_path.exists():
-            incoming_lines: list[str] = []
-        else:
-            incoming_lines = source_path.read_text(encoding="utf-8").splitlines()
-    else:
-        incoming_lines = lines
-    for line in incoming_lines:
-        if not line.strip():
-            continue
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if is_canary_record(record):
-            continue
-        identity = _extract_identity_key(record)
-        if identity:
-            contenders.setdefault(identity, []).append(record)
-    return collect_model_conflicts(contenders=contenders)
-
-
-def _load_existing_results(
-    sources: dict[ResultIdentity, bytes],
-    decisions: list[ConflictDecision],
-    model_choices: dict[str, ConflictChoice] | None = None,
-    model_conflicts: dict[str, list[tuple[dict, dict]]] | None = None,
-    local_records: list[tuple[Path, bytes, dict]] | None = None,
-) -> dict[ResultIdentity, dict]:
-    """Load existing results and capture exact predecessor bytes in one pass.
-
-    Args:
-        sources: Output mapping for canonical or winning alias bytes.
-        decisions: Collected explicit choices for durable publication.
-        model_choices: Explicit model-wide conflict choices reused for this collection.
-        model_conflicts: Complete conflict inventory for bounded model prompts.
-        local_records: Parsed local files captured during conflict inventory.
-
-    Returns:
-        Dictionary mapping identity to record.
-
-    """
-    existing: dict[ResultIdentity, dict] = {}
-    canonical_sources: dict[ResultIdentity, bytes] = {}
-    winning_sources: dict[ResultIdentity, bytes] = {}
-    files = local_records
-    if files is None:
-        files = []
-        for json_file in sorted(RESULTS_DIR.glob("*/*.json")):
-            if not json_file.is_file():
-                continue
-            try:
-                content = json_file.read_bytes()
-                record = json.loads(content)
-            except (OSError, json.JSONDecodeError):
-                logger.debug(f"Skipping unreadable file {json_file}")
-                continue
-            files.append((json_file, content, record))
-    for json_file, content, record in tqdm(
-        files, desc="Loading local results", unit="file"
-    ):
-        if is_canary_record(record):
-            continue
-        identity = _extract_identity_key(record)
-        if not identity:
-            continue
-        if json_file == RESULTS_DIR / identity_to_path(identity):
-            canonical_sources[identity] = content
-        if identity not in existing:
-            existing[identity] = record
-            winning_sources[identity] = content
-            continue
-
-        current = existing[identity]
-        decision = resolve_result_conflict(
-            current=current,
-            candidate=record,
-            current_bytes=winning_sources[identity],
-            candidate_bytes=content,
-        )
-        if decision.needs_choice:
-            decision = resolve_result_interactively(
-                current=current,
-                candidate=record,
-                current_bytes=winning_sources[identity],
-                candidate_bytes=content,
-                model_choices=model_choices,
-                model_conflicts=(model_conflicts or {}).get(identity[0]),
+        parsed = _parse_public_record(content=content)
+        if parsed is not None:
+            _, record = parsed
+            stored.append(
+                StoredResult(
+                    path=path.relative_to(RESULTS_DIR), content=content, record=record
+                )
             )
-            decisions.append(decision)
-        if decision.selected.value == "incoming" or (
-            decision.reason is ConflictReason.IDENTICAL
-            and json_file == RESULTS_DIR / identity_to_path(identity)
-        ):
-            existing[identity] = record
-            winning_sources[identity] = content
-    sources.update(winning_sources)
-    sources.update(canonical_sources)
-    return existing
-
-
-def _process_new_results(
-    new_results_path: Path,
-    existing: dict[ResultIdentity, dict],
-    *,
-    decisions: list[ConflictDecision] | None = None,
-    lines: list[str] | None = None,
-    accepted_results: dict[ResultIdentity, str] | None = None,
-    model_choices: dict[str, ConflictChoice] | None = None,
-    model_conflicts: dict[str, list[tuple[dict, dict]]] | None = None,
-) -> None:
-    """Process new results from JSONL file and merge into existing.
-
-    Args:
-        new_results_path:
-            Path to the JSONL file with new results.
-        existing:
-            Existing results dictionary (modified only after successful resolution).
-        decisions (optional): Output list for explicit owner choices.
-        lines (optional): Already harvested lines replacing the on-disk staging file.
-        accepted_results (optional): Exact incoming records already chosen by the owner.
-        model_choices (optional): Explicit model-wide choices reused from local aliases.
-        model_conflicts (optional): Complete conflict inventory for bounded prompts.
-
-    """
-    if lines is None and not new_results_path.exists():
-        logger.warning(f"Results file {new_results_path} does not exist.")
-        return
-
-    new_lines = (
-        lines
-        if lines is not None
-        else new_results_path.read_text(encoding="utf-8").split("\n")
-    )
-    logger.info(f"Processing {len(new_lines):,} new result lines...")
-    merged = existing.copy()
-
-    for line_number, line in enumerate(new_lines, start=1):
-        if not line.strip():
-            continue
-        try:
-            record = json.loads(line)
-            if is_canary_record(record):
-                continue
-            identity = _extract_identity_key(record)
-            if not identity:
-                logger.debug(f"Skipping line {line_number}: no identity")
-                continue
-
-            candidate_line = json.dumps(record, separators=(",", ":"))
-            accepted = accepted_results.get(identity) if accepted_results else None
-            if accepted is not None and accepted != candidate_line:
-                continue
-            if identity in merged:
-                current = merged[identity]
-                current_bytes = json.dumps(current, separators=(",", ":")).encode(
-                    "utf-8"
-                )
-                candidate_bytes = candidate_line.encode("utf-8")
-                decision = resolve_result_conflict(
-                    current=current,
-                    candidate=record,
-                    current_bytes=current_bytes,
-                    candidate_bytes=candidate_bytes,
-                    choice=ConflictChoice.INCOMING if accepted is not None else None,
-                )
-                if decision.needs_choice:
-                    decision = resolve_result_interactively(
-                        current=current,
-                        candidate=record,
-                        current_bytes=current_bytes,
-                        candidate_bytes=candidate_bytes,
-                        model_choices=model_choices,
-                        model_conflicts=(model_conflicts or {}).get(identity[0]),
-                    )
-                    if decisions is not None:
-                        decisions.append(decision)
-                if decision.selected == ConflictChoice.INCOMING:
-                    merged[identity] = record
-            else:
-                merged[identity] = record
-        except json.JSONDecodeError:
-            logger.warning(f"Skipping invalid JSON line: {line[:80]}...")
-    existing.clear()
-    existing.update(merged)
+    return stored
 
 
 def _upload_to_bucket(
-    records: dict[ResultIdentity, dict],
-    source_bytes: dict[ResultIdentity, bytes],
-    decisions: list[ConflictDecision] | None = None,
-    accepted_results: dict[ResultIdentity, str] | None = None,
-    accepted_predecessors: dict[ResultIdentity, str | None] | None = None,
+    *,
+    publisher: CanonicalPublisher,
+    payloads: list[bytes],
+    sources: dict[ResultIdentity, bytes],
+    decisions: list[ConflictDecision],
+    accepted_records: dict[ResultIdentity, bytes],
+    accepted_predecessors: dict[ResultIdentity, str | None] | None,
 ) -> bool:
-    """Upload changed files to HF bucket using batch operation.
+    """Publish the checkpointed batch in a locked publisher session.
 
     Args:
-        records:
-            Reconciled identity-to-record candidates for publication.
-        source_bytes:
-            Exact original bytes indexed by result identity.
-        decisions (optional): Explicit byte-bound owner choices.
-        accepted_predecessors (optional): Canonical digests observed before approval,
-            with None recording reviewed absence.
-        accepted_results (optional): Exact incoming records accepted during review.
+        publisher: The publisher that durably prepared the batch.
+        payloads: Exact final payloads selected for publication.
+        sources: Exact captured predecessor bytes.
+        decisions: Explicit byte-bound choices for the final payloads.
+        accepted_records: Exact incoming payloads accepted during review.
+        accepted_predecessors: Review-time canonical digests or reviewed absence.
 
     Returns:
-        True if upload succeeded, False otherwise.
+        Whether the upload succeeded.
     """
     try:
-        candidate_bytes = [
-            json.dumps(record, separators=(",", ":")).encode("utf-8")
-            for identity, record in records.items()
-            if not is_canary_record(record)
-        ]
-        sources = dict(source_bytes)
-        token = os.environ.get("HF_TOKEN", "")
-        publisher = CanonicalPublisher(
-            api=t.cast(BucketApi, HfApi()), token=token, bucket=HF_RESULTS_BUCKET
-        )
         with publisher.session() as session:
-            decision_options = {"decisions": decisions} if decisions else {}
-            session.prepare(
-                records=candidate_bytes, sources=sources, **decision_options
-            )
+            options = {"decisions": decisions} if decisions else {}
+            session.prepare(records=payloads, sources=sources, **options)
             session.publish(
-                records=candidate_bytes,
+                records=payloads,
                 sources=sources,
-                **decision_options,
+                **options,
                 accepted_predecessors=accepted_predecessors,
-                accepted_records={
-                    identity: line.encode("utf-8")
-                    for identity, line in (accepted_results or {}).items()
-                },
+                accepted_records=accepted_records,
             )
-        logger.info(f"Published {len(candidate_bytes)} file(s) to {HF_RESULTS_BUCKET}.")
+        logger.info(f"Published {len(payloads)} file(s) to {HF_RESULTS_BUCKET}.")
         return True
-    except (HfHubHTTPError, RuntimeError, ValueError) as e:
-        logger.error(f"Failed to publish to HF bucket: {e}")
+    except (HfHubHTTPError, RuntimeError, ValueError) as error:
+        logger.error(f"Failed to publish to HF bucket: {error}")
         return False
 
 
-def _validate_paths(existing: dict[ResultIdentity, dict]) -> None:
-    """Validate path->identity mapping before mutation.
+def _write_changed_records(
+    *, payloads: Mapping[ResultIdentity, bytes], records: Mapping[ResultIdentity, dict]
+) -> tuple[int, int]:
+    """Write selected payloads whose record content changed.
 
     Args:
-        existing:
-            Dictionary mapping identity to record.
-    """
-    path_to_identity: dict[Path, ResultIdentity] = {}
-    for identity in existing:
-        record_path = RESULTS_DIR / identity_to_path(identity)
-        if record_path in path_to_identity:
-            raise_on_collision(identity, path_to_identity[record_path])
-        path_to_identity[record_path] = identity
-
-
-def _write_changed_records(existing: dict[ResultIdentity, dict]) -> tuple[int, int]:
-    """Write only records whose content changed.
-
-    Args:
-        existing:
-            Dictionary mapping identity to record.
+        payloads: Exact publication payloads to write locally.
+        records: Parsed final records for semantic comparison.
 
     Returns:
         Tuple of (records_written, records_unchanged).
     """
     records_written = 0
     records_unchanged = 0
-    for identity, record in tqdm(
-        existing.items(), desc="Writing changed results", unit="file"
+    for identity, payload in tqdm(
+        payloads.items(), desc="Writing changed results", unit="file"
     ):
         record_path = RESULTS_DIR / identity_to_path(identity)
-        desired = json.dumps(record, separators=(",", ":"))
         try:
             if record_path.exists():
                 try:
-                    existing_content = json.loads(
-                        record_path.read_text(encoding="utf-8")
-                    )
-                    if existing_content == record:
+                    if (
+                        json.loads(record_path.read_text(encoding="utf-8"))
+                        == records[identity]
+                    ):
                         records_unchanged += 1
                         continue
                 except ValueError:
                     pass
             record_path.parent.mkdir(parents=True, exist_ok=True)
-            record_path.write_text(desired, encoding="utf-8")
+            record_path.write_bytes(payload)
             records_written += 1
-        except (ValueError, OSError) as e:
-            logger.warning(f"Failed to write record for {identity}: {e}")
+        except (ValueError, OSError) as error:
+            logger.warning("Failed to write record for %s: %s", identity, error)
     return records_written, records_unchanged
 
 
