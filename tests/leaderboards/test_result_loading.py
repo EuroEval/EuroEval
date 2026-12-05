@@ -11,12 +11,7 @@ import pytest
 
 from leaderboards import result_loading
 from leaderboards.result_identity import UnresolvedResultConflictError
-from leaderboards.result_loading import (
-    _dedup_by_storage_identity,
-    configure_leaderboard_result_filter,
-    load_raw_results,
-    reset_leaderboard_result_filter,
-)
+from leaderboards.result_loading import _dedup_by_storage_identity, load_raw_results
 
 
 class TestDedupByStorageIdentity:
@@ -162,7 +157,7 @@ class TestLoadRawResults:
     def _clear_cache(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> c.Generator[None]:
-        """Isolate staging, filters, and cached results between tests.
+        """Isolate staging and cached results between tests.
 
         Args:
             tmp_path:
@@ -178,10 +173,8 @@ class TestLoadRawResults:
             tmp_path / "new_results.jsonl",
         )
         load_raw_results.cache_clear()
-        reset_leaderboard_result_filter()
         yield
         load_raw_results.cache_clear()
-        reset_leaderboard_result_filter()
 
     def test_backup_mode_preserves_standalone_offsite_default(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -312,44 +305,6 @@ class TestLoadRawResults:
         assert load_raw_results()[0]["evaluation_results"][0]["score"] == 0.5
         path.write_text(json.dumps(_make_eee_record(score=0.6)))
         assert load_raw_results()[0]["evaluation_results"][0]["score"] == 0.6
-
-    def test_leaderboard_filter_hides_auxiliary_and_selected_models(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Retain source files while hiding them from leaderboard consumers.
-
-        Args:
-            tmp_path:
-                Temporary directory for files created by the test.
-            monkeypatch:
-                Pytest fixture for replacing dependencies during the test.
-        """
-        monkeypatch.setattr(
-            "leaderboards.result_loading.download_missing_bucket_files", lambda: 0
-        )
-        monkeypatch.setattr(
-            "leaderboards.result_loading.backup_results", lambda *, offsite=True: None
-        )
-        monkeypatch.setattr("leaderboards.result_loading.RESULTS_DIR", tmp_path)
-        model_dir = tmp_path / "models"
-        model_dir.mkdir()
-        records = [
-            _make_eee_record(model_id="org/excluded@revision", dataset="task-one"),
-            _make_eee_record(model_id="org/kept", dataset="task-two"),
-            _make_eee_record(
-                model_id="org/excluded@revision", dataset="contamination-canary-da"
-            ),
-        ]
-        for index, record in enumerate(records):
-            (model_dir / f"record-{index}.json").write_text(json.dumps(record))
-        configure_leaderboard_result_filter(excluded_models={"org/excluded"})
-        try:
-            filtered = load_raw_results()
-        finally:
-            reset_leaderboard_result_filter()
-
-        assert [item["model_info"]["id"] for item in filtered] == ["org/kept"]
-        assert len(list(model_dir.glob("*.json"))) == 3
 
     def test_loads_from_tree_structure(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

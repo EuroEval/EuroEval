@@ -60,7 +60,9 @@ class TestGlobalVariantSelection:
             {"eval_library": {"additional_details": {"dataset": "polish-dataset"}}},
         ]
 
-        monkeypatch.setattr(leaderboard_generation, "load_raw_results", lambda: results)
+        monkeypatch.setattr(
+            leaderboard_generation, "load_raw_results", lambda **_: results
+        )
         monkeypatch.setattr(
             leaderboard_generation,
             "group_results_by_model",
@@ -121,7 +123,9 @@ class TestGlobalVariantSelection:
 
         monkeypatch.setattr(leaderboard_generation, "OUTPUT_DIR", tmp_path)
         monkeypatch.setattr(
-            leaderboard_generation, "load_raw_results", lambda: pytest.fail("reload")
+            leaderboard_generation,
+            "load_raw_results",
+            lambda **_: pytest.fail("reload"),
         )
         monkeypatch.setattr(leaderboard_generation, "group_results_by_model", group)
         monkeypatch.setattr(leaderboard_generation, "extract_model_metadata", extract)
@@ -210,7 +214,9 @@ class TestGlobalVariantSelection:
         }
 
         monkeypatch.setattr(leaderboard_generation, "OUTPUT_DIR", tmp_path)
-        monkeypatch.setattr(leaderboard_generation, "load_raw_results", lambda: [{}])
+        monkeypatch.setattr(
+            leaderboard_generation, "load_raw_results", lambda **_: [{}]
+        )
         monkeypatch.setattr(
             leaderboard_generation,
             "group_results_by_model",
@@ -332,7 +338,9 @@ class TestInvalidResults:
         }
         monkeypatch.setattr(leaderboard_generation, "OUTPUT_DIR", tmp_path)
         monkeypatch.setattr(leaderboard_generation, "NUM_BOOTSTRAPS", 20)
-        monkeypatch.setattr(leaderboard_generation, "load_raw_results", lambda: [{}])
+        monkeypatch.setattr(
+            leaderboard_generation, "load_raw_results", lambda **_: [{}]
+        )
         monkeypatch.setattr(
             leaderboard_generation, "group_results_by_model", lambda results: scores
         )
@@ -1256,7 +1264,7 @@ def test_generate_all_models_csv_preserves_classifier_icon(
         },
     }
     monkeypatch.setattr(leaderboard_generation, "OUTPUT_DIR", tmp_path)
-    monkeypatch.setattr(leaderboard_generation, "load_raw_results", lambda: [{}])
+    monkeypatch.setattr(leaderboard_generation, "load_raw_results", lambda **_: [{}])
     monkeypatch.setattr(
         leaderboard_generation, "group_results_by_model", lambda results: model_results
     )
@@ -1321,7 +1329,7 @@ def test_generate_generative_csv_keeps_optional_orthogonal_scores_out_of_rank(
     }
     monkeypatch.setattr(leaderboard_generation, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(leaderboard_generation, "NUM_BOOTSTRAPS", 20)
-    monkeypatch.setattr(leaderboard_generation, "load_raw_results", lambda: [{}])
+    monkeypatch.setattr(leaderboard_generation, "load_raw_results", lambda **_: [{}])
     monkeypatch.setattr(
         leaderboard_generation, "group_results_by_model", lambda results: scores
     )
@@ -1414,7 +1422,7 @@ def test_generate_leaderboard_projects_orthogonal_scores_to_plain_model_variants
     }
     monkeypatch.setattr(leaderboard_generation, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(leaderboard_generation, "NUM_BOOTSTRAPS", 20)
-    monkeypatch.setattr(leaderboard_generation, "load_raw_results", lambda: [{}])
+    monkeypatch.setattr(leaderboard_generation, "load_raw_results", lambda **_: [{}])
     monkeypatch.setattr(
         leaderboard_generation, "group_results_by_model", lambda results: scores
     )

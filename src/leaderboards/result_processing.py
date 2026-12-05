@@ -13,7 +13,7 @@ import logging
 import re
 import typing as t
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Set
 from pathlib import Path
 
 from huggingface_hub import HfApi
@@ -22,7 +22,11 @@ from tqdm.auto import tqdm
 from .cache import Cache
 from .canonical_publication import BucketApi, CanonicalPublisher
 from .constants import HF_RESULTS_BUCKET, RESULTS_DIR
-from .contamination_canary import process_contamination_canaries
+from .contamination_canary import (
+    filter_leaderboard_records,
+    load_canary_exclusions,
+    process_contamination_canaries,
+)
 from .evaluation_common import resolve_hf_token
 from .model_metadata import add_missing_entries, fix_metadata, record_is_valid
 from .progress import action_progress
@@ -30,38 +34,37 @@ from .record_fields import deduplicate_records
 from .records import get_model_name
 from .result_conflicts import ConflictDecision
 from .result_identity import ResultIdentity, identity_from_eee_record, identity_to_path
-from .result_loading import (
-    configure_leaderboard_result_filter,
-    load_raw_results,
-    reset_leaderboard_result_filter,
-)
+from .result_loading import load_raw_results
 from .result_reconciliation import encode_processed_result, reconcile_processed_results
 
 logger = logging.getLogger(__name__)
 
 
-def configure_canary_result_filter(
-    *, backup_offsite: bool = True
+def load_leaderboard_results(
+    *, backup_offsite: bool = True, persisted_exclusions: Set[str] | None = None
 ) -> list[dict[str, t.Any]]:
-    """Score stored canary evidence and configure leaderboard-only filtering.
+    """Load results once and score stored canary evidence for leaderboard visibility.
 
     This is used when callers intentionally skip ordinary result processing but still
     need auxiliary records and positively detected models excluded from generated
-    leaderboards. Returns the same filtered records that a subsequent leaderboard read
-    would expose, avoiding a second sync/discovery pass.
+    leaderboards. Raw result reads remain unaffected.
 
     Args:
         backup_offsite:
             Whether the initial recovery snapshot is also archived offsite. Standalone
             callers retain the historical offsite behaviour.
+        persisted_exclusions:
+            Validated durable exclusions captured for this run. When omitted, load
+            them before reading results.
 
     Returns:
         Loaded records with auxiliary records and excluded models removed.
     """
-    reset_leaderboard_result_filter()
-    records = load_raw_results(backup_offsite=backup_offsite)
-    records, _, excluded_models, canary_report = process_contamination_canaries(
-        records=records
+    if persisted_exclusions is None:
+        persisted_exclusions = load_canary_exclusions()
+    records = load_raw_results(backup_offsite=backup_offsite, refresh_bucket=True)
+    _, _, excluded_models, canary_report = process_contamination_canaries(
+        records=records, persisted_exclusions=persisted_exclusions
     )
     if canary_report.get("status") == "unavailable":
         logger.warning(
@@ -69,18 +72,7 @@ def configure_canary_result_filter(
             canary_report.get("stage", "unknown"),
             canary_report.get("reason", "unknown_error"),
         )
-    configure_leaderboard_result_filter(excluded_models=excluded_models)
-    return [
-        record
-        for record in records
-        if not any(
-            model_id == excluded
-            or model_id.startswith(f"{excluded}@")
-            or model_id.startswith(f"{excluded}#")
-            for model_id in (identity_from_eee_record(record)[0],)
-            for excluded in excluded_models
-        )
-    ]
+    return filter_leaderboard_records(records=records, excluded_models=excluded_models)
 
 
 def process_results(
@@ -93,6 +85,8 @@ def process_results(
     upload_to_bucket: bool = False,
     conflict_resolver: Callable[..., ConflictDecision] | None = None,
     backup_offsite: bool = True,
+    *,
+    persisted_exclusions: Set[str] | None = None,
 ) -> list[dict[str, t.Any]]:
     """Process EuroEval records from a JSONL file.
 
@@ -119,17 +113,25 @@ def process_results(
         backup_offsite:
             Whether the initial recovery snapshot is also archived offsite. The
             standalone default preserves historical behaviour.
+        persisted_exclusions:
+            Validated durable exclusions captured for this run. When omitted, load
+            them before reading results.
 
     Returns:
         Reconciled public records eligible for leaderboard generation. These are the
         exact winners written and optionally published; canary-excluded models are
         omitted, although their ordinary records remain in storage.
     """
+    if persisted_exclusions is None:
+        persisted_exclusions = load_canary_exclusions()
     # Keep storage-identity contenders intact until the model-wide resolver sees them.
-    reset_leaderboard_result_filter()
-    records = load_raw_results(backup_offsite=backup_offsite, deduplicate=False)
+    records = load_raw_results(
+        backup_offsite=backup_offsite, deduplicate=False, refresh_bucket=True
+    )
     records, canary_records, excluded_models, canary_report = (
-        process_contamination_canaries(records=records)
+        process_contamination_canaries(
+            records=records, persisted_exclusions=persisted_exclusions
+        )
     )
     if canary_report.get("status") == "unavailable":
         logger.warning(
@@ -201,14 +203,11 @@ def process_results(
         upload_to_bucket=False,
         local_only_label="private contamination-canary",
     )
-    configure_leaderboard_result_filter(excluded_models=excluded_models)
     load_raw_results.cache_clear()
     logger.info("Cleared load_raw_results cache.")
-    return [
-        record
-        for record in reconciled_records
-        if identity_from_eee_record(record)[0] not in excluded_models
-    ]
+    return filter_leaderboard_records(
+        records=reconciled_records, excluded_models=excluded_models
+    )
 
 
 def _upload_per_model_files(
