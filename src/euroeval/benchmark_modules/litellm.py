@@ -162,7 +162,9 @@ MODEL_MAX_LENGTH_MAPPING = {
     # Anthropic models
     ANTHROPIC_PREFIX + r"claude-(opus|sonnet)-5": 1_000_000,
     ANTHROPIC_PREFIX + r"claude-(fable|mythos)-5(?:-1)?": 1_000_000,
-    (ANTHROPIC_PREFIX + r"claude-(?:(?:opus|sonnet|haiku)-5-5|fable-5-2)"): 1_000_000,
+    (
+        ANTHROPIC_PREFIX + r"claude-(?:(?:opus|sonnet|haiku)-5-5|(?:fable|mythos)-5-2)"
+    ): 1_000_000,
     ANTHROPIC_PREFIX + r"claude-opus-4-8": 1_000_000,
     ANTHROPIC_PREFIX + r"claude-sonnet-4-6": 1_000_000,
     ANTHROPIC_PREFIX + r"claude-haiku-4-5": 200_000,
@@ -176,10 +178,15 @@ MODEL_MAX_LENGTH_MAPPING = {
     r"(gemini/)?gemini-1\.5-pro.*": 2_097_152,
     r"(gemini/)?gemini-(?:2(?:\.[05])?|3(?:\.0)?)-(flash|pro).*": 1_048_576,
     # Mistral models: https://docs.mistral.ai/models/mistral-large-4-0
-    r"mistral-large-4-0": 1_000_000,
-    r"mistral-large": 1_000_000,
+    r"(?:mistral/)?mistral-large-4-0": 1_000_000,
+    r"(?:mistral/)?mistral-large": 1_000_000,
     # https://docs.mistral.ai/models/mistral-small-4-0-26-03
-    r"mistral-small-(?:2603|latest|4-0-26-03)": 262_144,
+    r"(?:mistral/)?mistral-small-(?:2603|latest|4-0-26-03)": 262_144,
+    # Official model catalogue: https://docs.mistral.ai/models/zai-glm-5-4
+    # https://docs.mistral.ai/models/zai-glm-5-3
+    r"mistral/zai-glm-5-(?:4|3|latest)|mistral/zai-glm-latest": 1_000_000,
+    # https://docs.mistral.ai/models/deepseek-v4-flash-1017
+    r"mistral/deepseek-v4-1-flash-1017": 1_000_000,
     # xAI models
     (r"(?:bedrock(?:_mantle)?/)?(?:(?:global|us)\.)?xai\.grok-4\.7"): 524_288,
     XAI_PREFIX + r"grok-4\.3": 1_000_000,
@@ -299,6 +306,8 @@ MODEL_RELEASE_DATE_MAPPING = {
     (ANTHROPIC_PREFIX + r"claude-haiku-5-5"): "2026-10-07",
     (ANTHROPIC_PREFIX + r"claude-fable-5-2"): "2026-11-09",
     ANTHROPIC_PREFIX + r"claude-(?:fable|mythos)-5-1": "2026-09-01",
+    # https://www.anthropic.com/claude-fable-and-mythos-5-2
+    ANTHROPIC_PREFIX + r"claude-mythos-5-2": "2026-11-09",
     # Google; dates: https://ai.google.dev/gemini-api/docs/changelog
     r"(gemini/)?gemini-4-argon": "2026-10-13",
     r"(gemini/)?gemini-4-carbon": "2026-11-10",
@@ -340,7 +349,10 @@ MODEL_RELEASE_DATE_MAPPING = {
 }
 
 REASONING_MODELS = [
-    r"mistral-large(?:-4-0)?",
+    r"(?:mistral/)?mistral-large(?:-4-0)?",
+    r"(?:mistral/)?mistral-small-(?:2603|latest|4-0-26-03)",
+    r"mistral/zai-glm-5-(?:4|3)|mistral/zai-glm-(?:latest|5-latest)",
+    r"mistral/deepseek-v4-1-flash-1017",
     r"(gemini/)?gemini-4-(carbon|neon|hydrogen|argon)",
     r"deepseek/deepseek-v4-pro",
     OPENAI_PREFIX + r"gpt-6(?:\.[12])?-(?:astra|sol|luna|terra|cyber)",
@@ -354,7 +366,7 @@ REASONING_MODELS = [
     XAI_PREFIX + r"grok-3-mini.*",
     r"deepseek/deepseek-flash.*",
     r".*gpt-oss.*",
-    (ANTHROPIC_PREFIX + r"claude-(?:(?:opus|sonnet|haiku)-5-5|fable-5-2)"),
+    (ANTHROPIC_PREFIX + r"claude-(?:(?:opus|sonnet|haiku)-5-5|(?:fable|mythos)-5-2)"),
     r"(ordbogen/)?odin-.*",
 ]
 
@@ -368,6 +380,7 @@ BASE_DECODER_MODELS = [
 ]
 
 CUSTOM_INFERENCE_API_PREFIXES = [
+    "mistral/",
     "deepseek/",
     "bedrock/",
     "bedrock_mantle/",
