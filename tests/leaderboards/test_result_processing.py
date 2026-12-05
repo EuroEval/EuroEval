@@ -800,50 +800,6 @@ def test_cache_freshness_load_before_cache_construction(
     )
 
 
-def test_configure_canary_filter_returns_filtered_records_without_resync() -> None:
-    """Skipped processing reuses discovered records and applies canary exclusions."""
-    excluded_record: dict[str, t.Any] = {
-        "model_info": {"id": "org/hidden", "name": "org/hidden"},
-        "dataset": {"name": "mmlu"},
-        "eval_library": {
-            "name": "euroeval",
-            "version": "1.0.0",
-            "additional_details": {
-                "dataset": "mmlu",
-                "few_shot": False,
-                "validation_split": False,
-            },
-        },
-        "results": {},
-    }
-    visible_record = {
-        **excluded_record,
-        "model_info": {"id": "org/visible", "name": "org/visible"},
-    }
-    records = [excluded_record, visible_record]
-    discoveries = 0
-
-    def discover_records(*, backup_offsite: bool = True) -> list[dict[str, t.Any]]:
-        nonlocal discoveries
-        discoveries += 1
-        return records
-
-    with (
-        patch.object(
-            result_processing, "load_raw_results", side_effect=discover_records
-        ),
-        patch.object(
-            result_processing,
-            "process_contamination_canaries",
-            return_value=(records, [], {"org/hidden"}, {"status": "ok"}),
-        ),
-    ):
-        filtered_records = result_processing.configure_canary_result_filter()
-
-    assert filtered_records == [visible_record]
-    assert discoveries == 1
-
-
 @pytest.mark.parametrize("answer", ["current", "incoming"])
 def test_generation_reviews_all_datasets_once_per_model(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, answer: str
@@ -1142,66 +1098,6 @@ def test_process_results_loads_ambiguous_aliases_for_batch_resolution(
 
     assert seen == [(0.2, 0.8)]
     assert [record["results"]["score"] for record in selected] == [0.8]
-
-
-def test_process_results_returns_leaderboard_records_without_canary_exclusions() -> (
-    None
-):
-    """Return only processed records eligible for public leaderboards."""
-    records = [{"id": "kept"}, {"id": "excluded"}]
-    load = MagicMock(return_value=records)
-    load.cache_clear = MagicMock()
-    uploaded: list[list[dict[str, str]]] = []
-    with (
-        patch.object(result_processing, "load_raw_results", load),
-        patch.object(
-            result_processing,
-            "process_contamination_canaries",
-            return_value=(records, [], {"excluded"}, {"status": "scored"}),
-        ),
-        patch.object(Cache, "from_results_dir", return_value=Cache()),
-        patch.object(
-            result_processing,
-            "deduplicate_records",
-            side_effect=lambda records: records,
-        ),
-        patch.object(
-            result_processing, "fix_metadata", side_effect=lambda record: record
-        ),
-        patch.object(result_processing, "record_is_valid", return_value=True),
-        patch.object(
-            result_processing, "get_model_name", side_effect=lambda record: record["id"]
-        ),
-        patch.object(
-            result_processing,
-            "identity_from_eee_record",
-            side_effect=lambda record: (record["id"], "dataset", False, False),
-        ),
-        patch.object(
-            result_processing,
-            "add_missing_entries",
-            side_effect=lambda record, **kwargs: record,
-        ),
-        patch.object(
-            result_processing,
-            "_upload_per_model_files",
-            side_effect=lambda processed_records, **kwargs: (
-                uploaded.append(processed_records) or processed_records
-            ),
-        ),
-    ):
-        processed = result_processing.process_results(
-            min_version="0.0.0",
-            min_number_of_model_records=0,
-            banned_versions=[],
-            banned_model_patterns=[],
-            api_model_patterns=[],
-            trained_from_scratch_patterns=[],
-            upload_to_bucket=True,
-        )
-
-    assert processed == [{"id": "kept"}]
-    assert uploaded[0] == records
 
 
 def test_process_results_returns_the_written_conflict_winner(

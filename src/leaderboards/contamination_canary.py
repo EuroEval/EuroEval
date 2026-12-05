@@ -27,6 +27,8 @@ from euroeval.canary_evidence import (
     normalise_completion,
 )
 
+from .records import strip_anchor
+
 logger = logging.getLogger(__name__)
 
 CANARY_KEY_ENV = "EUROEVAL_CANARY_KEY"
@@ -61,6 +63,75 @@ def _record_timestamp(record: dict[str, object]) -> str:
     """
     value = record.get("evaluation_timestamp")
     return value if isinstance(value, str) else ""
+
+
+def filter_leaderboard_records(
+    records: c.Sequence[dict[str, object]], excluded_models: c.Collection[str]
+) -> list[dict[str, object]]:
+    """Select public leaderboard records without changing the source records.
+
+    Args:
+        records:
+            EEE result records, potentially including auxiliary canary records.
+        excluded_models:
+            Model IDs to hide, including any revisions and variants of those IDs.
+
+    Returns:
+        A new list of visible records in their original order.
+    """
+    excluded = set(excluded_models)
+    visible: list[dict[str, object]] = []
+    for record in records:
+        if is_canary_record(record=record):
+            continue
+        if excluded and (stored_id := _record_model_id(record=record)) is not None:
+            model_id = strip_anchor(model_id=stored_id)
+            base_id = model_id.split("@", 1)[0].split("#", 1)[0]
+            if model_id in excluded or base_id in excluded:
+                continue
+        visible.append(record)
+    return visible
+
+
+def _record_model_id(record: dict[str, object]) -> str | None:
+    """Read the stored model identifier, falling back to its name.
+
+    Args:
+        record:
+            EEE record whose model metadata may be malformed.
+
+    Returns:
+        Model identifier, or None when none can be recovered.
+    """
+    model_info = record.get("model_info")
+    if isinstance(model_info, dict):
+        value = model_info.get("id") or model_info.get("name")
+        if isinstance(value, str):
+            return value
+    return None
+
+
+def is_canary_record(record: dict[str, object]) -> bool:
+    """Return whether an EEE record is an auxiliary contamination-canary result.
+
+    Args:
+        record:
+            EEE result record to inspect.
+
+    Returns:
+        Whether its dataset identifies it as a canary result.
+    """
+    library = record.get("eval_library")
+    if not isinstance(library, dict):
+        return False
+    details = library.get("additional_details")
+    if not isinstance(details, dict):
+        return False
+    dataset = details.get("dataset")
+    return isinstance(dataset, str) and (
+        dataset == CANARY_RESULT_DATASET
+        or dataset.startswith(f"{CANARY_RESULT_DATASET}-")
+    )
 
 
 def process_contamination_canaries(
@@ -380,29 +451,6 @@ def partition_canary_records(
     return ordinary, canaries
 
 
-def is_canary_record(record: dict[str, object]) -> bool:
-    """Return whether an EEE record is an auxiliary contamination-canary result.
-
-    Args:
-        record:
-            EEE result record to inspect.
-
-    Returns:
-        Whether its dataset identifies it as a canary result.
-    """
-    library = record.get("eval_library")
-    if not isinstance(library, dict):
-        return False
-    details = library.get("additional_details")
-    if not isinstance(details, dict):
-        return False
-    dataset = details.get("dataset")
-    return isinstance(dataset, str) and (
-        dataset == CANARY_RESULT_DATASET
-        or dataset.startswith(f"{CANARY_RESULT_DATASET}-")
-    )
-
-
 def score_canary_records(records: c.Sequence[dict[str, object]]) -> dict[str, object]:
     """Score embedded evidence using private maintainer-only targets and controls.
 
@@ -491,7 +539,7 @@ def score_canary_records(records: c.Sequence[dict[str, object]]) -> dict[str, ob
         except Exception as error:  # noqa: BLE001 - isolate malformed submissions
             outcomes.append(
                 {
-                    "model_id": _record_model_id(record),
+                    "model_id": _record_model_id(record=record) or "unknown",
                     "status": "invalid",
                     "reason": type(error).__name__,
                     "contamination_detected": False,
@@ -653,24 +701,6 @@ def _record_string(value: dict[str, object], field: str) -> str:
     if not isinstance(item, str) or not item:
         raise ValueError(f"private canary record has invalid {field}")
     return item
-
-
-def _record_model_id(record: dict[str, object]) -> str:
-    """Return a best-effort model identifier for an invalid record report.
-
-    Args:
-        record:
-            EEE record whose model metadata may be malformed.
-
-    Returns:
-        Model identifier or ``"unknown"`` when none can be recovered.
-    """
-    model_info = record.get("model_info")
-    if isinstance(model_info, dict):
-        value = model_info.get("id") or model_info.get("name")
-        if isinstance(value, str):
-            return value
-    return "unknown"
 
 
 def _score_one(
