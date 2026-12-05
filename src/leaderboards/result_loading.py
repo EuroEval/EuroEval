@@ -29,7 +29,10 @@ def _clear_result_cache() -> None:
 
 
 def load_raw_results(
-    *, backup_offsite: bool = True, deduplicate: bool = True
+    *,
+    backup_offsite: bool = True,
+    deduplicate: bool = True,
+    refresh_bucket: bool = False,
 ) -> list[dict[str, t.Any]]:
     """Load all EEE-format results from the results directory.
 
@@ -60,6 +63,9 @@ def load_raw_results(
         deduplicate:
             Whether ordinary storage-identity contenders are automatically reduced
             to one record. Disable this when the caller resolves conflicts batch-wide.
+        refresh_bucket:
+            Discover remote changes even when local inputs match a cached read.
+            Unchanged inputs still reuse that read, including consumed staging.
 
     Returns:
         All evaluation results in EEE format. Ordinary records are deduplicated by
@@ -70,13 +76,17 @@ def load_raw_results(
         ValueError:
             If a loaded record is not an EEE-format record.
     """
+    if refresh_bucket:
+        _sync_results_from_bucket(backup_offsite=backup_offsite)
+
     cache_key = (backup_offsite, deduplicate)
     fingerprint = _results_fingerprint()
     cached = _RESULT_CACHE.get(cache_key)
     if cached is not None and cached[0] == fingerprint:
         return cached[1]
 
-    _sync_results_from_bucket(backup_offsite=backup_offsite)
+    if not refresh_bucket:
+        _sync_results_from_bucket(backup_offsite=backup_offsite)
     read_fingerprint = _results_fingerprint()
 
     with action_progress(description="Loading local result files"):

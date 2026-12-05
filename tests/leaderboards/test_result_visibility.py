@@ -6,7 +6,6 @@ import csv
 import json
 from functools import partial
 from pathlib import Path
-from unittest.mock import Mock
 
 import pytest
 from click.testing import CliRunner
@@ -16,6 +15,7 @@ from leaderboards import (
     contamination_canary,
     core_models,
     leaderboard_generation,
+    leaderboard_visibility,
     result_loading,
     result_processing,
 )
@@ -24,18 +24,38 @@ from leaderboards.leaderboard_generation import PreparedLeaderboardResults
 from leaderboards.records import plain_model_id
 from leaderboards.result_identity import record_relative_path
 from src.scripts import generate_leaderboards
+from tests.leaderboards.test_bucket_refresh import FakeBucket, configure
 
 DATASET = "fixture-sentiment"
 AUXILIARY = f"{CANARY_RESULT_DATASET}-da"
 
 
 @pytest.fixture
-def result_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Use isolated local result files instead of HF discovery and offsite backup.
+def bucket(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeBucket:
+    """Configure the real bucket sync with an isolated transport adapter.
 
     Args:
         tmp_path: Temporary directory for the result tree.
         monkeypatch: Fixture for replacing external operations.
+
+    Returns:
+        Initially empty fake bucket.
+    """
+    remote = FakeBucket({})
+    configure(monkeypatch=monkeypatch, tmp_path=tmp_path, bucket=remote)
+    return remote
+
+
+@pytest.fixture
+def result_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bucket: FakeBucket
+) -> Path:
+    """Isolate the result tree, staging file and backup effects.
+
+    Args:
+        tmp_path: Temporary directory for the result tree.
+        monkeypatch: Fixture for replacing external operations.
+        bucket: Configured fake transport for bucket discovery.
 
     Returns:
         Empty result-tree path for the test to populate.
@@ -44,13 +64,13 @@ def result_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(result_loading, "RESULTS_DIR", results)
     monkeypatch.setattr(result_processing, "RESULTS_DIR", results)
     monkeypatch.setattr(result_loading, "NEW_RESULTS_PATH", tmp_path / "staging.jsonl")
-    monkeypatch.setattr(result_loading, "download_missing_bucket_files", lambda: 0)
     monkeypatch.setattr(result_loading, "backup_results", lambda *, offsite: None)
     return results
 
 
 @pytest.mark.parametrize("skip_processing", [False, True])
 def test_cli_generates_from_explicit_canary_filtered_records(
+    bucket: FakeBucket,
     result_tree: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -59,6 +79,7 @@ def test_cli_generates_from_explicit_canary_filtered_records(
     """Both CLI paths score new evidence and leave raw records visible.
 
     Args:
+        bucket: Fake transport for bucket discovery.
         result_tree: Isolated result tree.
         tmp_path: Temporary directory for files created by the test.
         monkeypatch: Fixture for replacing external operations and private scoring.
@@ -72,8 +93,6 @@ def test_cli_generates_from_explicit_canary_filtered_records(
     result_loading.NEW_RESULTS_PATH.write_text(
         json.dumps(canary) + "\n", encoding="utf-8"
     )
-    discover = Mock(return_value=0)
-    monkeypatch.setattr(result_loading, "download_missing_bucket_files", discover)
 
     def score(records: list[dict]) -> dict:
         """Simulate a positive private score for the staged canary evidence.
@@ -99,21 +118,7 @@ def test_cli_generates_from_explicit_canary_filtered_records(
         }
 
     monkeypatch.setattr(contamination_canary, "score_canary_records", score)
-    _configure_generation(output=tmp_path, monkeypatch=monkeypatch)
-    monkeypatch.setattr(generate_leaderboards, "OUTPUT_DIR", tmp_path)
-    monkeypatch.setattr(generate_leaderboards, "REPO_ROOT", tmp_path)
-    monkeypatch.setattr(generate_leaderboards, "MODELS_PY_PATH", tmp_path / "models.py")
-    monkeypatch.setattr(generate_leaderboards, "LEADERBOARD_CONFIGS_DIR", tmp_path)
-    monkeypatch.setattr(generate_leaderboards, "MINIMUM_NUMBER_OF_MODEL_RECORDS", 1)
-    monkeypatch.setattr(
-        generate_leaderboards, "languages_with_official_datasets", lambda: ["danish"]
-    )
-    monkeypatch.setattr(
-        generate_leaderboards, "restore_from_backup_if_missing", lambda: None
-    )
-    monkeypatch.setattr(
-        generate_leaderboards, "backup_results", lambda *, offsite: None
-    )
+    _configure_cli(output=tmp_path, monkeypatch=monkeypatch)
 
     args = ["--skip-core-models-check", "--no-upload", "--categories", "all_models"]
     if skip_processing:
@@ -130,9 +135,33 @@ def test_cli_generates_from_explicit_canary_filtered_records(
     if skip_processing:
         # Bucket discovery is an external effect; generation and a fresh raw read
         # should both reuse the result of the original discovery.
-        assert discover.call_count == 1
+        assert bucket.list_calls == 1
     else:
         assert len(list(result_tree.glob("*/*.json"))) == 3
+
+
+def _configure_cli(*, output: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolate CLI outputs and use a single language with a fixture task scope.
+
+    Args:
+        output: Test leaderboard output directory.
+        monkeypatch: Fixture for isolating generation and external effects.
+    """
+    _configure_generation(output=output, monkeypatch=monkeypatch)
+    monkeypatch.setattr(generate_leaderboards, "OUTPUT_DIR", output)
+    monkeypatch.setattr(generate_leaderboards, "REPO_ROOT", output)
+    monkeypatch.setattr(generate_leaderboards, "MODELS_PY_PATH", output / "models.py")
+    monkeypatch.setattr(generate_leaderboards, "LEADERBOARD_CONFIGS_DIR", output)
+    monkeypatch.setattr(generate_leaderboards, "MINIMUM_NUMBER_OF_MODEL_RECORDS", 1)
+    monkeypatch.setattr(
+        generate_leaderboards, "languages_with_official_datasets", lambda: ["danish"]
+    )
+    monkeypatch.setattr(
+        generate_leaderboards, "restore_from_backup_if_missing", lambda: None
+    )
+    monkeypatch.setattr(
+        generate_leaderboards, "backup_results", lambda *, offsite: None
+    )
 
 
 def _configure_generation(*, output: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -229,6 +258,96 @@ def _store_record(*, root: Path, record: dict) -> None:
     path.write_text(json.dumps(record) + "\n", encoding="utf-8")
 
 
+def test_cli_replaces_empty_category_and_scope_outputs(
+    result_tree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Removing the last model clears its CSV rows and manifest entries.
+
+    Args:
+        result_tree: Isolated result tree.
+        tmp_path: Temporary directory for files created by the test.
+        monkeypatch: Fixture for isolating external effects and the ranking threshold.
+    """
+    encoder = _record(model_id="org/encoder")
+    decoder = _record(model_id="org/decoder")
+    decoder["model_info"]["additional_details"].update(
+        generative=True, generative_type="base"
+    )
+    _store_record(root=result_tree, record=encoder)
+    _store_record(root=result_tree, record=decoder)
+    exclusions = _exclusion_file(root=tmp_path, monkeypatch=monkeypatch)
+    _configure_cli(output=tmp_path, monkeypatch=monkeypatch)
+    monkeypatch.setattr(leaderboard_visibility, "MINIMUM_NUMBER_OF_RANKED_ENTRIES", 1)
+    args = [
+        "--skip-core-models-check",
+        "--skip-results-processing",
+        "--categories",
+        "generative",
+        "--categories",
+        "all_models",
+    ]
+    run = partial(
+        CliRunner().invoke, generate_leaderboards.main, args, catch_exceptions=False
+    )
+    manifest = tmp_path / "src/frontend/generated/category-ranked.json"
+    generative = tmp_path / "danish_generative.csv"
+    all_models = tmp_path / "danish_all_models.csv"
+    assert run().exit_code == 0
+    assert _csv_models(path=generative) == {"org/decoder"}
+    assert _csv_models(path=all_models) == {"org/encoder", "org/decoder"}
+    assert json.loads(manifest.read_text())["danish"]["generative"] is True
+    assert '"org/decoder"' in (tmp_path / "models.py").read_text()
+
+    _write_exclusions(path=exclusions, models=["org/decoder"])
+    assert run().exit_code == 0
+    assert _csv_models(path=generative) == set()
+    assert _csv_models(path=all_models) == {"org/encoder"}
+    assert json.loads(manifest.read_text())["danish"]["generative"] is False
+    assert '"org/decoder"' not in (tmp_path / "models.py").read_text()
+
+    _write_exclusions(path=exclusions, models=["org/encoder", "org/decoder"])
+    assert run().exit_code == 0
+    assert _csv_models(path=all_models) == set()
+    assert json.loads(manifest.read_text())["danish"]["all_models"] is False
+    for category in ("generative", "all_models"):
+        simplified = tmp_path / f"danish_{category}_simplified.csv"
+        with simplified.open(newline="", encoding="utf-8") as handle:
+            assert list(csv.DictReader(handle)) == []
+    assert '"org/encoder"' not in (tmp_path / "models.py").read_text()
+
+
+def _exclusion_file(*, root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point canary exclusion reads at a temporary private directory.
+
+    Args:
+        root: Test directory.
+        monkeypatch: Fixture for isolating private state.
+
+    Returns:
+        Path to the durable exclusions file.
+    """
+    directory = root / "private"
+    directory.mkdir(mode=0o700)
+    monkeypatch.setenv(CANARY_PRIVATE_DIR_ENV, str(directory))
+    return directory / "leaderboard-exclusions.json"
+
+
+def _write_exclusions(*, path: Path, models: list[str]) -> None:
+    """Update the on-disk canary exclusions in a test.
+
+    Args:
+        path: Private exclusions path.
+        models: Excluded base model IDs.
+    """
+    path.write_text(
+        json.dumps(
+            {"schema_version": "contamination-canary-exclusions/v1", "models": models}
+        ),
+        encoding="utf-8",
+    )
+    path.chmod(0o600)
+
+
 def test_core_visibility_applies_only_to_result_derived_frontier(
     visibility_records: list[dict],
     result_tree: Path,
@@ -298,36 +417,119 @@ def test_core_visibility_applies_only_to_result_derived_frontier(
     }
 
 
-def _exclusion_file(*, root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Point canary exclusion reads at a temporary private directory.
+@pytest.mark.parametrize("entry_point", ["standalone", "core", "cli", "cli-skip"])
+def test_corrupt_exclusions_do_not_consume_staging(
+    bucket: FakeBucket,
+    result_tree: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entry_point: str,
+) -> None:
+    """Fail closed without consuming staging or writing public artifacts.
 
     Args:
-        root: Test directory.
-        monkeypatch: Fixture for isolating private state.
+        bucket: Fake transport for bucket discovery.
+        result_tree: Isolated result tree.
+        tmp_path: Temporary directory for files created by the test.
+        monkeypatch: Fixture for isolating external effects.
+        entry_point: Consumer whose durable exclusion validation is exercised.
+    """
+    _store_record(root=result_tree, record=_record(model_id="org/canonical"))
+    path = _exclusion_file(root=tmp_path, monkeypatch=monkeypatch)
+    path.write_text("invalid JSON", encoding="utf-8")
+    path.chmod(0o600)
+    staging = result_loading.NEW_RESULTS_PATH
+    pending = (json.dumps(_record(model_id="org/pending")) + "\n").encode()
+    staging.write_bytes(pending)
+    report = tmp_path / "report.json"
+    monkeypatch.setenv("EUROEVAL_CANARY_REPORT_PATH", str(report))
+    _configure_cli(output=tmp_path, monkeypatch=monkeypatch)
+
+    with pytest.raises(RuntimeError, match="private canary exclusions"):
+        if entry_point == "standalone":
+            _generate_models(output=tmp_path, name="danish")
+        elif entry_point == "core":
+            core_models.build_core_model_list()
+        else:
+            args = ["--skip-core-models-check", "--categories", "all_models"]
+            if entry_point == "cli-skip":
+                args.append("--skip-results-processing")
+            CliRunner().invoke(generate_leaderboards.main, args, catch_exceptions=False)
+
+    assert staging.read_bytes() == pending
+    assert bucket.list_calls == 0
+    assert not list(tmp_path.glob("*.csv"))
+    assert not report.exists()
+    assert path.read_text(encoding="utf-8") == "invalid JSON"
+
+
+def _generate_models(
+    *, output: Path, name: str, snapshot: PreparedLeaderboardResults | None = None
+) -> set[str]:
+    """Render a public leaderboard and return its model IDs.
+
+    Args:
+        output: Directory holding leaderboard files.
+        name: Leaderboard slug.
+        snapshot: Explicitly prepared scores, or None for standalone generation.
 
     Returns:
-        Path to the durable exclusions file.
+        Model IDs shown in the full leaderboard.
     """
-    directory = root / "private"
-    directory.mkdir(mode=0o700)
-    monkeypatch.setenv(CANARY_PRIVATE_DIR_ENV, str(directory))
-    return directory / "leaderboard-exclusions.json"
+    leaderboard_generation.generate_leaderboard(
+        leaderboard_name=name,
+        language_names=["danish"],
+        categories=[LeaderboardCategory.ALL_MODELS],
+        force=True,
+        prepared_results=snapshot,
+    )
+    return _csv_models(path=output / f"{name}_all_models.csv")
 
 
-def _write_exclusions(*, path: Path, models: list[str]) -> None:
-    """Update the on-disk canary exclusions in a test.
+@pytest.mark.parametrize("skip_processing", [False, True])
+def test_each_cli_generation_discovers_remote_only_results(
+    bucket: FakeBucket,
+    result_tree: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    skip_processing: bool,
+) -> None:
+    """Regeneration sees an added bucket record even with a warm local cache.
 
     Args:
-        path: Private exclusions path.
-        models: Excluded base model IDs.
+        bucket: Fake transport for bucket discovery.
+        result_tree: Isolated result tree.
+        tmp_path: Temporary directory for files created by the test.
+        monkeypatch: Fixture for isolating external effects.
+        skip_processing: Whether the CLI skips ordinary record processing.
     """
-    path.write_text(
-        json.dumps(
-            {"schema_version": "contamination-canary-exclusions/v1", "models": models}
-        ),
-        encoding="utf-8",
+    _store_record(root=result_tree, record=_record(model_id="org/original"))
+    _configure_cli(output=tmp_path, monkeypatch=monkeypatch)
+    args = ["--skip-core-models-check", "--categories", "all_models"]
+    if skip_processing:
+        args.append("--skip-results-processing")
+    run = partial(
+        CliRunner().invoke, generate_leaderboards.main, args, catch_exceptions=False
     )
-    path.chmod(0o600)
+    output = tmp_path / "danish_all_models.csv"
+    assert run().exit_code == 0
+    assert _csv_models(path=output) == {"org/original"}
+    assert bucket.list_calls == 1
+
+    # Warm the mode used by the next run, including after full processing writes.
+    result_loading.load_raw_results(backup_offsite=False, deduplicate=skip_processing)
+    discoveries_before = bucket.list_calls
+    incoming_path = record_relative_path(
+        model_id="org/incoming", dataset=DATASET, validation_split=False, few_shot=True
+    )
+    bucket.files[str(incoming_path)] = (
+        "incoming-hash",
+        json.dumps(_record(model_id="org/incoming")).encode(),
+    )
+    assert not (result_tree / incoming_path).exists()
+    assert run().exit_code == 0
+    assert _csv_models(path=output) == {"org/original", "org/incoming"}
+    assert bucket.list_calls == discoveries_before + 1
 
 
 def test_snapshots_capture_visibility_without_affecting_raw_results(
@@ -375,29 +577,6 @@ def test_snapshots_capture_visibility_without_affecting_raw_results(
     assert len(raw) == len(visibility_records)
     assert all(record in raw for record in visibility_records)
     assert result_loading.load_raw_results() == raw
-
-
-def _generate_models(
-    *, output: Path, name: str, snapshot: PreparedLeaderboardResults | None = None
-) -> set[str]:
-    """Render a public leaderboard and return its model IDs.
-
-    Args:
-        output: Directory holding leaderboard files.
-        name: Leaderboard slug.
-        snapshot: Explicitly prepared scores, or None for standalone generation.
-
-    Returns:
-        Model IDs shown in the full leaderboard.
-    """
-    leaderboard_generation.generate_leaderboard(
-        leaderboard_name=name,
-        language_names=["danish"],
-        categories=[LeaderboardCategory.ALL_MODELS],
-        force=True,
-        prepared_results=snapshot,
-    )
-    return _csv_models(path=output / f"{name}_all_models.csv")
 
 
 def test_standalone_generation_hides_auxiliary_and_durably_excluded_results(

@@ -136,6 +136,8 @@ def is_canary_record(record: dict[str, object]) -> bool:
 
 def process_contamination_canaries(
     records: c.Sequence[dict[str, object]],
+    *,
+    persisted_exclusions: c.Set[str] | None = None,
 ) -> tuple[
     list[dict[str, object]], list[dict[str, object]], set[str], dict[str, object]
 ]:
@@ -144,20 +146,28 @@ def process_contamination_canaries(
     Args:
         records:
             Ordinary EEE records, including optional auxiliary canary records.
+        persisted_exclusions:
+            Validated durable exclusions captured before reading the records. When
+            omitted, validate and load them before scoring.
 
     Returns:
         Non-canary records, canary records, excluded model IDs, and the report.
     """
+    persisted = (
+        load_canary_exclusions()
+        if persisted_exclusions is None
+        else persisted_exclusions
+    )
     ordinary, canary_records = partition_canary_records(records=records)
     report = score_canary_records(records=canary_records)
     canary_records = _reject_conflicting_immutable_records(
         records=canary_records, report=report
     )
-    persisted = load_canary_exclusions()
-    excluded = persisted | confirm_canary_exclusions(
+    excluded = set(persisted) | confirm_canary_exclusions(
         report=report, already_excluded=persisted
     )
-    _store_canary_exclusions(excluded)
+    if excluded != persisted:
+        _store_canary_exclusions(excluded)
     return ordinary, canary_records, excluded, report
 
 

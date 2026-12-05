@@ -170,10 +170,6 @@ def _generate_dataframe(
         A list of pairs (df, df_simplified), where df is the full leaderboard DataFrame
         and df_simplified is the simplified version.
     """
-    if model_results == {}:
-        logger.error("No model results found, skipping leaderboard generation.")
-        return []
-
     if invalid_datasets is None:
         invalid_datasets = {}
     ranked_model_results = {
@@ -260,19 +256,15 @@ def _generate_dataframe(
                 f"{ {key: len(values) for key, values in data_dict.items()} }."
             )
 
-        df = (
-            pd.DataFrame(data_dict)
-            .sort_values(by="rank", na_position="last")
-            .reset_index(drop=True)
-        )
-
         rank_cols = ["rank", "mean_rank_score"]
         if len(leaderboard_configs) > 1:
             rank_cols += list(leaderboard_configs.keys())
 
-        df = _format_ordinal_rank_column(df, rank_cols)
-
-        df.columns = df.columns.str.replace("-", "_")
+        df = pd.DataFrame(data_dict)
+        if not df.empty:
+            df = df.sort_values(by="rank", na_position="last").reset_index(drop=True)
+            df = _format_ordinal_rank_column(df, rank_cols)
+            df.columns = df.columns.str.replace("-", "_")
 
         orthogonal_cols = list(
             {
@@ -341,6 +333,9 @@ def _apply_display_transforms(
     Returns:
         The transformed DataFrame.
     """
+    if df.empty:
+        return df.drop(columns="model_type")
+
     boolean_columns = ["commercial", "merge", "open", "trained_from_scratch"]
     for col in boolean_columns:
         df[col] = df[col].apply(lambda x: "✓" if x else "✗")
@@ -712,6 +707,9 @@ def _compute_eligible_models_and_ranks(
         (model_id -> category -> language -> {"score", "ci_lower", "ci_upper"}),
         all_standard_ranks are the ordinal ranks (model_id -> category -> int).
     """
+    if not model_results:
+        return {}, {}, {}, {}
+
     required_datasets = [
         ds
         for ds in sorted(category_to_datasets[category])
@@ -899,7 +897,7 @@ def _create_simplified_and_rename(
             "context",
         ]
     ]
-    df_simplified = df_simplified.query("rank != '-'")
+    df_simplified = df_simplified.loc[df_simplified["rank"] != "-"]
     df_simplified = df_simplified.convert_dtypes()
 
     renaming_dict = (
@@ -956,6 +954,9 @@ def _filter_orthogonal_only_models(
     Returns:
         The filtered DataFrame.
     """
+    if df.empty:
+        return df
+
     num_before = len(df)
     value_cols = [col for col in dataset_cols + rank_cols[1:] if col in df.columns]
     model_ids_with_dataset_values = df.query(
@@ -1060,6 +1061,9 @@ def _reorder_columns(
         cols += [f"{dataset}_version" for dataset in dataset_cols]
         cols += [f"{dataset}_failures" for dataset in dataset_cols]
         cols += [f"{dataset}_scored" for dataset in dataset_cols]
+    if df.empty:
+        # Preserve the output schema even when the scope or category has no models.
+        return df.reindex(columns=cols)
     if "model_type" not in df:
         df = df.assign(model_type=None)
     return df[cols]
@@ -1124,22 +1128,23 @@ def generate_leaderboard(
 
     # Variant selection and metadata extraction use full global coverage; only then
     # project the prepared snapshot into this leaderboard's task scope.
-    prepared = (
-        prepare_leaderboard_results(results=load_raw_results())
-        if prepared_results is None
-        else prepared_results
-    )
+    if prepared_results is None:
+        excluded_models = load_canary_exclusions()
+        prepared_results = prepare_leaderboard_results(
+            results=load_raw_results(refresh_bucket=True),
+            excluded_models=excluded_models,
+        )
     model_results = {
         model_id: {
             dataset: scores
             for dataset, scores in results_by_dataset.items()
             if dataset in datasets
         }
-        for model_id, results_by_dataset in prepared.model_results.items()
+        for model_id, results_by_dataset in prepared_results.model_results.items()
         if any(dataset in datasets for dataset in results_by_dataset)
     }
-    invalid_datasets = prepared.invalid_datasets
-    metadata_dict = prepared.metadata
+    invalid_datasets = prepared_results.invalid_datasets
+    metadata_dict = prepared_results.metadata
 
     # Only include dataset columns in monolingual leaderboards
     include_dataset_columns = len(configs) == 1
@@ -1335,14 +1340,18 @@ def generate_leaderboard(
                     for model in sorted(changed_models)
                     if model not in new_records
                 ]
-        elif force:
-            new_records = []
-        else:
+        elif not force:
             new_records = df.Model.tolist()
 
         # Determine if file should be written: schema changed, models added/removed/
         # modified, or force flag
-        should_write = bool(new_records) or schema_changed or force
+        should_write = (
+            bool(new_records)
+            or schema_changed
+            or force
+            or not leaderboard_path.exists()
+            or not simplified_leaderboard_path.exists()
+        )
         if should_write and not new_records and schema_changed:
             # Schema changed but no model scores changed; still a meaningful update
             logger.info(
