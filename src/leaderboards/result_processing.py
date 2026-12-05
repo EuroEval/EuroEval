@@ -32,20 +32,10 @@ from .model_metadata import add_missing_entries, fix_metadata, record_is_valid
 from .progress import action_progress
 from .record_fields import deduplicate_records
 from .records import get_model_name
-from .result_conflict_prompt import (
-    collect_model_conflicts,
-    resolve_result_interactively,
-)
-from .result_conflicts import ConflictChoice, ConflictDecision, resolve_result_conflict
-from .result_identity import (
-    ResultIdentity,
-    UnresolvedResultConflictError,
-    identity_from_eee_record,
-    raise_on_collision,
-    record_relative_path,
-)
+from .result_conflicts import ConflictDecision
+from .result_identity import ResultIdentity, identity_from_eee_record, identity_to_path
 from .result_loading import load_raw_results
-from .result_reconciliation import reconcile_final_winner
+from .result_reconciliation import encode_processed_result, reconcile_processed_results
 
 logger = logging.getLogger(__name__)
 
@@ -262,110 +252,30 @@ def _upload_per_model_files(
             "Run 'hf auth login' or set the HF_TOKEN environment variable."
         )
 
-    # Capture canonical predecessors before deciding collisions or writing files.
-    source_bytes = (
-        _capture_local_sources(records=processed_records, results_dir=RESULTS_DIR)
-        if upload_to_bucket
-        else {}
-    )
-
-    # The generation entry point uses the terminal adapter directly. Give it one
-    # choice cache for this processing run so a model decision is reused.
-    if conflict_resolver is resolve_result_interactively:
-        contenders: dict[ResultIdentity, list[dict]] = {
-            identity: [json.loads(content)]
-            for identity, content in source_bytes.items()
-        }
-        for record in processed_records:
-            try:
-                identity = identity_from_eee_record(record)
-            except ValueError:
-                continue
-            contenders.setdefault(identity, []).append(record)
-        previews = collect_model_conflicts(contenders=contenders)
-        model_choices: dict[str, ConflictChoice] = {}
-
-        def batched_resolver(
-            *,
-            current: dict[str, t.Any],
-            candidate: dict[str, t.Any],
-            current_bytes: bytes | None = None,
-            candidate_bytes: bytes | None = None,
-        ) -> ConflictDecision:
-            return resolve_result_interactively(
-                current=current,
-                candidate=candidate,
-                current_bytes=current_bytes,
-                candidate_bytes=candidate_bytes,
-                model_choices=model_choices,
-                model_conflicts=previews.get(identity_from_eee_record(current)[0]),
-            )
-
-        conflict_resolver = batched_resolver
-
-    # Resolve input contenders first; canonical predecessor reconciliation happens
-    # only after each identity has one final payload.
-    records_by_path: dict[Path, tuple[dict[str, t.Any], ResultIdentity]] = {}
-    input_decisions: dict[ResultIdentity, list[ConflictDecision]] = {}
-    dropped_count = 0
-
-    for record in tqdm(processed_records, desc="Reconciling result identities"):
+    records: list[dict[str, t.Any]] = []
+    paths: dict[ResultIdentity, Path] = {}
+    for record in processed_records:
         try:
             identity = identity_from_eee_record(record)
-        except ValueError as e:
-            logger.warning(f"Dropping record with unresolvable identity: {e}")
-            dropped_count += 1
+            path = identity_to_path(identity)
+        except (ValueError, TypeError, AttributeError) as error:
+            logger.warning("Dropping record with unresolvable identity: %s", error)
             continue
-
-        relative_path = record_relative_path(
-            model_id=identity[0],
-            dataset=identity[1],
-            validation_split=identity[2],
-            few_shot=identity[3],
-        )
-
-        if relative_path in records_by_path:
-            # Path collision - check if identities match
-            existing_record, existing_identity = records_by_path[relative_path]
-            # raise_on_collision will raise ValueError if identities differ
-            raise_on_collision(existing_identity, identity)
-            # Identities match - keep the newer record based on version/timestamp
-            selected, decision = _select_collision_record(
-                existing_record=existing_record,
-                candidate=record,
-                identity=identity,
-                conflict_resolver=conflict_resolver,
-            )
-            if decision is not None:
-                input_decisions.setdefault(identity, []).append(decision)
-            records_by_path[relative_path] = (selected, identity)
-        else:
-            records_by_path[relative_path] = (record, identity)
-
+        records.append(record)
+        paths[identity] = RESULTS_DIR / path
+    dropped_count = len(processed_records) - len(records)
+    sources: dict[ResultIdentity, bytes] = {}
+    if upload_to_bucket:
+        for identity, path in tqdm(
+            paths.items(), desc="Capturing local result predecessors"
+        ):
+            if path.is_file():
+                sources[identity] = path.read_bytes()
+    batch = reconcile_processed_results(
+        records=records, sources=sources, conflict_resolver=conflict_resolver
+    )
+    payloads = list(batch.payloads.values())
     hf_results_bucket = f"hf://buckets/{HF_RESULTS_BUCKET}"
-
-    final_records: dict[Path, tuple[dict[str, t.Any], ResultIdentity]] = {}
-    decisions: dict[ResultIdentity, ConflictDecision] = {}
-    for relative_path, (record, identity) in tqdm(
-        records_by_path.items(), desc="Reconciling stored result predecessors"
-    ):
-        source = source_bytes.get(identity)
-        if source is not None:
-            record, decision = reconcile_final_winner(
-                candidate=record,
-                source=source,
-                identity=identity,
-                prior_decisions=input_decisions.get(identity, []),
-                conflict_resolver=conflict_resolver,
-                serialise=lambda value: _serialise_record(record=value),
-            )
-            if decision is not None:
-                decisions[identity] = decision
-        final_records[relative_path] = (record, identity)
-
-    payloads = [
-        _serialise_record(record=record) for record, _ in final_records.values()
-    ]
     publisher = None
     if upload_to_bucket:
         publisher = CanonicalPublisher(
@@ -375,256 +285,59 @@ def _upload_per_model_files(
         )
         with action_progress(description="Preparing canonical result publication"):
             publisher.prepare(
-                records=payloads,
-                sources=source_bytes,
-                decisions=list(decisions.values()),
+                records=payloads, sources=batch.sources, decisions=batch.decisions
             )
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    written_files: list[tuple[str | Path | bytes, str]] = []
-
+    written_count = 0
     logger.info("Writing result files...")
-    for relative_path, (record, _) in tqdm(
-        final_records.items(), desc="Writing local result files"
+    for identity, payload in tqdm(
+        batch.payloads.items(), desc="Writing local result files"
     ):
-        result = _write_record_file(
-            relative_path=relative_path, record=record, results_dir=RESULTS_DIR
-        )
-        if result is not None:
-            written_files.append(result)
+        written_count += _write_record_file(path=paths[identity], payload=payload)
 
     if upload_to_bucket:
         assert publisher is not None
         with publisher.session() as session:
             with action_progress(description="Publishing canonical results"):
                 session.publish(
-                    records=payloads,
-                    sources=source_bytes,
-                    decisions=list(decisions.values()),
+                    records=payloads, sources=batch.sources, decisions=batch.decisions
                 )
         logger.info(f"Published {len(payloads):,} result files to {hf_results_bucket}.")
     else:
         if local_only_label is not None:
             logger.info(
-                f"Wrote {len(written_files):,} {local_only_label} result file(s) "
+                f"Wrote {written_count:,} {local_only_label} result file(s) "
                 "locally; not uploaded to the public results bucket."
             )
         else:
             logger.info(
-                f"Skipped uploading {len(written_files):,} result file(s) to "
+                f"Skipped uploading {written_count:,} result file(s) to "
                 f"{hf_results_bucket} (upload_to_bucket=False)."
             )
 
     if dropped_count > 0:
         logger.info(f"Dropped {dropped_count:,} records with unresolvable identities.")
 
-    return [record for record, _ in final_records.values()]
+    return list(batch.records.values())
 
 
-def _capture_local_sources(
-    *, records: list[dict[str, t.Any]], results_dir: Path
-) -> dict[ResultIdentity, bytes]:
-    """Read each existing canonical predecessor once before local writes.
+def _write_record_file(*, path: Path, payload: bytes) -> bool:
+    """Write the selected payload, preserving the local trailing newline convention.
 
     Args:
-        records: Processed records whose predecessor files may exist.
-        results_dir: Local canonical results directory.
+        path: Local canonical record path.
+        payload: Exact compact publication payload.
 
     Returns:
-        Existing record bytes keyed by logical identity.
+        Whether the local file was written.
     """
-    sources: dict[ResultIdentity, bytes] = {}
-    for record in tqdm(records, desc="Capturing local result predecessors"):
-        try:
-            identity = identity_from_eee_record(record)
-        except ValueError:
-            continue
-        path = results_dir / record_relative_path(
-            model_id=identity[0],
-            dataset=identity[1],
-            validation_split=identity[2],
-            few_shot=identity[3],
-        )
-        if identity not in sources and path.is_file():
-            sources[identity] = path.read_bytes()
-    return sources
-
-
-def _select_collision_record(
-    *,
-    existing_record: dict[str, t.Any],
-    candidate: dict[str, t.Any],
-    identity: ResultIdentity,
-    conflict_resolver: Callable[..., ConflictDecision] | None,
-) -> tuple[dict[str, t.Any], ConflictDecision | None]:
-    """Select the winner between two processed contenders for one identity.
-
-    Args:
-        existing_record: Current processed winner.
-        candidate: Next processed contender.
-        identity: Shared canonical storage identity.
-        conflict_resolver: Optional terminal adapter for unresolved conflicts.
-
-    Returns:
-        The selected record and any explicit choice evidence.
-    """
-    current_bytes = _serialise_record(record=existing_record)
-    candidate_bytes = _serialise_record(record=candidate)
-    decision = resolve_result_conflict(
-        current=existing_record,
-        candidate=candidate,
-        current_bytes=current_bytes,
-        candidate_bytes=candidate_bytes,
-    )
-    if decision.needs_choice:
-        decision = _resolve_with_adapter(
-            current=existing_record,
-            candidate=candidate,
-            current_bytes=current_bytes,
-            candidate_bytes=candidate_bytes,
-            identity=identity,
-            conflict_resolver=conflict_resolver,
-        )
-    selected = (
-        existing_record if decision.selected is ConflictChoice.STORED else candidate
-    )
-    return (selected, decision if decision.reason.value == "explicit_choice" else None)
-
-
-def _resolve_with_adapter(
-    *,
-    current: dict[str, t.Any],
-    candidate: dict[str, t.Any],
-    current_bytes: bytes,
-    candidate_bytes: bytes,
-    identity: ResultIdentity,
-    conflict_resolver: Callable[..., ConflictDecision] | None,
-) -> ConflictDecision:
-    """Resolve an ambiguous exact record pair through the supplied adapter.
-
-    Args:
-        current: Stored-side record in this choice pair.
-        candidate: Incoming-side record in this choice pair.
-        current_bytes: Exact stored-side bytes.
-        candidate_bytes: Exact incoming-side bytes.
-        identity: Pair identity.
-        conflict_resolver: Optional owner-choice adapter.
-
-    Returns:
-        A policy decision bound to this exact pair.
-
-    Raises:
-        UnresolvedResultConflictError: If no adapter is available.
-    """
-    if conflict_resolver is None:
-        raise UnresolvedResultConflictError(
-            f"Unresolved result conflict for {identity}: "
-            f"{_describe_differences(current, candidate)}"
-        )
-    decision = conflict_resolver(
-        current=current,
-        candidate=candidate,
-        current_bytes=current_bytes,
-        candidate_bytes=candidate_bytes,
-    )
-    if (
-        decision.evidence is None
-        or decision.reason.value != "explicit_choice"
-        or decision.selected not in (ConflictChoice.STORED, ConflictChoice.INCOMING)
-    ):
-        raise UnresolvedResultConflictError(
-            f"Conflict resolver did not provide an explicit choice for {identity}"
-        )
-    expected = resolve_result_conflict(
-        current=current,
-        candidate=candidate,
-        current_bytes=current_bytes,
-        candidate_bytes=candidate_bytes,
-        choice=decision.selected,
-    )
-    if decision.evidence != expected.evidence:
-        raise UnresolvedResultConflictError(
-            f"Conflict resolver choice is not bound to the exact pair for {identity}"
-        )
-    return decision
-
-
-def _describe_differences(
-    existing_record: dict[str, t.Any], candidate: dict[str, t.Any]
-) -> str:
-    """Describe conflicting fields without exposing full result records.
-
-    Args:
-        existing_record: First record for an identity.
-        candidate: Conflicting record.
-
-    Returns:
-        Comma-separated names of differing top-level fields.
-    """
-    differences = sorted(
-        key
-        for key in existing_record.keys() | candidate.keys()
-        if existing_record.get(key) != candidate.get(key)
-    )
-    return ", ".join(differences) or "unknown differences"
-
-
-def _serialise_record(*, record: dict[str, t.Any]) -> bytes:
-    """Encode records consistently for storage and byte-bound conflict proofs.
-
-    Args:
-        record: Processed result record.
-
-    Returns:
-        Canonical JSON bytes used for both local payloads and publication proofs.
-    """
-    return json.dumps(
-        record, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-    ).encode("utf-8")
-
-
-def _write_record_file(
-    relative_path: Path, record: dict[str, t.Any], results_dir: Path
-) -> tuple[Path, str] | None:
-    """Write a single record file if it doesn't exist or content differs.
-
-    Args:
-        relative_path:
-            Relative path for the record file.
-        record:
-            The record dict to serialize.
-        results_dir:
-            The results directory.
-
-    Returns:
-        Tuple of (file_path, relative_path_str) if written, None if skipped.
-    """
-    file_path = results_dir / relative_path
-    file_path.parent.mkdir(parents=True, exist_ok=True)
-
-    # Use canonical JSON serialization for consistent comparison
-    canonical_content = json.dumps(
-        record, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-    )
-
-    # Only write if file doesn't exist or content differs
-    if file_path.exists():
-        try:
-            existing_content = file_path.read_text(encoding="utf-8").strip()
-            existing_record = json.loads(existing_content)
-            canonical_existing = json.dumps(
-                existing_record,
-                sort_keys=True,
-                separators=(",", ":"),
-                ensure_ascii=False,
-            )
-            if canonical_existing == canonical_content:
-                return None  # Skip unchanged files
-        except (json.JSONDecodeError, OSError):
-            pass  # If we can't parse existing, overwrite it
-
-    file_path.write_text(canonical_content + "\n", encoding="utf-8")
-    # Skip empty files
-    if file_path.stat().st_size > 0:
-        return (file_path, str(relative_path))
-    return None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        existing = json.loads(path.read_text(encoding="utf-8"))
+        if encode_processed_result(existing) == payload:
+            return False
+    except (ValueError, OSError):
+        pass
+    path.write_bytes(payload + b"\n")
+    return True
