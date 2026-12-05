@@ -119,7 +119,6 @@ VOCAB_SIZE_MAPPING = {
     # xAI models
     XAI_PREFIX + r"grok.*": -1,
     # DeepSeek models
-    # Source: HF `deepseek-ai/DeepSeek-V4.1-Flash` `config.json` (vocab size).
     r"deepseek/deepseek-flash.*": 129_280,
     # Ordbogen models
     r"(ordbogen/)?odin-medium.*": -1,
@@ -191,7 +190,6 @@ MODEL_MAX_LENGTH_MAPPING = {
     XAI_PREFIX + r"grok-4\.(5|6|7)": 500_000,
     # DeepSeek models
     r"deepseek/deepseek-v4-pro": 1_048_576,
-    # Source: HF `deepseek-ai/DeepSeek-V4.1-Flash` `config.json` (context length).
     r"deepseek/deepseek-flash.*": 1_048_576,
     # Ordbogen models
     r"(ordbogen/)?odin-medium.*": 131_072,
@@ -225,7 +223,6 @@ NUM_PARAMS_MAPPING = {
     # xAI models
     XAI_PREFIX + r"grok.*": -1,
     # DeepSeek models
-    # Source: DeepSeek-V4.1-Flash model card (552B params).
     r"deepseek/deepseek-flash.*": 552_000_000_000,
     # Ordbogen models
     r"(ordbogen/)?odin-medium.*": -1,
