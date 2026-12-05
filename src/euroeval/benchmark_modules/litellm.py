@@ -124,6 +124,11 @@ VOCAB_SIZE_MAPPING = {
     # Ordbogen models
     r"(ordbogen/)?odin-medium.*": -1,
     r"(ordbogen/)?odin-large.*": -1,
+    # ALX catalogue: https://inference.alexandra.dk/v1/models
+    # Munin config: https://huggingface.co/danish-foundation-models/munin-2.0
+    r"alx/munin-2\.0": 131_072,
+    # No published tokenizer specification for Edda.
+    r"alx/edda-large": -1,
     # ALX models
     r"(alx/)?qwen3\.5-397b.*": 248_320,
 }
@@ -178,13 +183,15 @@ MODEL_MAX_LENGTH_MAPPING = {
     r"(gemini/)?gemini-1\.5-pro.*": 2_097_152,
     r"(gemini/)?gemini-(?:2(?:\.[05])?|3(?:\.0)?)-(flash|pro).*": 1_048_576,
     # Mistral models: https://docs.mistral.ai/models/mistral-large-4-0
-    r"(?:mistral/)?mistral-large-4-0": 1_000_000,
+    r"(?:mistral/)?mistral-large-4(?:-0)?": 1_000_000,
     r"(?:mistral/)?mistral-large": 1_000_000,
     # https://docs.mistral.ai/models/mistral-small-4-0-26-03
     r"(?:mistral/)?mistral-small-(?:2603|latest|4-0-26-03)": 262_144,
     # Official model catalogue: https://docs.mistral.ai/models/zai-glm-5-4
     # https://docs.mistral.ai/models/zai-glm-5-3
-    r"mistral/zai-glm-5-(?:4|3|latest)|mistral/zai-glm-latest": 1_000_000,
+    r"mistral/zai-glm-(?:5(?:-[34])?|latest)": 1_000_000,
+    # https://docs.mistral.ai/inference/conversations/reasoning
+    r"mistral/zai-glm-5-3-flash": 1_000_000,
     # https://docs.mistral.ai/models/deepseek-v4-flash-1017
     r"mistral/deepseek-v4-1-flash-1017": 1_000_000,
     # xAI models
@@ -199,12 +206,30 @@ MODEL_MAX_LENGTH_MAPPING = {
     # Ordbogen models
     r"(ordbogen/)?odin-medium.*": 131_072,
     r"(ordbogen/)?odin-large.*": 202_752,
+    # ALX catalogue: https://inference.alexandra.dk/v1/models
+    # Munin model card: https://huggingface.co/danish-foundation-models/munin-2.0
+    r"alx/munin-2\.0": 131_072,
+    # Deployment context limits are not published for these aliases.
+    r"alx/(?:edda-large|glm-5\.3-flash)": -1,
     # ALX models
     r"(alx/)?qwen3\.5-397b.*": 262_144,
 }
 
 
 NUM_PARAMS_MAPPING = {
+    # Total parameters, not active MoE parameters, from the official model pages.
+    # https://docs.mistral.ai/models/mistral-large-4-0
+    r"(?:mistral/)?mistral-large(?:-4(?:-0)?)?": 1_050_000_000_000,
+    # https://docs.mistral.ai/models/mistral-small-4-0-26-03
+    r"(?:mistral/)?mistral-small-(?:2603|latest|4-0-26-03)": 119_000_000_000,
+    # https://docs.mistral.ai/models/zai-glm-5-3
+    r"mistral/zai-glm-5-3": 753_000_000_000,
+    # https://docs.mistral.ai/models/zai-glm-5-3-flash
+    r"mistral/zai-glm-5-3-flash": 320_000_000_000,
+    # https://docs.mistral.ai/models/deepseek-v4-flash-1017
+    r"mistral/deepseek-v4-1-flash-1017": 763_000_000_000,
+    # https://api-docs.deepseek.com/news/news260424
+    r"deepseek/deepseek-v4-pro": 1_600_000_000_000,
     # OpenAI models
     OPENAI_PREFIX + r"gpt-5.*": -1,
     OPENAI_PREFIX + r"gpt-4.*": -1,
@@ -223,6 +248,11 @@ NUM_PARAMS_MAPPING = {
     # Ordbogen models
     r"(ordbogen/)?odin-medium.*": -1,
     r"(ordbogen/)?odin-large.*": -1,
+    # ALX catalogue: https://inference.alexandra.dk/v1/models
+    # Published model counts: Munin model card and Mistral's GLM 5.3 Flash card.
+    r"alx/munin-2\.0": 120_000_000_000,
+    r"alx/glm-5\.3-flash": 320_000_000_000,
+    r"alx/edda-large": -1,
     # ALX models
     r"(alx/)?qwen3\.5-397b.*": 403_000_000_000,
 }
@@ -341,6 +371,11 @@ MODEL_RELEASE_DATE_MAPPING = {
     XAI_PREFIX + r"grok-4\.5.*": "2026-07-08",
     XAI_PREFIX + r"grok-4\.6.*": "2026-08-12",
     XAI_PREFIX + r"grok-4\.7": "2026-09-17",
+    # Mistral API availability: https://docs.mistral.ai/getting-started/changelog
+    r"(?:mistral/)?mistral-large(?:-4(?:-0)?)?": "2026-10-06",
+    r"(?:mistral/)?mistral-small-(?:2603|latest|4-0-26-03)": "2026-03-16",
+    r"mistral/zai-glm-5-3": "2026-09-28",
+    r"mistral/zai-glm-5-3-flash": "2026-10-22",
     # DeepSeek API updates: https://api-docs.deepseek.com/updates
     r"deepseek/deepseek-v4-pro": "2026-04-24",
     r"deepseek/deepseek-flash.*": "2026-09-10",
@@ -349,9 +384,14 @@ MODEL_RELEASE_DATE_MAPPING = {
 }
 
 REASONING_MODELS = [
-    r"(?:mistral/)?mistral-large(?:-4-0)?",
+    # Restricted API access: https://help.openai.com/en/articles/20001193
+    r"(?:openai/)?gpt-6-rosalind",
+    # Existing ALX endpoint IDs, with reasoning documented in their model cards.
+    r"alx/(?:munin-2\.0|glm-5\.3-flash)",
+    r"(?:mistral/)?mistral-large(?:-4(?:-0)?)?",
     r"(?:mistral/)?mistral-small-(?:2603|latest|4-0-26-03)",
-    r"mistral/zai-glm-5-(?:4|3)|mistral/zai-glm-(?:latest|5-latest)",
+    r"mistral/zai-glm-(?:5(?:-[34])?|latest)",
+    r"mistral/zai-glm-5-3-flash",
     r"mistral/deepseek-v4-1-flash-1017",
     r"(gemini/)?gemini-4-(carbon|neon|hydrogen|argon)",
     r"deepseek/deepseek-v4-pro",
@@ -380,7 +420,6 @@ BASE_DECODER_MODELS = [
 ]
 
 CUSTOM_INFERENCE_API_PREFIXES = [
-    "mistral/",
     "deepseek/",
     "bedrock/",
     "bedrock_mantle/",

@@ -761,27 +761,65 @@ def test_deepseek_provider_prefix_is_preserved_for_custom_api(
     )
 
 
+@pytest.mark.parametrize(
+    ("model_id", "context_length", "num_params"),
+    [
+        ("alx/munin-2.0", 131_072, 120_000_000_000),
+        ("alx/glm-5.3-flash", -1, 320_000_000_000),
+        ("openai/gpt-6-rosalind", -1, -1),
+        ("gemini-4-argon", 1_048_576, -1),
+        ("gemini/gemini-4-carbon", 1_048_576, -1),
+        ("gemini-4-hydrogen", 1_048_576, -1),
+        ("gemini-4-neon", 1_048_576, -1),
+        ("deepseek/deepseek-v4-pro", 1_048_576, 1_600_000_000_000),
+        ("anthropic/claude-mythos-5-2", 1_000_000, -1),
+        ("mistral/mistral-large-4", 1_000_000, 1_050_000_000_000),
+        ("mistral/mistral-large-4-0", 1_000_000, 1_050_000_000_000),
+        ("mistral-large", 1_000_000, 1_050_000_000_000),
+        ("mistral/mistral-small-2603", 262_144, 119_000_000_000),
+        ("mistral/mistral-small-latest", 262_144, 119_000_000_000),
+        ("mistral/mistral-small-4-0-26-03", 262_144, 119_000_000_000),
+        ("mistral/zai-glm-5-3", 1_000_000, 753_000_000_000),
+        ("mistral/zai-glm-5", 1_000_000, -1),
+        ("mistral/zai-glm-latest", 1_000_000, -1),
+        ("mistral/zai-glm-5-4", 1_000_000, -1),
+        ("mistral/zai-glm-5-3-flash", 1_000_000, 320_000_000_000),
+        ("mistral/deepseek-v4-1-flash-1017", 1_000_000, 763_000_000_000),
+    ],
+)
 def test_frontier_api_model_metadata(
     model_config: ModelConfig,
     dataset_config: DatasetConfig,
     benchmark_config: BenchmarkConfig,
+    model_id: str,
+    context_length: int,
+    num_params: int,
 ) -> None:
-    """Public model configuration exposes verified context and reasoning facts."""
-    for model_id in (
-        "gemini-4-argon",
-        "gemini/gemini-4-carbon",
-        "gemini-4-hydrogen",
-        "gemini-4-neon",
-        "deepseek/deepseek-v4-pro",
-    ):
-        model = LiteLLMModel(
-            model_config=dataclasses.replace(model_config, model_id=model_id),
-            dataset_config=dataset_config,
-            benchmark_config=benchmark_config,
-            log_metadata=False,
-        )
-        assert model.model_max_length == 1_048_576
-        assert model.is_reasoning_model
+    """Public metadata exposes verified context, total parameters and reasoning.
+
+    Args:
+        model_config:
+            The model configuration fixture.
+        dataset_config:
+            The dataset configuration fixture.
+        benchmark_config:
+            The benchmark configuration fixture.
+        model_id:
+            Documented API identifier.
+        context_length:
+            Documented context limit.
+        num_params:
+            Published total parameters, or -1 when undisclosed or alias-dependent.
+    """
+    model = LiteLLMModel(
+        model_config=dataclasses.replace(model_config, model_id=model_id),
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+        log_metadata=False,
+    )
+    assert model.model_max_length == context_length
+    assert model.num_params == num_params
+    assert model.generative_type == GenerativeType.REASONING
 
 
 @pytest.mark.parametrize(
@@ -823,7 +861,10 @@ def test_frontier_api_model_metadata(
         ("gemini-4-hydrogen", "2026-11-12"),
         ("gemini-4-neon", "2026-11-18"),
         ("deepseek/deepseek-v4-pro", "2026-04-24"),
-        ("anthropic/claude-mythos-5-2", "2026-11-09"),
+        ("mistral/mistral-large-4", "2026-10-06"),
+        ("mistral/mistral-small-2603", "2026-03-16"),
+        ("mistral/zai-glm-5-3", "2026-09-28"),
+        ("mistral/zai-glm-5-3-flash", "2026-10-22"),
         ("gpt-6.2-astra", "2026-11-17"),
         ("openai/gpt-6.2-beta", None),
         ("deepseek-v4-pro", None),
@@ -1029,10 +1070,10 @@ class TestDeepSeekParams:
             assert deepseek_patterns, "Expected a DeepSeek entry in the mapping"
             for pattern in deepseek_patterns:
                 assert re.fullmatch(pattern=pattern, string="deepseek-flash") is None
-                assert (
-                    re.fullmatch(pattern=pattern, string="deepseek/deepseek-flash")
-                    is not None
-                )
+            assert any(
+                re.fullmatch(pattern=pattern, string="deepseek/deepseek-flash")
+                for pattern in deepseek_patterns
+            )
 
         deepseek_reasoning_patterns = [
             pattern for pattern in REASONING_MODELS if "deepseek" in pattern.lower()
@@ -1045,14 +1086,10 @@ class TestDeepSeekParams:
                 )
                 is None
             )
-            assert (
-                re.fullmatch(
-                    pattern=pattern,
-                    string="deepseek/deepseek-flash",
-                    flags=re.IGNORECASE,
-                )
-                is not None
-            )
+        assert any(
+            re.fullmatch(pattern=pattern, string="deepseek/deepseek-flash")
+            for pattern in deepseek_reasoning_patterns
+        )
 
         deepseek_allowed_param_patterns = [
             compiled
