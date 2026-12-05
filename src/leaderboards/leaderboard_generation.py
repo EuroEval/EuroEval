@@ -7,6 +7,7 @@ import math
 import re
 import typing as t
 from collections import defaultdict
+from collections.abc import Collection
 from dataclasses import dataclass
 from itertools import chain
 
@@ -23,6 +24,7 @@ from .constants import (
     OUTPUT_DIR,
     VARIANT_SUFFIX_RE,
 )
+from .contamination_canary import filter_leaderboard_records, load_canary_exclusions
 from .enums import LeaderboardCategory
 from .invalid_results import invalid_datasets_by_model, load_invalid_results
 from .link_generation import generate_task_link
@@ -1099,8 +1101,8 @@ def generate_leaderboard(
         language_rank_cache (optional):
             Shared cache for monolingual rank-score confidence intervals.
         prepared_results (optional):
-            Run-scoped globally prepared results. When omitted, results are loaded and
-            prepared for this standalone generation call.
+            Run-scoped globally prepared results. When omitted, standalone generation
+            prepares raw results with the current durable exclusions.
     """
     leaderboard_title = leaderboard_name.replace("_", " ").title()
 
@@ -1122,8 +1124,10 @@ def generate_leaderboard(
 
     # Variant selection and metadata extraction use full global coverage; only then
     # project the prepared snapshot into this leaderboard's task scope.
-    prepared = prepared_results or prepare_leaderboard_results(
-        results=load_raw_results()
+    prepared = (
+        prepare_leaderboard_results(results=load_raw_results())
+        if prepared_results is None
+        else prepared_results
     )
     model_results = {
         model_id: {
@@ -1396,7 +1400,7 @@ def generate_leaderboard(
 
 
 def prepare_leaderboard_results(
-    *, results: list[dict[str, t.Any]]
+    *, results: list[dict[str, t.Any]], excluded_models: Collection[str] | None = None
 ) -> PreparedLeaderboardResults:
     """Prepare globally selected scores and metadata for leaderboard scopes.
 
@@ -1404,12 +1408,23 @@ def prepare_leaderboard_results(
         results:
             Records to use for this run: processed records, or loaded records when
             result processing is skipped.
+        excluded_models (optional):
+            Model exclusions for this snapshot. When omitted, read the durable
+            canary exclusions without scoring evidence or prompting.
 
     Returns:
-        A run-scoped snapshot that does not persist across generation runs.
+        A run-scoped snapshot that is unaffected by later exclusion changes.
     """
+    exclusions = (
+        load_canary_exclusions() if excluded_models is None else excluded_models
+    )
+    visible_results = filter_leaderboard_records(
+        records=results, excluded_models=exclusions
+    )
     standard_results = [
-        record for record in results if not record.get("use_bits_per_character", False)
+        record
+        for record in visible_results
+        if not record.get("use_bits_per_character", False)
     ]
     model_results = drop_val_duplicates(
         model_results=group_results_by_model(results=standard_results)

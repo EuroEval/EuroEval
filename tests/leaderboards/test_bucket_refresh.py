@@ -221,7 +221,7 @@ def test_direct_refresh_updates_cached_loader(
         backup_modes.append(offsite)
 
     monkeypatch.setattr(result_loading, "backup_results", backup)
-    result_loading.reset_leaderboard_result_filter()
+    result_loading.load_raw_results.cache_clear()
     try:
         for mode in [deduplicate, not deduplicate]:
             assert result_loading.load_raw_results(deduplicate=mode) == [old_record]
@@ -240,7 +240,7 @@ def test_direct_refresh_updates_cached_loader(
         assert bucket.list_calls == (5 if changed else 3)
         assert len(backup_modes) == (4 if changed else 2)
     finally:
-        result_loading.reset_leaderboard_result_filter()
+        result_loading.load_raw_results.cache_clear()
 
 
 def test_existing_file_migrates_when_manifest_is_missing(
@@ -436,13 +436,13 @@ def test_refresh_during_loading_does_not_cache_stale_records(
     monkeypatch.setattr(
         result_loading, "load_records_from_result_tree", read_then_refresh
     )
-    result_loading.reset_leaderboard_result_filter()
+    result_loading.load_raw_results.cache_clear()
     try:
         assert result_loading.load_raw_results() == [old_record]
         assert result_loading.load_raw_results() == [new_record]
         assert result_loading.load_raw_results() == [new_record]
     finally:
-        result_loading.reset_leaderboard_result_filter()
+        result_loading.load_raw_results.cache_clear()
 
 
 def test_refresh_repairs_invalid_existing_local_record(

@@ -41,11 +41,7 @@ from leaderboards.leaderboard_visibility import leaderboard_should_be_shown
 from leaderboards.progress import action_progress
 from leaderboards.records import plain_model_id
 from leaderboards.result_conflict_prompt import resolve_result_interactively
-from leaderboards.result_loading import reset_leaderboard_result_filter
-from leaderboards.result_processing import (
-    configure_canary_result_filter,
-    process_results,
-)
+from leaderboards.result_processing import load_leaderboard_results, process_results
 from leaderboards.task_metadata import (
     languages_with_official_datasets,
     task_metric_pretty_names,
@@ -152,10 +148,13 @@ def main(
             backup_offsite=False,
         )
     else:
-        processed_records = configure_canary_result_filter(backup_offsite=False)
+        processed_records = load_leaderboard_results(backup_offsite=False)
 
     with action_progress(description="Preparing leaderboard result scopes"):
-        prepared_results = prepare_leaderboard_results(results=processed_records)
+        # Both paths have already applied the confirmed exclusions for this run.
+        prepared_results = prepare_leaderboard_results(
+            results=processed_records, excluded_models=()
+        )
 
     # Offer to refresh the core-model list if it hasn't been touched in
     # over a month. Doing this inside `generate_leaderboards` keeps it on
@@ -214,8 +213,6 @@ def main(
         backup_results(offsite=True)
     except OSError as exc:  # pCloud unavailable / disk full / etc.
         logger.warning(f"Results backup failed: {exc}")
-    finally:
-        reset_leaderboard_result_filter()
 
 
 def _maybe_refresh_core_models() -> None:
@@ -261,8 +258,7 @@ def _maybe_refresh_core_models() -> None:
     if not click.confirm(prompt, default=False):
         return
 
-    # Spawn as a script. `process_results` already ran above, and the
-    # updater reuses the same processed cache.
+    # The updater runs in a separate process and reads the stored results.
     script_path = Path(__file__).resolve().parent / "update_core_models.py"
     try:
         subprocess.run([sys.executable, str(script_path)], check=True)

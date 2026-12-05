@@ -22,7 +22,10 @@ from tqdm.auto import tqdm
 from .cache import Cache
 from .canonical_publication import BucketApi, CanonicalPublisher
 from .constants import HF_RESULTS_BUCKET, RESULTS_DIR
-from .contamination_canary import process_contamination_canaries
+from .contamination_canary import (
+    filter_leaderboard_records,
+    process_contamination_canaries,
+)
 from .evaluation_common import resolve_hf_token
 from .model_metadata import add_missing_entries, fix_metadata, record_is_valid
 from .progress import action_progress
@@ -40,25 +43,18 @@ from .result_identity import (
     raise_on_collision,
     record_relative_path,
 )
-from .result_loading import (
-    configure_leaderboard_result_filter,
-    load_raw_results,
-    reset_leaderboard_result_filter,
-)
+from .result_loading import load_raw_results
 from .result_reconciliation import reconcile_final_winner
 
 logger = logging.getLogger(__name__)
 
 
-def configure_canary_result_filter(
-    *, backup_offsite: bool = True
-) -> list[dict[str, t.Any]]:
-    """Score stored canary evidence and configure leaderboard-only filtering.
+def load_leaderboard_results(*, backup_offsite: bool = True) -> list[dict[str, t.Any]]:
+    """Load results once and score stored canary evidence for leaderboard visibility.
 
     This is used when callers intentionally skip ordinary result processing but still
     need auxiliary records and positively detected models excluded from generated
-    leaderboards. Returns the same filtered records that a subsequent leaderboard read
-    would expose, avoiding a second sync/discovery pass.
+    leaderboards. Raw result reads remain unaffected.
 
     Args:
         backup_offsite:
@@ -68,9 +64,8 @@ def configure_canary_result_filter(
     Returns:
         Loaded records with auxiliary records and excluded models removed.
     """
-    reset_leaderboard_result_filter()
     records = load_raw_results(backup_offsite=backup_offsite)
-    records, _, excluded_models, canary_report = process_contamination_canaries(
+    _, _, excluded_models, canary_report = process_contamination_canaries(
         records=records
     )
     if canary_report.get("status") == "unavailable":
@@ -79,18 +74,7 @@ def configure_canary_result_filter(
             canary_report.get("stage", "unknown"),
             canary_report.get("reason", "unknown_error"),
         )
-    configure_leaderboard_result_filter(excluded_models=excluded_models)
-    return [
-        record
-        for record in records
-        if not any(
-            model_id == excluded
-            or model_id.startswith(f"{excluded}@")
-            or model_id.startswith(f"{excluded}#")
-            for model_id in (identity_from_eee_record(record)[0],)
-            for excluded in excluded_models
-        )
-    ]
+    return filter_leaderboard_records(records=records, excluded_models=excluded_models)
 
 
 def process_results(
@@ -136,7 +120,6 @@ def process_results(
         omitted, although their ordinary records remain in storage.
     """
     # Keep storage-identity contenders intact until the model-wide resolver sees them.
-    reset_leaderboard_result_filter()
     records = load_raw_results(backup_offsite=backup_offsite, deduplicate=False)
     records, canary_records, excluded_models, canary_report = (
         process_contamination_canaries(records=records)
@@ -211,14 +194,11 @@ def process_results(
         upload_to_bucket=False,
         local_only_label="private contamination-canary",
     )
-    configure_leaderboard_result_filter(excluded_models=excluded_models)
     load_raw_results.cache_clear()
     logger.info("Cleared load_raw_results cache.")
-    return [
-        record
-        for record in reconciled_records
-        if identity_from_eee_record(record)[0] not in excluded_models
-    ]
+    return filter_leaderboard_records(
+        records=reconciled_records, excluded_models=excluded_models
+    )
 
 
 def _upload_per_model_files(

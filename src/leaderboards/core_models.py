@@ -42,6 +42,7 @@ from .constants import (
     NUM_BOOTSTRAPS,
     PARAM_SIZE_BUCKET_ORDER,
 )
+from .contamination_canary import filter_leaderboard_records, load_canary_exclusions
 from .enums import LeaderboardCategory
 from .model_sources import params_from_hf_safetensors, params_from_model_id
 from .osai import osai_top_models
@@ -149,7 +150,11 @@ def build_core_model_list(
         for dataset in task_datasets
     }
 
-    results = [r for r in load_raw_results() if get_dataset(r) in datasets]
+    excluded_models = load_canary_exclusions()
+    visible_results = filter_leaderboard_records(
+        records=load_raw_results(), excluded_models=excluded_models
+    )
+    results = [r for r in visible_results if get_dataset(r) in datasets]
     model_results = group_results_by_model(results=results)
     model_results = drop_val_duplicates(model_results=model_results)
     metadata = extract_model_metadata(results=results)

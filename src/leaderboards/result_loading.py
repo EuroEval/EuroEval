@@ -18,8 +18,6 @@ from .result_identity import dedup_newer_record, identity_from_eee_record
 
 logger = logging.getLogger(__name__)
 
-_EXCLUDED_MODELS: frozenset[str] = frozenset()
-_HIDE_AUXILIARY_RESULTS = False
 _RESULT_CACHE: dict[
     tuple[bool, bool], tuple[tuple[object, ...], list[dict[str, t.Any]]]
 ] = {}
@@ -28,19 +26,6 @@ _RESULT_CACHE: dict[
 def _clear_result_cache() -> None:
     """Clear successful loader results for compatibility with existing callers."""
     _RESULT_CACHE.clear()
-
-
-def configure_leaderboard_result_filter(*, excluded_models: set[str]) -> None:
-    """Configure filtering for later leaderboard reads in this process.
-
-    Args:
-        excluded_models:
-            Base model IDs that the maintainer chose to remove.
-    """
-    global _EXCLUDED_MODELS, _HIDE_AUXILIARY_RESULTS  # noqa: PLW0603
-    _EXCLUDED_MODELS = frozenset(excluded_models)
-    _HIDE_AUXILIARY_RESULTS = True
-    load_raw_results.cache_clear()
 
 
 def load_raw_results(
@@ -123,13 +108,6 @@ def load_raw_results(
     if NEW_RESULTS_PATH.exists():
         NEW_RESULTS_PATH.unlink()
 
-    if _HIDE_AUXILIARY_RESULTS:
-        records = [
-            record
-            for record in records
-            if not is_canary_record(record)
-            and not _model_is_excluded(identity_from_eee_record(record)[0])
-        ]
     final_fingerprint = _results_fingerprint()
     expected_fingerprint = (*read_fingerprint[:3], None)
     if stable_read and final_fingerprint == expected_fingerprint:
@@ -169,24 +147,6 @@ def _dedup_by_storage_identity(
             )
 
     return list(by_identity.values())
-
-
-def _model_is_excluded(model_name: str) -> bool:
-    """Return whether a stored identity belongs to an excluded base model.
-
-    Args:
-        model_name:
-            Stored model identity to check.
-
-    Returns:
-        Whether the identity matches an excluded base model.
-    """
-    return any(
-        model_name == model_id
-        or model_name.startswith(f"{model_id}@")
-        or model_name.startswith(f"{model_id}#")
-        for model_id in _EXCLUDED_MODELS
-    )
 
 
 def _results_fingerprint() -> tuple[object, ...]:
@@ -252,11 +212,3 @@ def _sync_results_from_bucket(*, backup_offsite: bool = True) -> None:
 
 
 load_raw_results.cache_clear = _clear_result_cache  # type: ignore[attr-defined]
-
-
-def reset_leaderboard_result_filter() -> None:
-    """Expose source records for a fresh processing pass."""
-    global _EXCLUDED_MODELS, _HIDE_AUXILIARY_RESULTS  # noqa: PLW0603
-    _EXCLUDED_MODELS = frozenset()
-    _HIDE_AUXILIARY_RESULTS = False
-    load_raw_results.cache_clear()

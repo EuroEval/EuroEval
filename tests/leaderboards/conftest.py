@@ -2,7 +2,23 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+
+from euroeval.canary_evidence import CANARY_PRIVATE_DIR_ENV
+
+
+@pytest.fixture(autouse=True)
+def isolated_canary_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep leaderboard tests away from the maintainer's private canary files.
+
+    Args:
+        tmp_path: Temporary directory for this test's private state.
+        monkeypatch: Fixture for isolating environment variables.
+    """
+    monkeypatch.setenv(CANARY_PRIVATE_DIR_ENV, str(tmp_path / "private-canaries"))
+    monkeypatch.delenv("EUROEVAL_CANARY_REPORT_PATH", raising=False)
 
 
 @pytest.fixture(autouse=True)
