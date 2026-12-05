@@ -1064,7 +1064,25 @@ def upload_results_to_hf(
     Returns:
         True if upload succeeded, False otherwise.
     """
-    stored = _read_stored_results()
+    review_paths = {
+        identity: RESULTS_DIR / identity_to_path(identity)
+        for identity in (accepted_results or {})
+    }
+    try:
+        stored, reviewed_contents = _read_stored_results(
+            review_paths=set(review_paths.values())
+        )
+        _assert_review_predecessors(
+            accepted_predecessors=accepted_predecessors,
+            canonical_contents={
+                identity: reviewed_contents[path]
+                for identity, path in review_paths.items()
+            },
+        )
+    except (OSError, ValueError) as error:
+        logger.error("Result collection aborted: %s", error)
+        return False
+
     incoming = _read_incoming_results(path=new_results_path, lines=pending_lines)
     approved = {
         identity: line.encode("utf-8")
@@ -1082,15 +1100,6 @@ def upload_results_to_hf(
             incoming=eligible,
             conflict_resolver=result_conflict_prompt.resolve_result_interactively,
         )
-        try:
-            _assert_review_predecessors(
-                accepted_results=accepted_results or {},
-                accepted_predecessors=accepted_predecessors,
-                sources=collection.sources,
-            )
-        except ValueError as error:
-            logger.error("Result collection aborted: %s", error)
-            return False
         batch = collection.reconcile(approved_records=approved)
     except UnresolvedResultConflictError as error:
         logger.error("Result collection aborted: %s", error)
@@ -1158,24 +1167,22 @@ def upload_results_to_hf(
 
 
 def _assert_review_predecessors(
-    accepted_results: dict[ResultIdentity, str],
+    *,
     accepted_predecessors: dict[ResultIdentity, str | None] | None,
-    sources: Mapping[ResultIdentity, bytes],
+    canonical_contents: Mapping[ResultIdentity, bytes | None],
 ) -> None:
     """Check approval snapshots before local or remote publication changes.
 
     Args:
-        accepted_results: Explicitly approved incoming records.
         accepted_predecessors: Review-time canonical digests or absence.
-        sources: Current canonical bytes loaded from local storage.
+        canonical_contents: Exact local canonical bytes or true absence for approvals.
 
     Raises:
         ValueError: If a canonical predecessor changed or was not inspected.
     """
-    for identity in accepted_results:
+    for identity, content in canonical_contents.items():
         if accepted_predecessors is None or identity not in accepted_predecessors:
             raise ValueError("Canonical predecessor was not inspected; review again")
-        content = sources.get(identity)
         observed = hashlib.sha256(content).hexdigest() if content is not None else None
         if observed != accepted_predecessors[identity]:
             raise ValueError("Canonical result changed since review; inspect again")
@@ -1205,7 +1212,7 @@ def _read_incoming_results(
         if not path.exists():
             logger.warning("Results file %s does not exist.", path)
             return []
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8").split("\n")
     logger.info("Processing %s new result lines...", len(lines))
     incoming = []
     for line in lines:
@@ -1237,20 +1244,40 @@ def _parse_public_record(*, content: str | bytes) -> tuple[ResultIdentity, dict]
         return None
 
 
-def _read_stored_results() -> list[StoredResult]:
-    """Read and parse eligible local records in one sorted tree traversal.
+def _read_stored_results(
+    *, review_paths: set[Path]
+) -> tuple[list[StoredResult], dict[Path, bytes | None]]:
+    """Read eligible local records and exact review snapshots in one traversal.
+
+    Args:
+        review_paths: Canonical paths to capture even when not eligible or absent.
 
     Returns:
-        Local contenders with the unmodified file bytes and tree-relative paths.
+        Local contenders and the raw bytes or true absence at each review path.
+
+    Raises:
+        OSError: If a review path cannot be read.
+        FileNotFoundError: If a review path is a dangling symlink, not absent.
     """
     stored: list[StoredResult] = []
-    paths = sorted(RESULTS_DIR.glob("*/*.json"))
+    reviewed_contents: dict[Path, bytes | None] = {}
+    paths = sorted(review_paths.union(RESULTS_DIR.glob("*/*.json")))
     for path in tqdm(paths, desc="Loading local results", unit="file"):
         try:
             content = path.read_bytes()
+        except FileNotFoundError:
+            if path in review_paths:
+                if path.is_symlink():
+                    raise
+                reviewed_contents[path] = None
+            continue
         except OSError:
+            if path in review_paths:
+                raise
             logger.debug("Skipping unreadable file %s", path)
             continue
+        if path in review_paths:
+            reviewed_contents[path] = content
         parsed = _parse_public_record(content=content)
         if parsed is not None:
             _, record = parsed
@@ -1259,7 +1286,7 @@ def _read_stored_results() -> list[StoredResult]:
                     path=path.relative_to(RESULTS_DIR), content=content, record=record
                 )
             )
-    return stored
+    return stored, reviewed_contents
 
 
 def _upload_to_bucket(
@@ -1287,7 +1314,6 @@ def _upload_to_bucket(
     try:
         with publisher.session() as session:
             options = {"decisions": decisions} if decisions else {}
-            session.prepare(records=payloads, sources=sources, **options)
             session.publish(
                 records=payloads,
                 sources=sources,
