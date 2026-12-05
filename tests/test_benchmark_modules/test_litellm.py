@@ -754,6 +754,29 @@ def test_deepseek_provider_prefix_is_preserved_for_custom_api(
     )
 
 
+def test_frontier_api_model_metadata(
+    model_config: ModelConfig,
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+) -> None:
+    """Public model configuration exposes verified context and reasoning facts."""
+    for model_id in (
+        "gemini-4-argon",
+        "gemini/gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+        "deepseek/deepseek-v4-pro",
+    ):
+        model = LiteLLMModel(
+            model_config=dataclasses.replace(model_config, model_id=model_id),
+            dataset_config=dataset_config,
+            benchmark_config=benchmark_config,
+            log_metadata=False,
+        )
+        assert model.model_max_length == 1_048_576
+        assert model.is_reasoning_model
+
+
 @pytest.mark.parametrize(
     ("model_id", "expected"),
     [
@@ -787,8 +810,14 @@ def test_deepseek_provider_prefix_is_preserved_for_custom_api(
         ("openai/gpt-5.6", "2026-07-09"),
         ("openai/gpt-6-sol", "2026-09-22"),
         ("openai/gpt-6.2-sol", "2026-11-17"),
+        ("gemini-4-argon", "2026-10-13"),
+        ("gemini/gemini-4-carbon", "2026-11-10"),
+        ("gemini-4-hydrogen", "2026-11-12"),
+        ("gemini-4-neon", "2026-11-18"),
+        ("deepseek/deepseek-v4-pro", "2026-04-24"),
         ("gpt-6.2-astra", "2026-11-17"),
         ("openai/gpt-6.2-beta", None),
+        ("deepseek-v4-pro", None),
         ("openai/gpt-6-luna", "2026-09-22"),
         ("typesafe/jev-1.13.0", "2026-09-15"),
         ("typesafe/jev-1.13.1", None),
