@@ -196,14 +196,12 @@ MODEL_MAX_LENGTH_MAPPING = {
     r"(ordbogen/)?odin-large.*": 202_752,
     # ALX models
     r"alx/munin-2\.0": 131_072,
-    # The deployment context limit is not published for this alias.
     r"alx/glm-5\.3-flash": -1,
     r"(alx/)?qwen3\.5-397b.*": 262_144,
 }
 
 
 NUM_PARAMS_MAPPING = {
-    # Total parameters, not active MoE parameters, from the official model pages.
     r"(?:mistral/)?mistral-large(?:-4(?:-0)?)?": 1_050_000_000_000,
     r"(?:mistral/)?mistral-small-(?:2603|latest|4-0-26-03)": 119_000_000_000,
     r"mistral/zai-glm-5-3": 753_000_000_000,
@@ -228,7 +226,6 @@ NUM_PARAMS_MAPPING = {
     r"(ordbogen/)?odin-medium.*": -1,
     r"(ordbogen/)?odin-large.*": -1,
     # ALX models
-    # Published model counts: Munin model card and Mistral's GLM 5.3 Flash card.
     r"alx/munin-2\.0": 120_000_000_000,
     r"alx/glm-5\.3-flash": 320_000_000_000,
     r"(alx/)?qwen3\.5-397b.*": 403_000_000_000,
@@ -360,7 +357,6 @@ MODEL_RELEASE_DATE_MAPPING = {
 
 REASONING_MODELS = [
     r"(?:openai/)?gpt-6-rosalind",
-    # Existing ALX endpoint IDs, with reasoning documented in their model cards.
     r"alx/(?:munin-2\.0|glm-5\.3-flash)",
     r"(?:mistral/)?mistral-large(?:-4(?:-0)?)?",
     r"(?:mistral/)?mistral-small-(?:2603|latest|4-0-26-03)",
