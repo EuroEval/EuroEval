@@ -1036,6 +1036,26 @@ You can evaluate this dataset directly as follows:
 euroeval --model <model-id> --dataset ragtruth-fo
 ```
 
+## Translation Preference
+
+### Unofficial: FoBlimp Translation Preferences
+
+FoBlimp Translation Preferences is based on the Faroese translation pairs in
+[FoBlimp](https://huggingface.co/datasets/jekunz/FoBLiMP), released under CC BY-SA 4.0.
+The source dataset is described in the FoBlimp paper. Each example presents two Faroese
+translations without an English source sentence. The candidates are randomly ordered
+with a fixed seed, and the label identifies the correct translation. Source rows are
+preserved, including repeated text pairs; synthetic pair IDs identify individual rows.
+
+The dataset contains 680 test examples and has no training or validation split. It is
+unofficial and is not bootstrapped. Evaluation is zero-shot, uses accuracy, and is
+available only for generative models. This is source-unconditioned preference prediction,
+not the translation-generation or perplexity protocol.
+
+```bash
+euroeval --model <model-id> --dataset foblimp-translation-preferences
+```
+
 ## Translation
 
 ### FLORES+ English to Faroese

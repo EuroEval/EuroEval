@@ -15,6 +15,7 @@ from ..tasks import (
     SENT,
     TOOL_CALLING,
     TRANSLATION,
+    TRANSLATION_PREFERENCE,
 )
 
 # Official datasets ###
@@ -128,6 +129,19 @@ FAROESE_METAPHORICAL_EXPLANATIONS_CONFIG = DatasetConfig(
 
 
 # Unofficial datasets ###
+
+FOBLIMP_TRANSLATION_PREFERENCES_CONFIG = DatasetConfig(
+    name="foblimp-translation-preferences",
+    pretty_name="FoBlimp Translation Preferences",
+    source="EuroEval/foblimp-translation-preferences",
+    task=TRANSLATION_PREFERENCE,
+    languages=[FAROESE],
+    train_split=None,
+    val_split=None,
+    bootstrap_samples=False,
+    unofficial=True,
+)
+
 
 MULTI_BFCL_FO_CONFIG = DatasetConfig(
     name="multi-bfcl-fo",
