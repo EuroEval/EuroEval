@@ -1054,16 +1054,11 @@ independent observations.
 The grouped split has 64 training and 616 test examples, with no validation split. The
 requested 64-row training size is achieved without separating connected candidate groups.
 The dataset is unofficial, not bootstrapped, and supports generative models: base,
-instruction-tuned, and reasoning. Evaluation uses the translation-preference
-multiple-choice classification task with five few-shot examples, labels `a` and `b`, and
-a one-to-one label mapping. The Faroese few-shot prefix is “Hetta eru fleirvalsspurningar
-(við svarum).”; the base template is `Spurningur: {text}\nSvar: {label}` and the
-instruction template is `Spurningur: {text}\n\nSvara spurninginum omanfyri við
-{labels_str}, og ongum øðrum.` Log-probability scoring is used when available. Matthews
-correlation coefficient (MCC) is the primary metric (the two labels are represented by
--100 and +100); accuracy is secondary. This is source-unconditioned preference
-prediction, not translation generation and not a substitute for the original perplexity
-evaluation.
+instruction-tuned, and reasoning. Matthews correlation coefficient (MCC), ranging from
+-100% to +100%, is the primary metric; accuracy is secondary. This is source-unconditioned
+preference prediction, not translation generation and not a substitute for the original
+perplexity evaluation. The translation pairs originate from
+[Scalvini et al. (2025), *Rethinking Low-Resource MT*](https://aclanthology.org/2025.nodalida-1.62/).
 
 Three examples from the training split:
 
@@ -1087,7 +1082,35 @@ Three examples from the training split:
 ]
 ```
 
-Evaluate with:
+When evaluating generative models, we use the following setup (see the
+[methodology](/methodology) for more information):
+
+- Number of few-shot examples: 5
+- Prefix prompt:
+
+  ```text
+  Hetta eru fleirvalsspurningar (við svarum).
+  ```
+
+- Base prompt template:
+
+  ```text
+  Spurningur: {text}
+  Svar: {label}
+  ```
+
+- Instruction-tuned prompt template:
+
+  ```text
+  Spurningur: {text}
+
+  Svara spurninginum omanfyri við {labels_str}, og ongum øðrum.
+  ```
+
+- Label mapping: `a` ➡️ `a`, `b` ➡️ `b`; the better candidate determines the label.
+- Log-probability scoring when available, with generation as the fallback.
+
+You can evaluate this dataset directly as follows:
 
 ```bash
 euroeval --model <model-id> --dataset foblimp

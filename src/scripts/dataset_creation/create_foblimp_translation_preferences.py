@@ -103,7 +103,14 @@ def process_dataset(source: Dataset, train_size: int = 64) -> DatasetDict:
     parent = list(range(len(source)))
 
     def find(index: int) -> int:
-        """Return the representative for a row's connected candidate group."""
+        """Return the representative for a row's connected candidate group.
+
+        Args:
+            index: Row index whose candidate group is sought.
+
+        Returns:
+            Representative index for the connected group.
+        """
         while parent[index] != index:
             parent[index] = parent[parent[index]]
             index = parent[index]

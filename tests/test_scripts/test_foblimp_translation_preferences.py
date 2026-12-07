@@ -25,6 +25,10 @@ def test_process_dataset_preserves_rows_and_groups_repeated_candidates() -> None
     )
 
     splits = process_dataset(source=source, train_size=3)
+    repeated = process_dataset(source=source, train_size=3)
+    assert {name: split.to_list() for name, split in splits.items()} == {
+        name: split.to_list() for name, split in repeated.items()
+    }
     train, test = splits["train"].to_list(), splits["test"].to_list()
 
     assert len(train) == 3
@@ -35,13 +39,13 @@ def test_process_dataset_preserves_rows_and_groups_repeated_candidates() -> None
     assert {0, 1, 4} <= train_ids or {0, 1, 4} <= test_ids
     assert train_ids | test_ids == set(range(5))
     train_candidates = {
-        line[3:]
+        line[3:].strip()
         for row in train
         for line in row["text"].splitlines()
         if line.startswith(("a. ", "b. "))
     }
     test_candidates = {
-        line[3:]
+        line[3:].strip()
         for row in test
         for line in row["text"].splitlines()
         if line.startswith(("a. ", "b. "))
@@ -69,7 +73,12 @@ def test_process_dataset_rejects_malformed_candidates() -> None:
         {"correct_text": "same", "wrong_text": " same "},
     ):
         with pytest.raises(ValueError):
-            process_dataset(source=Dataset.from_list([row]))
+            process_dataset(
+                source=Dataset.from_list(
+                    [row, {"correct_text": "valid", "wrong_text": "other"}]
+                ),
+                train_size=1,
+            )
 
 
 def test_translation_preference_uses_few_shot_classification_metrics() -> None:

@@ -16,8 +16,9 @@ existing fallback.
 ## 📊 Metrics
 
 Matthews correlation coefficient (MCC) is the primary metric. It measures the
-correlation between predicted and correct labels, using labels `a` and `b` encoded as
--100 and +100. Accuracy, the proportion of pairs with the correct selection, is secondary.
+correlation between predicted and correct `a`/`b` labels. Scores range from -100%
+(perfect disagreement) to +100% (perfect agreement), with 0% indicating no correlation.
+Accuracy, the proportion of pairs with the correct selection, is secondary.
 
 ## 🛠️ How to run
 
