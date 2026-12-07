@@ -47,6 +47,7 @@ PAIRWISE_LA = Task(
     default_labels=["a", "b"],
     default_allowed_model_types=[ModelType.GENERATIVE],
     requires_zero_shot=True,
+    uses_logprobs=True,
 )
 
 

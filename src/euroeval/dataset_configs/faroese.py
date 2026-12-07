@@ -138,6 +138,7 @@ FOBLIMP_MULTIBLIMP_CONFIG = DatasetConfig(
     languages=[FAROESE],
     train_split=None,
     val_split=None,
+    bootstrap_samples=False,
     unofficial=True,
 )
 

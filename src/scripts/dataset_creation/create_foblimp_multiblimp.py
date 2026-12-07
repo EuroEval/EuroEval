@@ -17,13 +17,19 @@ EXPECTED_ROWS = 232
 
 
 def main() -> None:
-    """Download, convert, and privately upload only the MultiBLiMP split."""
+    """Download, convert, and privately upload only the MultiBLiMP split.
+
+    Raises:
+        ValueError: If the upstream split does not contain exactly 232 pairs.
+    """
     source = load_dataset(
         path=SOURCE_DATASET,
         name="default",
         revision=SOURCE_REVISION,
         split="multiblimp",
     )
+    if len(source) != EXPECTED_ROWS:
+        raise ValueError(f"Expected {EXPECTED_ROWS} pairs, received {len(source)}")
     dataset = process_dataset(source=source)
     upload_private(dataset=DatasetDict({"test": dataset}), repository_id=TARGET_DATASET)
     card_data = DatasetCardData(
@@ -59,16 +65,18 @@ def process_dataset(source: Dataset) -> Dataset:
         A test split containing one row per upstream pair.
 
     Raises:
-        ValueError: If rows are malformed or the split cardinality differs from 232.
+        ValueError: If a row is missing required columns or contains invalid sentences.
     """
-    if len(source) != EXPECTED_ROWS:
-        raise ValueError(f"Expected {EXPECTED_ROWS} pairs, received {len(source)}")
-
     rng = random.Random(SEED)
     rows = []
     for position, row in enumerate(source):
-        correct = row["correct_text"]
-        incorrect = row["wrong_text"]
+        try:
+            correct = row["correct_text"]
+            incorrect = row["wrong_text"]
+        except KeyError as error:
+            raise ValueError(
+                f"Missing sentence column at source position {position}"
+            ) from error
         if (
             not isinstance(correct, str)
             or not isinstance(incorrect, str)
@@ -77,7 +85,7 @@ def process_dataset(source: Dataset) -> Dataset:
             or correct.strip() == incorrect.strip()
         ):
             raise ValueError(f"Malformed sentence pair at source position {position}")
-        choices = [(correct, "a"), (incorrect, "b")]
+        choices = [correct, incorrect]
         rng.shuffle(choices)
         text = (
             "Hvør setningur er grammatiskt rættur?\n"
@@ -85,7 +93,7 @@ def process_dataset(source: Dataset) -> Dataset:
             f"a. {choices[0][0]}\n"
             f"b. {choices[1][0]}"
         )
-        label = next(letter for sentence, letter in choices if sentence == correct)
+        label = "ab"[choices.index(correct)]
         rows.append({"text": text, "label": label, "pair_id": str(position)})
     return Dataset.from_list(rows)
 
