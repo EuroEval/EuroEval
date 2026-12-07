@@ -277,6 +277,11 @@ def extract_labels_from_generation(
 ) -> c.Sequence[t.Any]:
     """Extract the predicted labels from the generated output.
 
+    Entity text matches complete contiguous token sequences exactly. Every
+    non-overlapping occurrence is labelled from left to right; when entity
+    candidates overlap, the first accepted span keeps its labels. Repeated
+    surfaces cannot always be disambiguated by the generated entity-list schema.
+
     Args:
         input_batch:
             The input batch, where the keys are the feature names and the values
@@ -333,16 +338,24 @@ def extract_labels_from_generation(
 
             named_entities = [str(named_entity) for named_entity in named_entities]
             for named_entity in named_entities:
-                for ne_idx, named_entity_word in enumerate(named_entity.split()):
-                    for token_idx, token in enumerate(tokens[idx]):
-                        if named_entity_word in token:
-                            if ne_idx == 0:
-                                predicted_labels[idx][token_idx] = f"b-{tag_name}"
-                            elif (
-                                predicted_labels[idx][token_idx] == "o"
-                                and predicted_labels[idx][token_idx - 1][2:] == tag_name
-                            ):
-                                predicted_labels[idx][token_idx] = f"i-{tag_name}"
+                entity_tokens = named_entity.split()
+                if not entity_tokens:
+                    continue
+                token_sequence = tokens[idx]
+                span_length = len(entity_tokens)
+                for start_idx in range(len(token_sequence) - span_length + 1):
+                    end_idx = start_idx + span_length
+                    if list(token_sequence[start_idx:end_idx]) != entity_tokens:
+                        continue
+                    if any(
+                        label != "o"
+                        for label in predicted_labels[idx][start_idx:end_idx]
+                    ):
+                        continue
+                    predicted_labels[idx][start_idx] = f"b-{tag_name}"
+                    predicted_labels[idx][start_idx + 1 : end_idx] = [
+                        f"i-{tag_name}"
+                    ] * (span_length - 1)
     return predicted_labels
 
 
