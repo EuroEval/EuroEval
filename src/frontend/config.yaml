@@ -82,6 +82,7 @@ sections:
       - { path: tasks/speed.md, title: Speed }
       - { path: tasks/summarization.md, title: Summarization }
       - { path: tasks/tool-calling.md, title: Tool calling }
+      - { path: tasks/topic-classification.md, title: Topic Classification }
       - { path: tasks/translation.md, title: Translation }
 
   - id: datasets

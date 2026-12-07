@@ -385,6 +385,23 @@ MULTIPLE_CHOICE = Task(
     uses_logprobs=True,
 )
 
+TOPIC_CLASSIFICATION = Task(
+    name="topic-classification",
+    task_group=TaskGroup.MULTIPLE_CHOICE_CLASSIFICATION,
+    template_dict=MULTIPLE_CHOICE_TEMPLATES,
+    metrics=[m.accuracy_metric],
+    default_num_few_shot_examples=0,
+    default_max_generated_tokens=NUM_GENERATION_TOKENS_FOR_CLASSIFICATION,
+    default_labels=["a", "b"],
+    default_allowed_model_types=[ModelType.GENERATIVE],
+    default_allowed_generative_types=[
+        GenerativeType.INSTRUCTION_TUNED,
+        GenerativeType.REASONING,
+    ],
+    requires_zero_shot=True,
+    uses_logprobs=True,
+)
+
 
 OPEN_ENDED_QA = Task(
     name="open-ended-qa",
