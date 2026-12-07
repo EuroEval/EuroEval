@@ -1,4 +1,4 @@
-"""Tests for whitespace normalization in grammatical error correction scoring."""
+"""Tests for boundary-whitespace normalisation in text-to-text scoring."""
 
 import typing as t
 from copy import deepcopy
@@ -6,10 +6,10 @@ from copy import deepcopy
 import pytest
 from datasets.arrow_dataset import Dataset
 
-from euroeval.data_models import BenchmarkConfig, DatasetConfig
+from euroeval.data_models import BenchmarkConfig, DatasetConfig, Task
 from euroeval.languages import CZECH
 from euroeval.task_group_utils.text_to_text import compute_metrics
-from euroeval.tasks import GEC, TRANSLATION
+from euroeval.tasks import GEC, SIMPL, SUMM, TRANSLATION
 
 
 def test_gec_exact_match_ignores_boundary_whitespace() -> None:
@@ -46,15 +46,25 @@ def test_gec_normalization_preserves_interior_and_empty_answer_differences() -> 
     assert scores["exact_match"] == 1 / 3
 
 
-def test_translation_exact_match_ignores_boundary_whitespace() -> None:
-    """Translation exact match treats edge whitespace as formatting."""
-    translation_task = deepcopy(TRANSLATION)
-    translation_task.metrics = GEC.metrics
+@pytest.mark.parametrize(
+    "task",
+    [TRANSLATION, SUMM, SIMPL],
+    ids=["translation", "summarisation", "simplification"],
+)
+def test_text_to_text_exact_match_ignores_boundary_whitespace(task: Task) -> None:
+    """Text tasks treat Unicode boundary whitespace as formatting.
+
+    Args:
+        task:
+            Text-to-text task whose scoring interface is exercised.
+    """
+    text_task = deepcopy(task)
+    text_task.metrics = GEC.metrics
     dataset_config = DatasetConfig(
-        task=translation_task, languages=[CZECH], name="translation", source="local"
+        task=text_task, languages=[CZECH], name=task.name, source="local"
     )
     scores = compute_metrics(
-        model_outputs_and_labels=([" answer "], ["answer"]),
+        model_outputs_and_labels=(["\u00a0answer \n"], ["\nanswer\u00a0"]),
         dataset_config=dataset_config,
         benchmark_config=t.cast(BenchmarkConfig, object()),
         dataset=t.cast(Dataset, object()),
