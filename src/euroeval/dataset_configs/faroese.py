@@ -14,6 +14,7 @@ from ..tasks import (
     RC,
     SENT,
     TOOL_CALLING,
+    TOPIC_CLASSIFICATION,
     TRANSLATION,
 )
 
@@ -128,6 +129,24 @@ FAROESE_METAPHORICAL_EXPLANATIONS_CONFIG = DatasetConfig(
 
 
 # Unofficial datasets ###
+
+FOBCOMP_TOPIC_CLASSIFICATION_CONFIG = DatasetConfig(
+    name="fobcomp-topic-classification",
+    pretty_name="FoBCoMP Topic Classification",
+    source="EuroEval/fobcomp-topic-classification",
+    task=TOPIC_CLASSIFICATION,
+    languages=[FAROESE],
+    prompt_prefix="",
+    prompt_template="{text}\nSvar: {label}",
+    instruction_prompt=(
+        "Vel evnið, ið lýsir greinini best, við at svara við a ella b.\n\n{text}"
+    ),
+    labels=["a", "b"],
+    train_split=None,
+    val_split=None,
+    bootstrap_samples=False,
+    unofficial=True,
+)
 
 MULTI_BFCL_FO_CONFIG = DatasetConfig(
     name="multi-bfcl-fo",

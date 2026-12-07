@@ -53,7 +53,8 @@ this category are:
 10. [Math](/tasks/math)
 11. [Grammatical Error Correction](/tasks/grammatical-error-correction)
 12. [Tool Calling](/tasks/tool-calling)
-13. [Translation](/tasks/translation)
+13. [Topic Classification](/tasks/topic-classification)
+14. [Translation](/tasks/translation)
 
 ### Other
 

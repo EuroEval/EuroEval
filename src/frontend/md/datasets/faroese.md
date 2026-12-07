@@ -620,6 +620,30 @@ You can evaluate this dataset directly as follows:
 euroeval --model <model-id> --dataset faroese-metaphorical-explanations
 ```
 
+## Topic Classification
+
+### Unofficial: FoBCoMP Topic Classification
+
+[FoBCoMP](https://arxiv.org/abs/2510.00810) (Kunz et al., 2025, “Family Matters”)
+is a Faroese benchmark built on news articles. The articles come from the corpus
+introduced by Debess et al. (2024), described in the paper
+[“Good or Bad News?”](https://aclanthology.org/2024.lrec-main.690/). FoBCoMP is
+licensed under CC BY-NC-SA 4.0. This EuroEval dataset adapts its topic-classification
+test split into 234 pairs. Each example asks a model to select which of two
+provided topics best describes the article.
+The source is pinned to FoBCoMP revision
+`21845aa544fd3a9cd6f05a5ba9e4cb5e723365c8`. The articles may repeat across pairs, so
+the 234 pairs are not independent articles.
+
+Evaluation is zero-shot, generative-only, and uses accuracy. The answer alternatives are
+pairwise labels, not a closed multiclass topic inventory: the candidate topics are
+provided in each example. This adaptation does not reproduce FoBCoMP's original
+perplexity-based evaluation.
+
+```bash
+euroeval --model <model-id> --dataset fobcomp-topic-classification
+```
+
 ## Grammatical Error Detection
 
 ### Unofficial: GerLangMod-fo
