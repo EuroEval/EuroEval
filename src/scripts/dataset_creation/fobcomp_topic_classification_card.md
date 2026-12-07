@@ -4,23 +4,25 @@ language:
 license: cc-by-nc-sa-4.0
 task_categories:
   - text-classification
-pretty_name: FoBCoMP Topic Classification
+pretty_name: FoBCoMP
 ---
 
-# FoBCoMP Topic Classification
+# FoBCoMP
 
 This dataset adapts the `topic_classification` split of
 [FoBCoMP](https://huggingface.co/datasets/jekunz/FoBCoMP) at revision
-`21845aa544fd3a9cd6f05a5ba9e4cb5e723365c8`. It contains 234 Faroese test pairs.
+`21845aa544fd3a9cd6f05a5ba9e4cb5e723365c8`. It contains 32 Faroese training pairs
+and 202 test pairs, covering 140 distinct articles. Article groups are kept intact
+across splits; there is no validation split.
 Each pair contains an article and two provided topic alternatives. The label `a` or `b`
 identifies which alternative is the source's correct topic. Candidate topics are
 provided per pair; this is a pairwise choice task, not multiclass classification over
 one fixed topic inventory.
 
-Some articles recur in multiple pairs, so the pairs are not independent articles. The
-EuroEval adaptation evaluates generative models zero-shot using accuracy and does not
-reproduce FoBCoMP's original perplexity evaluation. There are no training or validation
-splits.
+Some articles recur in multiple pairs, so pairs are not independent articles. The
+EuroEval adaptation uses accuracy and does not reproduce FoBCoMP's original perplexity
+evaluation. It supports few-shot evaluation and all model architectures supported by
+the pairwise topic-classification task.
 
 The dataset is licensed under Creative Commons Attribution-NonCommercial-ShareAlike
 4.0 International (CC BY-NC-SA 4.0), inherited from the source corpus.
