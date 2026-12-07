@@ -20,6 +20,7 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 - Tool-calling accuracy now rejects arguments not present in the reference and checks
   supplied optional argument values.
+- Corrected the Faroese named-entity-recognition prompts.
 - Preserve reliable per-sample logprob label predictions when other samples in the
   batch require text-based fallback.
 - Download only the configured pipeline file from Hugging Face, avoiding repository
