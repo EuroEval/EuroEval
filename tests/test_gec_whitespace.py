@@ -9,7 +9,7 @@ from datasets.arrow_dataset import Dataset
 from euroeval.data_models import BenchmarkConfig, DatasetConfig
 from euroeval.languages import CZECH
 from euroeval.task_group_utils.text_to_text import compute_metrics
-from euroeval.tasks import GEC
+from euroeval.tasks import GEC, TRANSLATION
 
 
 def test_gec_exact_match_ignores_boundary_whitespace() -> None:
@@ -46,12 +46,12 @@ def test_gec_normalization_preserves_interior_and_empty_answer_differences() -> 
     assert scores["exact_match"] == 1 / 3
 
 
-def test_non_gec_exact_match_keeps_boundary_whitespace_significant() -> None:
-    """Other text tasks retain their existing literal exact-match behaviour."""
-    unrelated_task = deepcopy(GEC)
-    unrelated_task.name = "unrelated-text-task"
+def test_translation_exact_match_ignores_boundary_whitespace() -> None:
+    """Translation exact match treats edge whitespace as formatting."""
+    translation_task = deepcopy(TRANSLATION)
+    translation_task.metrics = GEC.metrics
     dataset_config = DatasetConfig(
-        task=unrelated_task, languages=[CZECH], name="unrelated", source="local"
+        task=translation_task, languages=[CZECH], name="translation", source="local"
     )
     scores = compute_metrics(
         model_outputs_and_labels=([" answer "], ["answer"]),
@@ -60,7 +60,7 @@ def test_non_gec_exact_match_keeps_boundary_whitespace_significant() -> None:
         dataset=t.cast(Dataset, object()),
     )
 
-    assert scores["exact_match"] == 0.0
+    assert scores[GEC.metrics[0].name] == 1.0
 
 
 @pytest.fixture(autouse=True)
