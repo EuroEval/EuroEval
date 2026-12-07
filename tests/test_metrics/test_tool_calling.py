@@ -2,6 +2,7 @@
 
 import json
 
+import pytest
 from datasets import Dataset
 
 from euroeval.data_models import BenchmarkConfig, DatasetConfig
@@ -71,16 +72,22 @@ def test_tool_calling_accuracy_allows_omitting_optional_arguments(
     assert score == 0.5
 
 
+@pytest.mark.parametrize(
+    ("arguments", "expected"), [({"x": 1}, 1.0), ({"x": 1, "z": 3}, 0.0)]
+)
 def test_tool_calling_accuracy_rejects_unknown_arguments(
-    benchmark_config: BenchmarkConfig, dataset_config: DatasetConfig
+    arguments: dict[str, int],
+    expected: float,
+    benchmark_config: BenchmarkConfig,
+    dataset_config: DatasetConfig,
 ) -> None:
     """Arguments absent from the called function schema invalidate a call.
 
     Args:
-        benchmark_config:
-            Benchmark configuration exercised by the test.
-        dataset_config:
-            Dataset configuration exercised by the test.
+        arguments: Arguments supplied to the tool call.
+        expected: Required accuracy for this individual call.
+        benchmark_config: Benchmark configuration exercised by the test.
+        dataset_config: Dataset configuration exercised by the test.
     """
     dataset = Dataset.from_list(
         [
@@ -102,24 +109,20 @@ def test_tool_calling_accuracy_rejects_unknown_arguments(
                 )
             }
         ]
-        * 2
     )
     reference = json.dumps([{"f": {"x": [1], "y": ["", 2]}}])
 
     score = tool_calling_accuracy(
         predictions=[
-            json.dumps({"tool_calls": [{"function": "f", "arguments": {"x": 1}}]}),
-            json.dumps(
-                {"tool_calls": [{"function": "f", "arguments": {"x": 1, "z": 3}}]}
-            ),
+            json.dumps({"tool_calls": [{"function": "f", "arguments": arguments}]})
         ],
-        references=[reference, reference],
+        references=[reference],
         dataset=dataset,
         dataset_config=dataset_config,
         benchmark_config=benchmark_config,
     )
 
-    assert score == 0.5
+    assert score == expected
 
 
 def test_tool_calling_accuracy_uses_called_function_schema(
@@ -161,16 +164,32 @@ def test_tool_calling_accuracy_uses_called_function_schema(
     assert score == 0.0
 
 
+@pytest.mark.parametrize(
+    ("arguments", "expected_values", "expected"),
+    [
+        ({"x": 1, "y": 2}, ["", 2], 1.0),
+        ({"x": 1, "y": 999}, ["", 2], 0.0),
+        ({"x": 1}, ["", 2], 1.0),
+        ({"x": 1}, [2], 0.0),
+        ({"x": 1, "metadata": {"tags": ["a", "b"]}}, ["", {"tags": ["a", "b"]}], 1.0),
+        ({"x": 1, "metadata": {"tags": ["wrong"]}}, ["", {"tags": ["a", "b"]}], 0.0),
+    ],
+)
 def test_tool_calling_accuracy_validates_supplied_optional_values(
-    benchmark_config: BenchmarkConfig, dataset_config: DatasetConfig
+    arguments: dict[str, object],
+    expected_values: list[object],
+    expected: float,
+    benchmark_config: BenchmarkConfig,
+    dataset_config: DatasetConfig,
 ) -> None:
-    """Supplied optional values must match while valid omissions remain allowed.
+    """Validate supplied optional values and permit valid omissions.
 
     Args:
-        benchmark_config:
-            Benchmark configuration exercised by the test.
-        dataset_config:
-            Dataset configuration exercised by the test.
+        arguments: Arguments supplied to the tool call.
+        expected_values: Accepted reference values for optional arguments.
+        expected: Required accuracy for this individual call.
+        benchmark_config: Benchmark configuration exercised by the test.
+        dataset_config: Dataset configuration exercised by the test.
     """
     dataset = Dataset.from_list(
         [
@@ -184,6 +203,15 @@ def test_tool_calling_accuracy_validates_supplied_optional_values(
                                 "properties": {
                                     "x": {"type": "integer"},
                                     "y": {"type": "integer"},
+                                    "metadata": {
+                                        "type": "object",
+                                        "properties": {
+                                            "tags": {
+                                                "type": "array",
+                                                "items": {"type": "string"},
+                                            }
+                                        },
+                                    },
                                 },
                                 "required": ["x"],
                             },
@@ -192,24 +220,27 @@ def test_tool_calling_accuracy_validates_supplied_optional_values(
                 )
             }
         ]
-        * 3
     )
-    reference = json.dumps([{"f": {"x": [1], "y": ["", 2]}}])
+    reference = json.dumps(
+        [
+            {
+                "f": {
+                    "x": [1],
+                    "y": expected_values,
+                    "metadata": ["", {"tags": ["a", "b"]}],
+                }
+            }
+        ]
+    )
 
     score = tool_calling_accuracy(
         predictions=[
-            json.dumps(
-                {"tool_calls": [{"function": "f", "arguments": {"x": 1, "y": 2}}]}
-            ),
-            json.dumps(
-                {"tool_calls": [{"function": "f", "arguments": {"x": 1, "y": 999}}]}
-            ),
-            json.dumps({"tool_calls": [{"function": "f", "arguments": {"x": 1}}]}),
+            json.dumps({"tool_calls": [{"function": "f", "arguments": arguments}]})
         ],
-        references=[reference, reference, reference],
+        references=[reference],
         dataset=dataset,
         dataset_config=dataset_config,
         benchmark_config=benchmark_config,
     )
 
-    assert score == 2 / 3
+    assert score == expected
