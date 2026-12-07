@@ -18,6 +18,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Normalised edge whitespace in GEC predictions and references before scoring.
+
 - Download only the configured pipeline file from Hugging Face, avoiding repository
   tree pagination and using the Hub SDK's transient download retries.
 
