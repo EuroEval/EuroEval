@@ -9,9 +9,9 @@ are not classification among one fixed set of classes.
 
 The unofficial Faroese FoBCoMP dataset provides 32 training pairs and a test split.
 Whole articles are assigned to a single split, so an article cannot appear in both.
-Examples are available for few-shot prompting. Models may be evaluated with any
-supported architecture; the task measures accuracy and does not reproduce the original
-FoBCoMP perplexity evaluation.
+Generative models use five few-shot examples by default. Base, instruction-tuned, and
+reasoning decoders are supported. The task measures accuracy and does not reproduce
+the original FoBCoMP perplexity evaluation.
 
 ## 📊 Metrics
 

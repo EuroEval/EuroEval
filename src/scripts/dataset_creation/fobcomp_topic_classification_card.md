@@ -21,8 +21,8 @@ one fixed topic inventory.
 
 Some articles recur in multiple pairs, so pairs are not independent articles. The
 EuroEval adaptation uses accuracy and does not reproduce FoBCoMP's original perplexity
-evaluation. It supports few-shot evaluation and all model architectures supported by
-the pairwise topic-classification task.
+evaluation. Generative models are evaluated with five few-shot examples by default;
+base, instruction-tuned, and reasoning decoders are supported.
 
 The dataset is licensed under Creative Commons Attribution-NonCommercial-ShareAlike
 4.0 International (CC BY-NC-SA 4.0), inherited from the source corpus.

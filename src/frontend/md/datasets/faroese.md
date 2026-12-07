@@ -639,15 +639,56 @@ complete article group goes to either training or test,
 never both. The resulting split contains 32 training pairs and 202 test pairs, providing
 training examples for few-shot prompting. There is no validation split.
 
-EuroEval uses the `a`/`b` label mapping and accuracy, for generative and encoder
-models. Generative scoring uses log probabilities when available and falls back to
-generated answers. It does not reproduce FoBCoMP's original perplexity evaluation.
+EuroEval uses the `a`/`b` label mapping and accuracy for base, instruction-tuned, and
+reasoning generative models. Log-probability scoring is used when available, with
+generation as the fallback. This does not reproduce FoBCoMP's original perplexity
+evaluation. Repeated article pairs remain dependent observations.
+
+Here are three examples from the training split:
+
+```json
+[
+  {
+    "pair_id": "19",
+    "text": "Greinin: 53 tilburðir aftrat Smittutalið ger aftur eitt kvink uppeftir, og í gjár vórðu 53 tilburðir av koronu staðfestir. Í løtuni eru 389 smittað í Føroyum. Í gjár vóru 53 nýggir tilburðir staðfestir, vísa nýggjastu tølini hjá landslæknanum. Landslæknin hevur verið í sambandi við øll tey smittaðu. 2423 kanningar vóru gjørdar seinasta døgnið. Í løtuni eru 389 smittað, sjey eru innløgd, og 13 eru deyð við koronu í Føroyum.\n\nHvat er evnið í hesi grein?\nEvni:\na. heilsa\nb. tøkni",
+    "label": "a"
+  },
+  {
+    "pair_id": "4",
+    "text": "Greinin: Avlýsa dyst í bestu mansdeildini orsakað av koronu Dysturin millum Neistan og VÍF, sum skuldi vera í kvøld, er útsettur. Dysturin í Burn deildini millum Neistan og VÍF, sum skuldi vera í kvøld klokkan 20, er útsettur. Orsøkin er sum so nógv annað í hesum døgum, korona. Hesum boðar Hondbóltssambandið frá seinnapartin. VÍF og Neistin liggja ávikavist á triðja og fjórða plássið við 10 og 8 stigum aftaná níggju dystir. Seinast liðini hittust var í Vestmanna 17. oktober, og tá vann Neistin 30-26.\n\nHvat er evnið í hesi grein?\nEvni:\na. heilsa\nb. tøkni",
+    "label": "a"
+  },
+  {
+    "pair_id": "44",
+    "text": "Greinin: Jólatrøini í Nes kommunu verða tendrað leygardagin Haldið verður við kommunuskrivstovuna á Toftum kl. 15.30 Leygardagin 27. november kl. 15.30 verða jólatrøini hjá Nes kommunu tendraði. Haldið verður við kommunuskrivstovuna á Toftum kl. 15.30, har Ingrid Hansen fer at røða og tendra jólatræið. Hornorkestrið hjá Nes sóknar Musikkfelag luttekur. Orsakað av korona/smittuvandanum vórðu jólapakkar býttir út til børnini í Barnagarðinum, Frítíðarskúlanum og í skúlanum fríggjadagin.\n\nHvat er evnið í hesi grein?\nEvni:\na. lýsing av tiltaki\nb. kriminalitetur og rættur",
+    "label": "a"
+  }
+]
+```
+
+When evaluating generative models, we use the following setup (see the
+[methodology](/methodology) for more information):
 
 - Number of few-shot examples: 5
 - Prefix prompt: empty
-- Base prompt template: `{text}\nSvar: {label}`
-- Instruction prompt: `Vel evnið, ið lýsir greinini best, við at svara við a ella b.\n\n{text}`
-- Label mapping: `a` and `b`
+- Base prompt template:
+
+  ```text
+  {text}
+  Svar: {label}
+  ```
+
+- Instruction-tuned prompt template:
+
+  ```text
+  Vel evnið, ið lýsir greinini best, við at svara við a ella b.
+
+  {text}
+  ```
+
+- Label mapping: `a` ➡️ `a`, `b` ➡️ `b`; the correct topic determines the label.
+
+You can evaluate this dataset directly as follows:
 
 ```bash
 euroeval --model <model-id> --dataset fobcomp

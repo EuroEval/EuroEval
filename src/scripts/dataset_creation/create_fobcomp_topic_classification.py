@@ -101,8 +101,11 @@ def process_dataset(raw_dataset: Dataset, train_size: int = 32) -> DatasetDict:
             new_size = size + len(group)
             if new_size < len(raw_dataset) and new_size not in subsets:
                 subsets[new_size] = (*indices, index)
+    feasible = [size for size in subsets if size > 0]
+    if not feasible:
+        raise ValueError("Article groups do not permit non-empty train and test splits")
     selected_size = min(
-        subsets, key=lambda size: (abs(size - train_size), size > train_size)
+        feasible, key=lambda size: (abs(size - train_size), size > train_size)
     )
     selected_indices = set(subsets[selected_size])
 

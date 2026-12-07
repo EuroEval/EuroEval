@@ -3,6 +3,7 @@
 import pytest
 from datasets import Dataset
 
+from src.euroeval.dataset_configs.faroese import FOBCOMP_TOPIC_CLASSIFICATION_CONFIG
 from src.scripts.dataset_creation.create_fobcomp_topic_classification import (
     process_dataset,
 )
@@ -46,8 +47,10 @@ def test_process_dataset_splits_by_article_and_aligns_labels() -> None:
         for pair_id in range(2):
             rows.append(
                 {
-                    "correct_text": (f"{article} Evnið í hesi grein er kriminalitetur"),
-                    "wrong_text": f"{article} Evnið í hesi grein er mentan",
+                    "correct_text": (
+                        f"{article} Evnið í hesi grein er kriminalitetur og rættur"
+                    ),
+                    "wrong_text": f"{article} Evnið í hesi grein er kriminalitetur",
                 }
             )
     source = Dataset.from_list(mapping=rows)
@@ -60,7 +63,10 @@ def test_process_dataset_splits_by_article_and_aligns_labels() -> None:
     assert {row["pair_id"] for dataset in processed.values() for row in dataset} == {
         str(i) for i in range(len(rows))
     }
+    with pytest.raises(ValueError):
+        process_dataset(raw_dataset=source.select(indices=[0, 1]), train_size=1)
     assert len(processed["train"]) in {2, 4}
+    assert len(process_dataset(raw_dataset=source, train_size=1)["train"]) == 2
     assert len(processed["test"]) == len(rows) - len(processed["train"])
     train_texts = [row["text"] for row in processed["train"]]
     test_texts = [row["text"] for row in processed["test"]]
@@ -75,5 +81,14 @@ def test_process_dataset_splits_by_article_and_aligns_labels() -> None:
             for line in row["text"].splitlines()
             if line.startswith(("a. ", "b. "))
         ]
-        assert alternatives[ord(row["label"]) - ord("a")] == "kriminalitetur"
-        assert set(alternatives) == {"kriminalitetur", "mentan"}
+        assert alternatives[ord(row["label"]) - ord("a")] == "kriminalitetur og rættur"
+        assert set(alternatives) == {"kriminalitetur og rættur", "kriminalitetur"}
+
+
+def test_topic_classification_supports_five_shot_evaluation() -> None:
+    """The public dataset task permits the documented few-shot workflow."""
+    config = FOBCOMP_TOPIC_CLASSIFICATION_CONFIG
+    assert config.train_split == "train"
+    assert config.val_split is None
+    assert config.num_few_shot_examples == 5
+    assert not config.task.requires_zero_shot
