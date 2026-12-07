@@ -1085,7 +1085,7 @@ def check_number_words(response: str, **constraint_kwargs) -> bool:
     num_words: int = constraint_kwargs["num_words"]
     relation: str = constraint_kwargs["relation"]
 
-    words = nltk.tokenize.word_tokenize(text=response)
+    words = nltk.tokenize.RegexpTokenizer(pattern=r"\w+").tokenize(text=response)
     actual = len(words)
     if relation in {"less than", "moins de"}:
         return actual < num_words
