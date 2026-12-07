@@ -66,6 +66,49 @@ def test_entity_matches_only_a_complete_contiguous_token_sequence() -> None:
     assert result == [["o", "o", "o", "b-per", "i-per"]]
 
 
+def test_longer_cross_type_entity_wins_over_overlapping_short_entity() -> None:
+    """Candidate spans from different entity types are resolved together."""
+    dataset_config = DatasetConfig(
+        task=TOKEN_CLASSIFICATION,
+        languages=[DANISH],
+        prompt_label_mapping={
+            "b-per": "person",
+            "i-per": "person",
+            "b-org": "organisation",
+            "i-org": "organisation",
+        },
+    )
+    model_output = GenerativeModelOutput(
+        sequences=['{"person": ["Ann"], "organisation": ["Ann Smith"]}']
+    )
+
+    result = extract_labels_from_generation(
+        input_batch={"tokens": [["Ann", "Ann", "Smith"]]},
+        model_output=model_output,
+        dataset_config=dataset_config,
+    )
+
+    assert result == [["b-per", "b-org", "i-org"]]
+
+
+def test_longer_same_type_entity_wins_over_overlapping_short_entity() -> None:
+    """A complete longer entity retains its full BIO span."""
+    dataset_config = DatasetConfig(
+        task=TOKEN_CLASSIFICATION,
+        languages=[DANISH],
+        prompt_label_mapping={"b-per": "person", "i-per": "person"},
+    )
+    model_output = GenerativeModelOutput(sequences=['{"person": ["Ann", "Ann Smith"]}'])
+
+    result = extract_labels_from_generation(
+        input_batch={"tokens": [["Ann", "Ann", "Smith"]]},
+        model_output=model_output,
+        dataset_config=dataset_config,
+    )
+
+    assert result == [["b-per", "b-per", "i-per"]]
+
+
 def test_overlapping_entity_candidates_keep_the_first_span() -> None:
     """Earlier entity candidates retain overlapping token labels."""
     dataset_config = DatasetConfig(
