@@ -71,6 +71,57 @@ def test_tool_calling_accuracy_allows_omitting_optional_arguments(
     assert score == 0.5
 
 
+def test_tool_calling_accuracy_rejects_unknown_arguments(
+    benchmark_config: BenchmarkConfig, dataset_config: DatasetConfig
+) -> None:
+    """Arguments absent from the called function schema invalidate a call.
+
+    Args:
+        benchmark_config:
+            Benchmark configuration exercised by the test.
+        dataset_config:
+            Dataset configuration exercised by the test.
+    """
+    dataset = Dataset.from_list(
+        [
+            {
+                "function": json.dumps(
+                    [
+                        {
+                            "name": "f",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "x": {"type": "integer"},
+                                    "y": {"type": "integer"},
+                                },
+                                "required": ["x"],
+                            },
+                        }
+                    ]
+                )
+            }
+        ]
+        * 2
+    )
+    reference = json.dumps([{"f": {"x": [1], "y": ["", 2]}}])
+
+    score = tool_calling_accuracy(
+        predictions=[
+            json.dumps({"tool_calls": [{"function": "f", "arguments": {"x": 1}}]}),
+            json.dumps(
+                {"tool_calls": [{"function": "f", "arguments": {"x": 1, "z": 3}}]}
+            ),
+        ],
+        references=[reference, reference],
+        dataset=dataset,
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+    )
+
+    assert score == 0.5
+
+
 def test_tool_calling_accuracy_uses_called_function_schema(
     benchmark_config: BenchmarkConfig, dataset_config: DatasetConfig
 ) -> None:
@@ -108,3 +159,57 @@ def test_tool_calling_accuracy_uses_called_function_schema(
     )
 
     assert score == 0.0
+
+
+def test_tool_calling_accuracy_validates_supplied_optional_values(
+    benchmark_config: BenchmarkConfig, dataset_config: DatasetConfig
+) -> None:
+    """Supplied optional values must match while valid omissions remain allowed.
+
+    Args:
+        benchmark_config:
+            Benchmark configuration exercised by the test.
+        dataset_config:
+            Dataset configuration exercised by the test.
+    """
+    dataset = Dataset.from_list(
+        [
+            {
+                "function": json.dumps(
+                    [
+                        {
+                            "name": "f",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "x": {"type": "integer"},
+                                    "y": {"type": "integer"},
+                                },
+                                "required": ["x"],
+                            },
+                        }
+                    ]
+                )
+            }
+        ]
+        * 3
+    )
+    reference = json.dumps([{"f": {"x": [1], "y": ["", 2]}}])
+
+    score = tool_calling_accuracy(
+        predictions=[
+            json.dumps(
+                {"tool_calls": [{"function": "f", "arguments": {"x": 1, "y": 2}}]}
+            ),
+            json.dumps(
+                {"tool_calls": [{"function": "f", "arguments": {"x": 1, "y": 999}}]}
+            ),
+            json.dumps({"tool_calls": [{"function": "f", "arguments": {"x": 1}}]}),
+        ],
+        references=[reference, reference, reference],
+        dataset=dataset,
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+    )
+
+    assert score == 2 / 3
