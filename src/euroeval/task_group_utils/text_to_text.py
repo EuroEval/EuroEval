@@ -52,9 +52,8 @@ def compute_metrics(
         model_outputs_and_labels=model_outputs_and_labels
     )
 
-    if dataset_config.task.name == "grammatical-error-correction":
-        predictions = [prediction.strip() for prediction in predictions]
-        labels = [label.strip() for label in labels]
+    predictions = [prediction.strip() for prediction in predictions]
+    labels = [label.strip() for label in labels]
 
     results: dict[str, float] = dict()
     for metric in dataset_config.task.metrics:
