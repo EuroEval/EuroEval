@@ -174,10 +174,11 @@ RC_TEMPLATES: dict["Language", PromptConfig] = {
     ),
     FAROESE: PromptConfig(
         default_prompt_prefix="Hetta eru tekstir saman við spurningum og svar.",
-        default_prompt_template="Tekstur: {text}\nSpurningur: {question}\nSvara við í "
-        "mesta lagi trimum orðum: {label}",
+        default_prompt_template="Tekstur: {text}\nSpurningur: {question}\nSvara bert "
+        "við tí stytsta tekstbrotinum: {label}",
         default_instruction_prompt="Tekstur: {text}\n\nSvara hesum spurninginum um "
-        "tekstin uppiyvir við í mesta lagi trimum orðum.\n\nSpurningur: {question}",
+        "tekstin uppiyvir bert við tí stytsta tekstbrotinum, sum svarar spurninginum."
+        "\n\nSpurningur: {question}",
         default_prompt_label_mapping=dict(),
     ),
     FRENCH: PromptConfig(
