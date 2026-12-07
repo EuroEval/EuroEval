@@ -64,9 +64,14 @@ def test_non_gec_exact_match_keeps_boundary_whitespace_significant() -> None:
 
 
 @pytest.fixture(autouse=True)
-def use_offline_exact_match() -> None:
-    """Use the exact-match metric's public compute contract without downloads."""
-    GEC.metrics[0].metric = ExactMatchMetric()
+def use_offline_exact_match(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use an offline metric without changing other tests' scoring.
+
+    Args:
+        monkeypatch:
+            Fixture restoring the original metric after each test.
+    """
+    monkeypatch.setattr(GEC.metrics[0], "metric", ExactMatchMetric())
 
 
 class ExactMatchMetric:
@@ -75,9 +80,19 @@ class ExactMatchMetric:
     def compute(
         self, predictions: list[str], references: list[str]
     ) -> dict[str, float]:
-        """Return the mean literal exact-match score."""
+        """Return the mean literal exact-match score.
+
+        Args:
+            predictions:
+                Predicted strings supplied to the metric.
+            references:
+                Reference strings supplied to the metric.
+
+        Returns:
+            The fraction of identical prediction/reference pairs.
+        """
         score = sum(
             prediction == reference
             for prediction, reference in zip(predictions, references, strict=True)
         ) / len(predictions)
-        return {"exact_match": score, "matthews_correlation": score}
+        return {"exact_match": score}
