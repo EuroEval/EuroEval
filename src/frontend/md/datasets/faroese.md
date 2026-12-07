@@ -629,7 +629,7 @@ is a Faroese benchmark built on news articles. The articles come from the corpus
 introduced by Debess et al. (2024), described in the paper
 [“Good or Bad News?”](https://aclanthology.org/2024.lrec-main.690/). FoBCoMP is
 licensed under CC BY-NC-SA 4.0. This EuroEval dataset adapts its topic-classification
-test split into 234 pairs. Each example asks a model to select which of two
+subset into 234 test pairs. Each example asks a model to select which of two
 provided topics best describes the article.
 The source is pinned to FoBCoMP revision
 `21845aa544fd3a9cd6f05a5ba9e4cb5e723365c8`. The articles may repeat across pairs, so

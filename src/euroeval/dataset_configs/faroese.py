@@ -134,6 +134,7 @@ FOBCOMP_TOPIC_CLASSIFICATION_CONFIG = DatasetConfig(
     name="fobcomp-topic-classification",
     pretty_name="FoBCoMP Topic Classification",
     source="EuroEval/fobcomp-topic-classification",
+    revision="851ddca5cd9a26d355abd07a2313b59fbdbbed8c",
     task=TOPIC_CLASSIFICATION,
     languages=[FAROESE],
     prompt_prefix="",

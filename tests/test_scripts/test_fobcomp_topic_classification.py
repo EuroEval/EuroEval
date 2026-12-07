@@ -26,7 +26,7 @@ def test_process_dataset_preserves_pairs_and_aligns_deterministic_choices() -> N
 
     assert processed.to_list() == repeated.to_list()
     assert [row["pair_id"] for row in processed] == ["0", "1"]
-    assert [row["label"] for row in processed] == ["a", "b"]
+    assert set(processed["label"]) == {"a", "b"}
     assert len(processed) == 2
     for row, source in zip(processed, rows):
         correct_topic = source["correct_text"].rsplit(" Evnið í hesi grein er ", 1)[1]

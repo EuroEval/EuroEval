@@ -7,10 +7,10 @@ from pathlib import Path
 from datasets import Dataset, DatasetDict, load_dataset
 from huggingface_hub import DatasetCard
 
-try:
+if __package__:
+    from .dataset_utils import SEED, upload_private
+else:
     from dataset_utils import SEED, upload_private
-except ModuleNotFoundError:
-    from src.scripts.dataset_creation.dataset_utils import SEED, upload_private
 
 SOURCE_DATASET = "jekunz/FoBCoMP"
 SOURCE_REVISION = "21845aa544fd3a9cd6f05a5ba9e4cb5e723365c8"
