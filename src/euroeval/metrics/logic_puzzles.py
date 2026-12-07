@@ -61,22 +61,17 @@ class LogicPuzzleMetric(Metric):
         raw_labels = deepcopy(references)
         raw_predictions = deepcopy(predictions)
 
-        # Parse the model outputs and create predictions
-        if self._check_full_type(raw_predictions, list[dict[str, list[str]]]):
-            formatted_predictions: list[dict[str, list[str]]] = t.cast(
-                list[dict[str, list[str]]], deepcopy(raw_predictions)
-            )
-        else:
-            formatted_predictions: list[dict[str, list[str]]] = []
-            for raw_prediction in raw_predictions:
+        formatted_predictions: list[dict[str, list[str]]] = []
+        for raw_prediction in raw_predictions:
+            formatted_prediction: object = raw_prediction
+            if isinstance(raw_prediction, str):
                 formatted_prediction = extract_json_dict_from_string(s=raw_prediction)
-                if formatted_prediction is None or not self._check_full_type(
-                    formatted_prediction, dict[str, list[str]]
-                ):
-                    formatted_prediction = {
-                        "object_1": [f"Invalid prediction: {raw_prediction}"]
-                    }
-                formatted_predictions.append(formatted_prediction)
+            if not self._check_full_type(formatted_prediction, dict[str, list[str]]):
+                formatted_predictions.append({"object_1": []})
+            else:
+                formatted_predictions.append(
+                    t.cast(dict[str, list[str]], formatted_prediction)
+                )
 
         # Parse the labels
         if self._check_full_type(raw_labels, list[dict[str, list[str]]]):
@@ -133,7 +128,10 @@ class LogicPuzzleMetric(Metric):
             return all(
                 isinstance(item, dict)
                 and all(
-                    isinstance(k, str) and isinstance(v, list) for k, v in item.items()
+                    isinstance(k, str)
+                    and isinstance(v, list)
+                    and all(isinstance(attribute, str) for attribute in v)
+                    for k, v in item.items()
                 )
                 for item in variable
             )
@@ -141,7 +139,10 @@ class LogicPuzzleMetric(Metric):
             if not isinstance(variable, dict):
                 return False
             return all(
-                isinstance(k, str) and isinstance(v, list) for k, v in variable.items()
+                isinstance(k, str)
+                and isinstance(v, list)
+                and all(isinstance(attribute, str) for attribute in v)
+                for k, v in variable.items()
             )
         else:
             raise ValueError(f"Invalid expected type: {expected_type}")
@@ -182,6 +183,15 @@ class LogicPuzzleMetric(Metric):
         Returns:
             The metric result.
         """
+        if prediction.keys() != label.keys():
+            return 0.0
+        if any(
+            len(prediction[key]) > len(label[key])
+            or len({attribute.strip().casefold() for attribute in prediction[key]})
+            != len(prediction[key])
+            for key in label
+        ):
+            return 0.0
         prediction_sets, label_sets, n_keys, n_elements_per_key = self._prepare_data(
             prediction, label
         )
