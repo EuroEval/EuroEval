@@ -232,21 +232,6 @@ euroeval --model <model-id> --dataset wikiann-fo
 
 ## Linguistic Acceptability
 
-### Unofficial: FoBLiMP-MultiBLiMP
-
-FoBLiMP-MultiBLiMP contains 232 synthetic minimal pairs testing Faroese subject–verb
-agreement. Each example asks the model to select the grammatical sentence from a pair.
-It uses the separate pairwise linguistic acceptability task and reports pairwise
-accuracy, not the whole-text per-token perplexity used in the FoBLiMP source. No source
-benchmark score is reproduced here.
-
-The set is derived only from the source `multiblimp` split; its other grammar subsets
-are not included. Pair identifiers are source-row positions because the source provides
-no pair ID. Identical/repeated sentences and pairs are retained, so rows are not
-necessarily independent observations. This is a controlled agreement contrast,
-unlike absolute grammaticality in ScaLA-fo or the broader grammatical error detection
-of GerLangMod-fo.
-
 ### ScaLA-fo
 
 This dataset was published in [this paper](https://aclanthology.org/2023.nodalida-1.20/)
@@ -319,6 +304,83 @@ You can evaluate this dataset directly as follows:
 ```bash
 euroeval --model <model-id> --dataset scala-fo
 ```
+
+## Pairwise Linguistic Acceptability
+
+### Unofficial: FoBLiMP-MultiBLiMP
+
+FoBLiMP-MultiBLiMP is a pairwise Faroese subject–verb agreement evaluation set,
+converted from the `multiblimp` split of [FoBLiMP](https://huggingface.co/datasets/jekunz/FoBLiMP).
+Only that subset is included: the dataset has 232 test pairs and no training or
+validation split. The upstream split revision is
+`2a87620eacf2a7f007222d7ffad84919f4d62d57`.
+
+FoBLiMP originates in the MultiBLiMP benchmark, described by [Jumelet, Weissweiler,
+and Bisazza (2025)](https://arxiv.org/abs/2504.02768). The Faroese subset and its
+provenance are described in [Kunz, Debess, and Simonsen
+(2025)](https://arxiv.org/abs/2510.00810), *Family Matters: Language Transfer and
+Merging for Adapting Small LLMs to Faroese*. The source dataset is licensed CC BY 4.0.
+Sentences and pairs are retained as provided, including repetitions, so the 232 rows
+are not necessarily independent
+observations. Pair identifiers in the converted dataset are source-row positions; the
+source has no pair ID field.
+
+Each example presents the two source sentences in shuffled `a`/`b` order and asks the
+model to choose the grammatical one. The example below is schematic; the placeholders
+are not examples from the dataset:
+
+```text
+Hvør setningur er grammatiskt rættur?
+Vel setningin, sum hevur rætt samsvar millum grundlið og sagnorð.
+a. <one source sentence>
+b. <the other source sentence>
+```
+
+Labels `a` and `b` identify whichever grammatical sentence appears in that position.
+The task reports pairwise accuracy, not the whole-text, per-token perplexity used in
+the FoBLiMP source. It does not reproduce the source benchmark's original scoring and
+is not directly comparable to it.
+
+Evaluation is zero-shot only, with zero few-shot examples. Bootstrap resampling is
+disabled, preserving the fixed source set. Generative model types are supported,
+including base, instruction-tuned, and reasoning models. Log-probability scoring is
+used when available, with the task's generation fallback otherwise. Accuracy is the
+only metric.
+
+The default Faroese multiple-choice prompt configuration is:
+
+- Prefix:
+
+  ```text
+  Hetta eru fleirvalsspurningar (við svarum).
+  ```
+
+- Base-model template:
+
+  ```text
+  Spurningur: {text}
+  Svar: {label}
+  ```
+
+- Instruction-tuned template:
+
+  ```text
+  Spurningur: {text}
+
+  Svara spurninginum omanfyri við {labels_str}, og ongum øðrum.
+  ```
+
+- Label mapping: automatic mapping for the answer choices `a` and `b`.
+
+Run the dataset with:
+
+```bash
+euroeval --model <model-id> --dataset foblimp-multiblimp
+```
+
+This controlled agreement contrast is distinct from absolute grammaticality in
+ScaLA-fo, grammatical error detection in GerLangMod-fo, and translation quality. It
+is not a translation-preference task.
 
 ## Reading Comprehension
 
