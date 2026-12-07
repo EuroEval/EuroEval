@@ -1,0 +1,83 @@
+"""Tests for whitespace normalization in grammatical error correction scoring."""
+
+import typing as t
+from copy import deepcopy
+
+import pytest
+from datasets.arrow_dataset import Dataset
+
+from euroeval.data_models import BenchmarkConfig, DatasetConfig
+from euroeval.languages import CZECH
+from euroeval.task_group_utils.text_to_text import compute_metrics
+from euroeval.tasks import GEC
+
+
+def test_gec_exact_match_ignores_boundary_whitespace() -> None:
+    """GEC exact match treats edge whitespace as transport formatting."""
+    dataset_config = DatasetConfig(
+        task=GEC, languages=[CZECH], name="gec", source="local"
+    )
+
+    scores = compute_metrics(
+        model_outputs_and_labels=(["\u00a0správně \n"], ["\n\u00a0správně \u00a0"]),
+        dataset_config=dataset_config,
+        benchmark_config=t.cast(BenchmarkConfig, object()),
+        dataset=t.cast(Dataset, object()),
+    )
+
+    assert scores["exact_match"] == 1.0
+
+
+def test_gec_normalization_preserves_interior_and_empty_answer_differences() -> None:
+    """Whitespace normalization does not erase textual edits or empty mismatches."""
+    dataset_config = DatasetConfig(
+        task=GEC, languages=[CZECH], name="gec", source="local"
+    )
+    scores = compute_metrics(
+        model_outputs_and_labels=(
+            ["správ ně", "neprávně", "answer"],
+            ["správně", "neprávně", ""],
+        ),
+        dataset_config=dataset_config,
+        benchmark_config=t.cast(BenchmarkConfig, object()),
+        dataset=t.cast(Dataset, object()),
+    )
+
+    assert scores["exact_match"] == 1 / 3
+
+
+def test_non_gec_exact_match_keeps_boundary_whitespace_significant() -> None:
+    """Other text tasks retain their existing literal exact-match behaviour."""
+    unrelated_task = deepcopy(GEC)
+    unrelated_task.name = "unrelated-text-task"
+    dataset_config = DatasetConfig(
+        task=unrelated_task, languages=[CZECH], name="unrelated", source="local"
+    )
+    scores = compute_metrics(
+        model_outputs_and_labels=([" answer "], ["answer"]),
+        dataset_config=dataset_config,
+        benchmark_config=t.cast(BenchmarkConfig, object()),
+        dataset=t.cast(Dataset, object()),
+    )
+
+    assert scores["exact_match"] == 0.0
+
+
+@pytest.fixture(autouse=True)
+def use_offline_exact_match() -> None:
+    """Use the exact-match metric's public compute contract without downloads."""
+    GEC.metrics[0].metric = ExactMatchMetric()
+
+
+class ExactMatchMetric:
+    """Offline exact-match adapter for the Hugging Face metric contract."""
+
+    def compute(
+        self, predictions: list[str], references: list[str]
+    ) -> dict[str, float]:
+        """Return the mean literal exact-match score."""
+        score = sum(
+            prediction == reference
+            for prediction, reference in zip(predictions, references, strict=True)
+        ) / len(predictions)
+        return {"exact_match": score, "matthews_correlation": score}
