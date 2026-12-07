@@ -319,15 +319,17 @@ FoBLiMP originates in the MultiBLiMP benchmark, described by [Jumelet, Weissweil
 and Bisazza (2025)](https://arxiv.org/abs/2504.02768). The Faroese subset and its
 provenance are described in [Kunz, Debess, and Simonsen
 (2025)](https://arxiv.org/abs/2510.00810), *Family Matters: Language Transfer and
-Merging for Adapting Small LLMs to Faroese*. The source dataset is licensed CC BY 4.0.
+Merging for Adapting Small LLMs to Faroese*. The agreement subset inherits
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The upstream collection
+also credits [Scalvini et al. (2025)](https://aclanthology.org/2025.nodalida-1.62/)
+for its translation pairs; those pairs are excluded from this agreement subset.
 Sentences and pairs are retained as provided, including repetitions, so the 232 rows
-are not necessarily independent
-observations. Pair identifiers in the converted dataset are source-row positions; the
-source has no pair ID field.
+are not necessarily independent observations. Pair identifiers in the converted
+dataset are source-row positions; the source has no pair ID field.
 
-Each example presents the two source sentences in shuffled `a`/`b` order and asks the
-model to choose the grammatical one. The example below is schematic; the placeholders
-are not examples from the dataset:
+Each example presents the two source sentences in deterministically shuffled
+`a`/`b` order (seed 4242) and asks the model to choose the grammatical one. The
+example below is schematic; the placeholders are not examples from the dataset:
 
 ```text
 Hvør setningur er grammatiskt rættur?
@@ -347,7 +349,8 @@ including base, instruction-tuned, and reasoning models. Log-probability scoring
 used when available, with the task's generation fallback otherwise. Accuracy is the
 only metric.
 
-The default Faroese multiple-choice prompt configuration is:
+The default Faroese multiple-choice prompt configuration is shown below. Internal
+newlines in `{text}` are flattened to spaces when constructing the prompt:
 
 - Prefix:
 
