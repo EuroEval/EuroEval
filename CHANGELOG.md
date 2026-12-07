@@ -9,6 +9,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Added unofficial Faroese translation preferences, FoBCoMP topic classification, and
+  FoBLiMP subject–verb agreement pairwise evaluation (`pairwise-linguistic-acceptability`).
 - Refreshed LiteLLM metadata for Gemini 4, Claude Mythos 5.2, DeepSeek V4-Pro,
   Mistral Large/Small 4 and hosted GLM/DeepSeek models, GPT-6 Rosalind, and the
   current Alexandra API models, preserving unpublished metadata as unknown.
