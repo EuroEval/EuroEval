@@ -171,8 +171,8 @@ def test_tool_calling_accuracy_uses_called_function_schema(
         ({"x": 1, "y": 999}, ["", 2], 0.0),
         ({"x": 1}, ["", 2], 1.0),
         ({"x": 1}, [2], 0.0),
-        ({"x": 1, "metadata": {"tags": ["a", "b"]}}, ["", {"tags": ["a", "b"]}], 1.0),
-        ({"x": 1, "metadata": {"tags": ["wrong"]}}, ["", {"tags": ["a", "b"]}], 0.0),
+        ({"x": 1, "metadata": {"tags": ["a", "b"]}}, ["", 2], 1.0),
+        ({"x": 1, "metadata": {"tags": ["wrong"]}}, ["", 2], 0.0),
     ],
 )
 def test_tool_calling_accuracy_validates_supplied_optional_values(
