@@ -17,7 +17,7 @@ from euroeval.tasks import SENT
 def test_failed_fallback_records_global_sample_index() -> None:
     """Fallback failure indices refer to the original batch ordering."""
     labels, output = _extract(
-        sequences=["negative", "unrelated"], scores=[[[("P", -0.1), ("N", -2.0)]], []]
+        sequences=["negative", ""], scores=[[[("P", -0.1), ("N", -2.0)]], []]
     )
 
     assert labels == ["positive", "positive"]
@@ -30,6 +30,7 @@ def _extract(
     scores: list[list[list[tuple[str, float]]]] | None,
     prompts: list[str] | None = None,
     config: DatasetConfig | None = None,
+    mapping: dict[str, str] | None = None,
 ) -> tuple[list[str], GenerativeModelOutput]:
     """Extract labels from a synthetic model output.
 
@@ -42,6 +43,8 @@ def _extract(
             Prompts corresponding to each sequence.
         config:
             Dataset configuration to exercise.
+        mapping:
+            First-token mapping for the configured labels.
 
     Returns:
         Extracted labels and the output, including any failed-instance records.
@@ -52,7 +55,7 @@ def _extract(
         model_output=output,
         dataset_config=config or _dataset_config(),
         model_config=_model_config(),
-        first_label_token_mapping={"positive": "P", "negative": "N"},
+        first_label_token_mapping=mapping or {"positive": "p", "negative": "n"},
     )
     return list(labels), output
 
@@ -91,7 +94,7 @@ def _model_config() -> ModelConfig:
         param=None,
         task="sentiment-analysis",
         languages=[DANISH],
-        inference_backend=InferenceBackend.HUGGINGFACE,
+        inference_backend=InferenceBackend.LITELLM,
         merge=False,
         model_type=ModelType.GENERATIVE,
         fresh=False,
@@ -102,26 +105,32 @@ def _model_config() -> ModelConfig:
 
 def test_multiple_choice_logprobs_use_each_rows_candidates() -> None:
     """Score candidates are resolved against each prompt's own choices."""
-    config = _dataset_config()
-    config.task = dataclasses.replace(
-        config.task, task_group=TaskGroup.MULTIPLE_CHOICE_CLASSIFICATION
+    config = DatasetConfig(
+        name="dynamic-choices",
+        task=dataclasses.replace(
+            SENT, task_group=TaskGroup.MULTIPLE_CHOICE_CLASSIFICATION
+        ),
+        languages=[DANISH],
+        labels=["a", "b", "c"],
+        prompt_label_mapping="auto",
     )
     labels, _ = _extract(
-        sequences=["A", "B"],
-        scores=[[[("A", -0.1)]], [[("B", -0.1)]]],
-        prompts=["Choices: A. red, B. blue", "Choices: A. red, B. green"],
+        sequences=["a", "b", "b"],
+        scores=[[[("c", -0.1), ("b", -0.2)]], [[("c", -0.1)]], []],
+        prompts=["a. red b. blue", "b. red c. green", "a. red b. blue"],
         config=config,
+        mapping={"a": "a", "b": "b", "c": "c"},
     )
 
-    assert labels == ["red", "green"]
+    assert labels == ["b", "c", "b"]
 
 
 def test_required_logprobs_reject_unusable_row() -> None:
-    """A required but ambiguous score row aborts extraction."""
+    """A required but unavailable score row aborts extraction."""
     with pytest.raises(InvalidBenchmark):
         _extract(
             sequences=["positive"],
-            scores=[[[("P", -0.1), ("P", -0.2)]]],
+            scores=[[]],
             config=_dataset_config(requires_logprobs=True),
         )
 
