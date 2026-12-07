@@ -7,6 +7,7 @@ import pytest
 from datasets.arrow_dataset import Dataset
 
 from euroeval.data_models import BenchmarkConfig, DatasetConfig, Task
+from euroeval.dataset_configs.danish import IFEVAL_DA_CONFIG
 from euroeval.languages import CZECH
 from euroeval.task_group_utils.text_to_text import compute_metrics
 from euroeval.tasks import GEC, SIMPL, SUMM, TRANSLATION
@@ -44,6 +45,39 @@ def test_gec_normalization_preserves_interior_and_empty_answer_differences() -> 
     )
 
     assert scores["exact_match"] == 1 / 3
+
+
+def test_ifeval_structured_references_survive_text_normalisation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Text normalisation preserves structured IFEval labels for real scoring.
+
+    Args:
+        monkeypatch:
+            Prevents downloading unrelated NLTK resources during the test.
+    """
+    monkeypatch.setattr(
+        "euroeval.metrics.ifeval.metric.ensure_nltk_packages", lambda _: None
+    )
+    scores = compute_metrics(
+        model_outputs_and_labels=(
+            ["  CAPS  "],
+            t.cast(
+                t.Any,
+                [
+                    {
+                        "instruction_id_list": ["change_case:capital_letters"],
+                        "kwargs": [{}],
+                    }
+                ],
+            ),
+        ),
+        dataset_config=IFEVAL_DA_CONFIG,
+        benchmark_config=t.cast(BenchmarkConfig, object()),
+        dataset=t.cast(Dataset, object()),
+    )
+
+    assert scores["instruction_accuracy"] == 1.0
 
 
 @pytest.mark.parametrize(
