@@ -11,6 +11,7 @@ from ..tasks import (
     LA,
     LOGIC,
     NER,
+    PAIRWISE_LA,
     RC,
     SENT,
     TOOL_CALLING,
@@ -128,6 +129,17 @@ FAROESE_METAPHORICAL_EXPLANATIONS_CONFIG = DatasetConfig(
 
 
 # Unofficial datasets ###
+
+FOBLIMP_MULTIBLIMP_CONFIG = DatasetConfig(
+    name="foblimp-multiblimp",
+    pretty_name="FoBLiMP-MultiBLiMP",
+    source="EuroEval/foblimp-multiblimp",
+    task=PAIRWISE_LA,
+    languages=[FAROESE],
+    train_split=None,
+    val_split=None,
+    unofficial=True,
+)
 
 MULTI_BFCL_FO_CONFIG = DatasetConfig(
     name="multi-bfcl-fo",

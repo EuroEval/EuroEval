@@ -37,6 +37,19 @@ def get_all_tasks() -> dict[str, "Task"]:
 
 # Tasks that can be run for all model types
 
+PAIRWISE_LA = Task(
+    name="pairwise-linguistic-acceptability",
+    task_group=TaskGroup.MULTIPLE_CHOICE_CLASSIFICATION,
+    template_dict=MULTIPLE_CHOICE_TEMPLATES,
+    metrics=[m.accuracy_metric],
+    default_num_few_shot_examples=0,
+    default_max_generated_tokens=NUM_GENERATION_TOKENS_FOR_CLASSIFICATION,
+    default_labels=["a", "b"],
+    default_allowed_model_types=[ModelType.GENERATIVE],
+    requires_zero_shot=True,
+)
+
+
 LA = Task(
     name="linguistic-acceptability",
     task_group=TaskGroup.SEQUENCE_CLASSIFICATION,

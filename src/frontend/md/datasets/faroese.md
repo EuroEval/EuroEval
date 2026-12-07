@@ -232,6 +232,21 @@ euroeval --model <model-id> --dataset wikiann-fo
 
 ## Linguistic Acceptability
 
+### Unofficial: FoBLiMP-MultiBLiMP
+
+FoBLiMP-MultiBLiMP contains 232 synthetic minimal pairs testing Faroese subject–verb
+agreement. Each example asks the model to select the grammatical sentence from a pair.
+It uses the separate pairwise linguistic acceptability task and reports pairwise
+accuracy, not the whole-text per-token perplexity used in the FoBLiMP source. No source
+benchmark score is reproduced here.
+
+The set is derived only from the source `multiblimp` split; its other grammar subsets
+are not included. Pair identifiers are source-row positions because the source provides
+no pair ID. Identical/repeated sentences and pairs are retained, so rows are not
+necessarily independent observations. This is a controlled agreement contrast,
+unlike absolute grammaticality in ScaLA-fo or the broader grammatical error detection
+of GerLangMod-fo.
+
 ### ScaLA-fo
 
 This dataset was published in [this paper](https://aclanthology.org/2023.nodalida-1.20/)
