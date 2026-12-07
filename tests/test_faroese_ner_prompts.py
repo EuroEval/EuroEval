@@ -40,8 +40,30 @@ def test_faroese_instruction_prompt_renders_native_ner_instructions() -> None:
         prompt = rendered["prompt"][0]
 
         assert "Setningur: Tórshavn er í Føroyum" in prompt
-        assert "Navngivnar eindir:" in prompt
-        assert "Eyðmerk navngivnu eindirnar í setninginum." in prompt
-        assert '„staður"' in prompt or '"staður"' in prompt
-        assert "listar við navngivnu eindunum" in prompt
+        assert (
+            "Eyðmerk navngivnu eindirnar í setninginum. Tú skalt bera hetta aftur "
+            "sum JSON-orðabók við lyklunum"
+        ) in prompt
+        assert "'staður'" in prompt
+        assert "'felagsskapur'" in prompt
+        assert "'persónur'" in prompt
+        assert "'ymiskt'" in prompt
+        assert (
+            "Virðini skulu vera listar við navngivnu eindunum av tí slagnum í somu "
+            "raðfylgju, sum tær koma fyri í setninginum."
+        ) in prompt
         assert "Tórshavn" in str(rendered)
+
+        base_rendered = apply_prompt(
+            examples={key: list(value) for key, value in examples.items()},
+            few_shot_examples=[{"tokens": ["Klaksvík"], "labels": ["b-loc"]}],
+            model_config=model_config,
+            dataset_config=dataset_config,
+            generative_type=None,
+            always_populate_text_field=False,
+            tokeniser=None,
+        )
+        base_prompt = base_rendered["prompt"][0]
+
+        assert "Setningur: Tórshavn er í Føroyum\nNavngivnar eindir:" in base_prompt
+        assert "Klaksvík" in str(base_rendered)

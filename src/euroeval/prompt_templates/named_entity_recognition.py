@@ -361,13 +361,13 @@ NER_TEMPLATES: dict["Language", PromptConfig] = {
             "b-misc": "ymiskt",
             "i-misc": "ymiskt",
         },
-        default_prompt_prefix="Her eru nakrir setningar og nakrar JSON orðabøkur við "
-        "nevndar eindir, sum eru í setningunum.",
-        default_prompt_template="Setningur: {text}\nNevndar eindir: {label}",
-        default_instruction_prompt="Setningur: {text}\n\nGreindu nevndu einingarnar í "
-        "setningunni. Þú ættir að skila þessu sem JSON orðabók með lyklunum "
-        "{labels_str}. Gildin ættu að vera listi yfir nevndu einingarnar af "
-        "þeirri gerð, nákvæmlega eins og þær koma fram í setningunni.",
+        default_prompt_prefix="Her eru nakrir setningar og nakrar JSON-orðabøkur við "
+        "navngivnum eindum, sum eru í setningunum.",
+        default_prompt_template="Setningur: {text}\nNavngivnar eindir: {label}",
+        default_instruction_prompt="Setningur: {text}\n\nEyðmerk navngivnu eindirnar í "
+        "setninginum. Tú skalt bera hetta aftur sum JSON-orðabók við lyklunum "
+        "{labels_str}. Virðini skulu vera listar við navngivnu eindunum av tí "
+        "slagnum í somu raðfylgju, sum tær koma fyri í setninginum.",
     ),
     FRENCH: PromptConfig(
         default_prompt_label_mapping={
