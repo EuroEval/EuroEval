@@ -14,6 +14,7 @@ else:
     from dataset_utils import upload_private
 
 SOURCE_DATASET = "jekunz/FoBLiMP"
+SOURCE_REVISION = "2a87620eacf2a7f007222d7ffad84919f4d62d57"
 TARGET_DATASET = "EuroEval/foblimp-translation-preferences"
 DATASET_CARD = """---
 language:
@@ -44,9 +45,11 @@ Citations:
 > Jenny Kunz, Iben Nyholm Debess, and Annika Simonsen. 2025. [Family Matters: Language
 > Transfer and Merging for Adapting Small LLMs to Faroese](https://arxiv.org/abs/2510.00810).
 >
-> Jaap Jumelet, Leonie Weissweiler, Joakim Nivre, and Arianna Bisazza. 2025. [MultiBLiMP
-> 1.0: A Massively Multilingual Benchmark of Linguistic Minimal Pairs]
-> (https://arxiv.org/abs/2504.02768).
+> Barbara Scalvini, Iben Nyholm Debess, Annika Simonsen, and Hafsteinn Einarsson.
+> 2025. [Rethinking Low-Resource MT: The Surprising Effectiveness of Fine-Tuned
+> Multilingual Models in the LLM Age](https://aclanthology.org/2025.nodalida-1.62/).
+
+Source revision: 2a87620eacf2a7f007222d7ffad84919f4d62d57.
 """
 
 
@@ -57,7 +60,12 @@ def main() -> None:
         TypeError: If the Hub source does not return a Dataset split.
         ValueError: If the Hub source does not contain 680 rows.
     """
-    source = load_dataset(path=SOURCE_DATASET, split="translation_pairs")
+    source = load_dataset(
+        path=SOURCE_DATASET,
+        name="default",
+        split="translation_pairs",
+        revision=SOURCE_REVISION,
+    )
     if not isinstance(source, Dataset):
         raise TypeError("Expected the source split to be a Dataset")
     if len(source) != 680:

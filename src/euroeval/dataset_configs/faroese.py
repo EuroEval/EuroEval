@@ -134,6 +134,7 @@ FOBLIMP_TRANSLATION_PREFERENCES_CONFIG = DatasetConfig(
     name="foblimp-translation-preferences",
     pretty_name="FoBlimp Translation Preferences",
     source="EuroEval/foblimp-translation-preferences",
+    revision="c6a0026650fb351d34880b4e788ce4adb311c597",
     task=TRANSLATION_PREFERENCE,
     languages=[FAROESE],
     train_split=None,

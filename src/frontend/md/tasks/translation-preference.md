@@ -20,5 +20,5 @@ candidate.
 ## 🛠️ How to run
 
 ```bash
-euroeval --model <model-id> --task translation-preference
+euroeval --model <model-id> --dataset foblimp-translation-preferences --zero-shot
 ```
