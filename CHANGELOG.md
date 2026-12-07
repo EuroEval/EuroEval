@@ -18,6 +18,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Preserve reliable per-sample logprob label predictions when other samples in the
+  batch require text-based fallback.
 - Download only the configured pipeline file from Hugging Face, avoiding repository
   tree pagination and using the Hub SDK's transient download retries.
 

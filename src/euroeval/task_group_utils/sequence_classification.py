@@ -156,22 +156,32 @@ def extract_labels_from_generation(
                 "The model outputted logprobs, but the first label token mapping is "
                 "not provided, which is not supported."
             )
-        labels = get_closest_logprobs_labels(
-            generation_logprobs=model_output.scores,
-            first_label_token_mapping=first_label_token_mapping,
-            candidate_labels=sample_candidate_labels,
-        )
-        if labels is not None:
-            return labels
-        elif dataset_config.task.requires_logprobs:
+        logprobs_labels = [
+            get_closest_logprobs_labels(
+                generation_logprobs=[sample_scores],
+                first_label_token_mapping=first_label_token_mapping,
+                candidate_labels=[candidate_labels],
+            )
+            for sample_scores, candidate_labels in zip(
+                model_output.scores, sample_candidate_labels, strict=True
+            )
+        ]
+        if dataset_config.task.requires_logprobs and any(
+            labels is None for labels in logprobs_labels
+        ):
             raise InvalidBenchmark(
                 "This task requires the model to output logprobs, and this model "
                 "does not seem to be able to do that. Skipping the evaluation."
             )
+    else:
+        logprobs_labels = [None] * len(model_output.sequences)
 
     new_predicted_labels: list[str] = list()
     num_predictions_being_very_off = 0
     for idx, predicted_label in enumerate(model_output.sequences):
+        if (sample_labels := logprobs_labels[idx]) is not None:
+            new_predicted_labels.append(sample_labels[0])
+            continue
         # Reasoning models may place the final JSON object after their analysis. The
         # object is authoritative, while bare labels remain supported for compatibility.
         if (json_label := extract_classification_label(predicted_label)) is not None:
