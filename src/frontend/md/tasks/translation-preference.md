@@ -2,13 +2,15 @@
 
 ## 📚 Overview
 
-Translation Preference measures whether a model can distinguish a correct Faroese
-translation from a deliberately incorrect alternative. Each prompt contains only two
-Faroese candidates; it does not include an English source sentence. Models select the
-better candidate, and evaluation uses accuracy. This is a source-unconditioned preference
-prediction task, not a translation-generation or perplexity protocol.
+Translation Preference measures whether a model can distinguish a human-rated better
+Faroese translation from a worse translation. Each prompt contains only two real Faroese
+candidates; it does not include an English source sentence. Models select the better
+candidate, and evaluation uses accuracy. Repeated texts are retained, so examples are
+not necessarily independent. This is source-unconditioned preference prediction, not a
+translation-generation task or a substitute for original perplexity evaluation.
 
-Evaluation is zero-shot and limited to generative models.
+Evaluation is zero-shot and limited to generative models. Log-probability scoring is
+used when available; generation remains available through the existing fallback.
 
 ## 📊 Metrics
 
