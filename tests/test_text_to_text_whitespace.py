@@ -2,6 +2,8 @@
 
 import typing as t
 from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from datasets.arrow_dataset import Dataset
@@ -73,7 +75,9 @@ def test_ifeval_structured_references_survive_text_normalisation(
             ),
         ),
         dataset_config=IFEVAL_DA_CONFIG,
-        benchmark_config=t.cast(BenchmarkConfig, object()),
+        benchmark_config=t.cast(
+            BenchmarkConfig, SimpleNamespace(cache_dir=Path("/tmp"))
+        ),
         dataset=t.cast(Dataset, object()),
     )
 
