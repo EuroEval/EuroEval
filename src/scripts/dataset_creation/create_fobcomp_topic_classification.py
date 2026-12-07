@@ -14,7 +14,7 @@ else:
 
 SOURCE_DATASET = "jekunz/FoBCoMP"
 SOURCE_REVISION = "21845aa544fd3a9cd6f05a5ba9e4cb5e723365c8"
-TARGET_DATASET = "EuroEval/fobcomp-topic-classification"
+TARGET_DATASET = "EuroEval/fobcomp"
 TOPIC_SUFFIX = re.compile(r"^(.*) Evnið í hesi grein er (.+)$", re.DOTALL)
 
 
@@ -40,27 +40,33 @@ def main() -> None:
     DatasetCard(card_path.read_text()).push_to_hub(repo_id=TARGET_DATASET)
 
 
-def process_dataset(raw_dataset: Dataset) -> DatasetDict:
+def process_dataset(raw_dataset: Dataset, train_size: int = 32) -> DatasetDict:
     """Convert FoBCoMP article/topic pairs into two-choice examples.
 
-    Each source row remains a distinct pair, even when articles repeat. Topics are
-    extracted only from the known terminal Faroese suffix; article content is
-    otherwise preserved byte-for-byte.
+    Each source row remains a distinct pair, even when articles repeat. All pairs
+    for an article are kept in the same split. Topics are extracted only from the
+    known terminal Faroese suffix; article content is otherwise preserved.
 
     Args:
         raw_dataset:
             FoBCoMP split containing ``correct_text`` and ``wrong_text``.
+        train_size:
+            Target number of training pairs; whole-article grouping may prevent an
+            exact match.
 
     Returns:
-        A dataset dictionary with the processed source rows in its test split.
+        A dataset dictionary containing ``train`` and ``test`` splits.
 
     Raises:
         ValueError:
             If a row has a malformed suffix, different article prefixes, or the
             same topic in both alternatives.
     """
+    if train_size < 1 or train_size >= len(raw_dataset):
+        raise ValueError("train_size must leave non-empty train and test splits")
+
     rng = random.Random(x=SEED)
-    rows: list[dict[str, str]] = []
+    groups: dict[str, list[dict[str, str]]] = {}
     for pair_id, row in enumerate(raw_dataset):
         correct = TOPIC_SUFFIX.fullmatch(row["correct_text"])
         wrong = TOPIC_SUFFIX.fullmatch(row["wrong_text"])
@@ -79,14 +85,45 @@ def process_dataset(raw_dataset: Dataset) -> DatasetDict:
             f"Greinin: {article}\n\nHvat er evnið í hesi grein?\n"
             f"Evni:\na. {choices[0]}\nb. {choices[1]}"
         )
-        rows.append(
+        groups.setdefault(article, []).append(
             {
                 "pair_id": str(pair_id),
                 "text": text,
                 "label": "ab"[choices.index(correct_topic)],
             }
         )
-    return DatasetDict({"test": Dataset.from_list(mapping=rows)})
+
+    shuffled_groups = list(groups.values())
+    rng.shuffle(shuffled_groups)
+    subsets: dict[int, tuple[int, ...]] = {0: ()}
+    for index, group in enumerate(shuffled_groups):
+        for size, indices in list(subsets.items()):
+            new_size = size + len(group)
+            if new_size < len(raw_dataset) and new_size not in subsets:
+                subsets[new_size] = (*indices, index)
+    selected_size = min(
+        subsets, key=lambda size: (abs(size - train_size), size > train_size)
+    )
+    selected_indices = set(subsets[selected_size])
+
+    train_rows = [
+        row
+        for index, group in enumerate(shuffled_groups)
+        if index in selected_indices
+        for row in group
+    ]
+    test_rows = [
+        row
+        for index, group in enumerate(shuffled_groups)
+        if index not in selected_indices
+        for row in group
+    ]
+    return DatasetDict(
+        {
+            "train": Dataset.from_list(mapping=train_rows),
+            "test": Dataset.from_list(mapping=test_rows),
+        }
+    )
 
 
 if __name__ == "__main__":

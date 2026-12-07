@@ -131,10 +131,10 @@ FAROESE_METAPHORICAL_EXPLANATIONS_CONFIG = DatasetConfig(
 # Unofficial datasets ###
 
 FOBCOMP_TOPIC_CLASSIFICATION_CONFIG = DatasetConfig(
-    name="fobcomp-topic-classification",
-    pretty_name="FoBCoMP Topic Classification",
-    source="EuroEval/fobcomp-topic-classification",
-    revision="851ddca5cd9a26d355abd07a2313b59fbdbbed8c",
+    name="fobcomp",
+    pretty_name="FoBCoMP",
+    source="EuroEval/fobcomp",
+    num_few_shot_examples=5,
     task=TOPIC_CLASSIFICATION,
     languages=[FAROESE],
     prompt_prefix="",
@@ -143,7 +143,7 @@ FOBCOMP_TOPIC_CLASSIFICATION_CONFIG = DatasetConfig(
         "Vel evnið, ið lýsir greinini best, við at svara við a ella b.\n\n{text}"
     ),
     labels=["a", "b"],
-    train_split=None,
+    train_split="train",
     val_split=None,
     bootstrap_samples=False,
     unofficial=True,
