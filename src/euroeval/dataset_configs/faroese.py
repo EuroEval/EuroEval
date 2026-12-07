@@ -130,14 +130,13 @@ FAROESE_METAPHORICAL_EXPLANATIONS_CONFIG = DatasetConfig(
 
 # Unofficial datasets ###
 
-FOBLIMP_TRANSLATION_PREFERENCES_CONFIG = DatasetConfig(
-    name="foblimp-translation-preferences",
-    pretty_name="FoBlimp Translation Preferences",
-    source="EuroEval/foblimp-translation-preferences",
-    revision="c6a0026650fb351d34880b4e788ce4adb311c597",
+FOBLIMP_CONFIG = DatasetConfig(
+    name="foblimp",
+    pretty_name="FoBlimp",
+    source="EuroEval/foblimp",
     task=TRANSLATION_PREFERENCE,
     languages=[FAROESE],
-    train_split=None,
+    train_split="train",
     val_split=None,
     bootstrap_samples=False,
     unofficial=True,
