@@ -1042,15 +1042,19 @@ euroeval --model <model-id> --dataset ragtruth-fo
 
 FoBlimp Translation Preferences is based on the Faroese translation pairs in
 [FoBlimp](https://huggingface.co/datasets/jekunz/FoBLiMP), released under CC BY-SA 4.0.
-The source dataset is described in the FoBlimp paper. Each example presents two Faroese
-translations without an English source sentence. The candidates are randomly ordered
-with a fixed seed, and the label identifies the correct translation. Source rows are
-preserved, including repeated text pairs; synthetic pair IDs identify individual rows.
+FoBlimp is described in [Kunz et al. (2025), *Family Matters: Language Transfer and
+Merging for Adapting Small LLMs to Faroese*](https://arxiv.org/abs/2510.00810) and draws
+on the methodology of [Scalvini et al. (2025), *MultiBLiMP 1.0: A Massively Multilingual
+Benchmark of Linguistic Minimal Pairs*](https://arxiv.org/abs/2504.02768). Each example
+presents two human-rated Faroese translations without an English source sentence. The
+candidates are randomly ordered with a fixed seed, and the label identifies the better
+translation. Source rows are preserved, including repeated text pairs; repeated examples
+are not independent observations.
 
 The dataset contains 680 test examples and has no training or validation split. It is
 unofficial and is not bootstrapped. Evaluation is zero-shot, uses accuracy, and is
 available only for generative models. This is source-unconditioned preference prediction,
-not the translation-generation or perplexity protocol.
+not the translation-generation task or a substitute for original perplexity evaluation.
 
 ```bash
 euroeval --model <model-id> --dataset foblimp-translation-preferences
