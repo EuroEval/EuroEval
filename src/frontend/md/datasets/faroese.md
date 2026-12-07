@@ -1038,26 +1038,59 @@ euroeval --model <model-id> --dataset ragtruth-fo
 
 ## Translation Preference
 
-### Unofficial: FoBlimp Translation Preferences
+### Unofficial: FoBlimp
 
-FoBlimp Translation Preferences is based on the Faroese translation pairs in
-[FoBlimp](https://huggingface.co/datasets/jekunz/FoBLiMP), released under CC BY-SA 4.0.
-FoBlimp is described in [Kunz et al. (2025), *Family Matters: Language Transfer and
-Merging for Adapting Small LLMs to Faroese*](https://arxiv.org/abs/2510.00810) and draws
-on the methodology of [Scalvini et al. (2025), *MultiBLiMP 1.0: A Massively Multilingual
-Benchmark of Linguistic Minimal Pairs*](https://arxiv.org/abs/2504.02768). Each example
-presents two human-rated Faroese translations without an English source sentence. The
-candidates are randomly ordered with a fixed seed, and the label identifies the better
-translation. Source rows are preserved, including repeated text pairs; repeated examples
-are not independent observations.
+[FoBlimp](https://huggingface.co/datasets/jekunz/FoBLiMP) is a Faroese benchmark of
+human-rated better and worse translations, released under CC BY-SA 4.0. It is described
+by [Kunz et al. (2025), *Family Matters: Language Transfer and Merging for Adapting
+Small LLMs to Faroese*](https://arxiv.org/abs/2510.00810). Translation preference pairs
+are sourced from that dataset; English source sentences are not included. Candidate order
+is randomised deterministically and the label identifies the better candidate. All 680
+source rows and original `pair_id` indices are retained, including repeated pairs. Rows
+connected by any repeated candidate (including repetitions across the correct and wrong
+columns) are assigned together to avoid candidate-text leakage. Repeated examples are not
+independent observations.
 
-The dataset contains 680 test examples and has no training or validation split. It is
-unofficial and is not bootstrapped. Evaluation is zero-shot, uses accuracy, and is
-available only for generative models. This is source-unconditioned preference prediction,
-not the translation-generation task or a substitute for original perplexity evaluation.
+The grouped split has 64 training and 616 test examples, with no validation split. The
+requested 64-row training size is achieved without separating connected candidate groups.
+The dataset is unofficial, not bootstrapped, and supports generative models: base,
+instruction-tuned, and reasoning. Evaluation uses the translation-preference
+multiple-choice classification task with five few-shot examples, labels `a` and `b`, and
+a one-to-one label mapping. The Faroese few-shot prefix is “Hetta eru fleirvalsspurningar
+(við svarum).”; the base template is `Spurningur: {text}\nSvar: {label}` and the
+instruction template is `Spurningur: {text}\n\nSvara spurninginum omanfyri við
+{labels_str}, og ongum øðrum.` Log-probability scoring is used when available. Matthews
+correlation coefficient (MCC) is the primary metric (the two labels are represented by
+-100 and +100); accuracy is secondary. This is source-unconditioned preference
+prediction, not translation generation and not a substitute for the original perplexity
+evaluation.
+
+Three examples from the training split:
+
+```json
+[
+  {
+    "pair_id": 9,
+    "text": "Hvør týðing er best? Vel tað alternativið, sum er best týtt.\na. \"Eg haldi, at tey fara helst at vera sera varin í framtíðini.\"\nb. ðað er ikki vist, at tey fóru at vera varin, tá ið tey fóru víðari.",
+    "label": "a"
+  },
+  {
+    "pair_id": 10,
+    "text": "Hvør týðing er best? Vel tað alternativið, sum er best týtt.\na. ðað er ikki vist, at tey fóru at vera varin, tá ið tey fóru víðari.\nb. Eg haldi, at tey fara at vera sera varin framyvir.",
+    "label": "b"
+  },
+  {
+    "pair_id": 11,
+    "text": "Hvør týðing er best? Vel tað alternativið, sum er best týtt.\na. Eg haldi, at tey fara helst at vera sera varin framyvir.\nb. ðað er ikki vist, at tey fóru at vera varin, tá ið tey fóru víðari.",
+    "label": "a"
+  }
+]
+```
+
+Evaluate with:
 
 ```bash
-euroeval --model <model-id> --dataset foblimp-translation-preferences
+euroeval --model <model-id> --dataset foblimp
 ```
 
 ## Translation
