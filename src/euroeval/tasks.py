@@ -232,6 +232,20 @@ TRANSLATION = Task(
 )
 
 
+TRANSLATION_PREFERENCE = Task(
+    name="translation-preference",
+    task_group=TaskGroup.MULTIPLE_CHOICE_CLASSIFICATION,
+    template_dict=MULTIPLE_CHOICE_TEMPLATES,
+    metrics=[m.accuracy_metric],
+    default_num_few_shot_examples=0,
+    default_max_generated_tokens=NUM_GENERATION_TOKENS_FOR_CLASSIFICATION,
+    default_labels=["a", "b"],
+    default_allowed_model_types=[ModelType.GENERATIVE],
+    requires_zero_shot=True,
+    uses_logprobs=False,
+)
+
+
 # Tasks for instruction-tuned models only
 
 INSTRUCTION_FOLLOWING = Task(
