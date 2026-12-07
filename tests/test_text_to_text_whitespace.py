@@ -13,6 +13,7 @@ from euroeval.dataset_configs.danish import IFEVAL_DA_CONFIG
 from euroeval.languages import CZECH
 from euroeval.task_group_utils.text_to_text import compute_metrics
 from euroeval.tasks import GEC, SIMPL, SUMM, TRANSLATION
+from euroeval.types import Labels
 
 
 def test_gec_exact_match_ignores_boundary_whitespace() -> None:
@@ -65,7 +66,7 @@ def test_ifeval_structured_references_survive_text_normalisation(
         model_outputs_and_labels=(
             ["  CAPS  "],
             t.cast(
-                t.Any,
+                Labels,
                 [
                     {
                         "instruction_id_list": ["change_case:capital_letters"],
@@ -74,7 +75,7 @@ def test_ifeval_structured_references_survive_text_normalisation(
                 ],
             ),
         ),
-        dataset_config=IFEVAL_DA_CONFIG,
+        dataset_config=deepcopy(IFEVAL_DA_CONFIG),
         benchmark_config=t.cast(
             BenchmarkConfig, SimpleNamespace(cache_dir=Path("/tmp"))
         ),
