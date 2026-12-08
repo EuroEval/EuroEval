@@ -6,7 +6,7 @@ import sys
 import typing as t
 from pathlib import Path
 
-from datasets import Dataset
+from datasets import Dataset, concatenate_datasets
 from tqdm.auto import tqdm
 
 from .enums import BatchingPreference, TaskGroup
@@ -40,7 +40,6 @@ def _compute_final_scores(
     model: "BenchmarkModule",
     all_bpc_scores: list[float],
     all_preds: list[str],
-    all_predicted_labels: list[object],
     ground_truth: list[t.Any],
     failed_instances: list["FailedInstance"],
 ) -> "IterationScores":
@@ -59,15 +58,13 @@ def _compute_final_scores(
             List of BPC scores.
         all_preds:
             List of extracted labels.
-        all_predicted_labels:
-            List of predicted labels.
         ground_truth:
             List of ground truth labels.
         failed_instances:
             List of failed instances.
 
     Returns:
-        Dictionary of scores.
+        Dictionary of scores including every parser or extraction failure.
     """
     if benchmark_config.use_bits_per_character:
         if all_bpc_scores:
@@ -90,53 +87,12 @@ def _compute_final_scores(
             )
             return {bpc_metric.name: float("inf"), "failed_instances": failed_instances}
     else:
-        # Filter failed instances to only genuine scoring failures
-        failed_instances = [
-            failed_instance
-            for failed_instance in failed_instances
-            if (idx := failed_instance["sample_index"]) < len(ground_truth)
-            and idx < len(all_predicted_labels)
-            and not _labels_match(all_predicted_labels[idx], ground_truth[idx])
-        ]
         metrics_scores = model.compute_metrics(
             model_outputs_and_labels=(all_preds, ground_truth),
             dataset=dataset,
             benchmark_config=benchmark_config,
         )
         return {**metrics_scores, "failed_instances": failed_instances}
-
-
-def _labels_match(predicted: object, gold: object) -> bool:
-    """Check whether a predicted label (or label sequence) matches the gold one.
-
-    The comparison is case-insensitive, and for token-classification label
-    sequences it is an exact element-wise match. For sequence classification this
-    mirrors the task metric exactly. For token classification the metric is
-    span-based F1 rather than element-wise equality, but failed instances there
-    only arise when JSON parsing fails entirely (so the prediction defaults to all
-    "o"); exact-match then correctly treats an all-"o" prediction against an
-    all-"o" gold as not a failure, which is the intended behaviour.
-
-    Args:
-        predicted:
-            The model's predicted label, or its list of per-token labels.
-        gold:
-            The gold label, or its list of per-token labels.
-
-    Returns:
-        Whether the prediction matches the gold label.
-    """
-    if isinstance(predicted, str) and isinstance(gold, str):
-        return predicted.lower() == gold.lower()
-    if isinstance(predicted, list) and isinstance(gold, list):
-        predicted_norm = [
-            label.lower() if isinstance(label, str) else label for label in predicted
-        ]
-        gold_norm = [
-            label.lower() if isinstance(label, str) else label for label in gold
-        ]
-        return predicted_norm == gold_norm
-    return predicted == gold
 
 
 def _extract_ground_truth(
@@ -229,7 +185,6 @@ def _process_batch(
     benchmark_config: "BenchmarkConfig",
     dataset_config: "DatasetConfig",
     all_preds: list[str],
-    all_predicted_labels: list[object],
     all_bpc_scores: list[float],
     failed_instances: list["FailedInstance"],
     cache: ModelCache,
@@ -247,8 +202,6 @@ def _process_batch(
             The dataset configuration.
         all_preds:
             Accumulator for extracted labels.
-        all_predicted_labels:
-            Accumulator for predicted labels.
         all_bpc_scores:
             Accumulator for BPC scores.
         failed_instances:
@@ -290,7 +243,6 @@ def _process_batch(
         for failed_instance in model_output.failed_instances:
             failed_instance["sample_index"] += offset
         all_preds.extend(extracted_labels)
-        all_predicted_labels.extend(model_output.predicted_labels or [])
 
     failed_instances.extend(model_output.failed_instances)
 
@@ -557,7 +509,8 @@ def generate_single_iteration(
             The model output cache.
 
     Returns:
-        A dictionary of scores with a 'failed_instances' key.
+        A dictionary of scores with 'failed_instances' containing every
+        parser or extraction failure. This does not affect task scores or BPC.
     """
     cache.load()
 
@@ -571,7 +524,6 @@ def generate_single_iteration(
         non_cached_dataset = dataset
 
     all_preds: list[str] = []
-    all_predicted_labels: list[object] = []
     all_bpc_scores: list[float] = []
     failed_instances: list["FailedInstance"] = []
 
@@ -593,7 +545,6 @@ def generate_single_iteration(
                 benchmark_config=benchmark_config,
                 dataset_config=dataset_config,
                 all_preds=all_preds,
-                all_predicted_labels=all_predicted_labels,
                 all_bpc_scores=all_bpc_scores,
                 failed_instances=failed_instances,
                 cache=cache,
@@ -612,7 +563,6 @@ def generate_single_iteration(
             dataset_config=dataset_config,
             cache=cache,
             all_preds=all_preds,
-            all_predicted_labels=all_predicted_labels,
             all_bpc_scores=all_bpc_scores,
             failed_instances=failed_instances,
         )
@@ -622,15 +572,23 @@ def generate_single_iteration(
         non_cached_dataset=non_cached_dataset, cached_dataset=cached_dataset
     )
 
+    # Outputs and references are in fresh-then-cached order, so align row metadata
+    # (e.g. tool-calling function schemas) in the same order before scoring.
+    if len(cached_dataset) == 0:
+        scoring_dataset = non_cached_dataset
+    elif len(non_cached_dataset) == 0:
+        scoring_dataset = cached_dataset
+    else:
+        scoring_dataset = concatenate_datasets([non_cached_dataset, cached_dataset])
+
     # Compute and return final scores
     return _compute_final_scores(
         benchmark_config=benchmark_config,
-        dataset=dataset,
+        dataset=scoring_dataset,
         dataset_config=dataset_config,
         model=model,
         all_bpc_scores=all_bpc_scores,
         all_preds=all_preds,
-        all_predicted_labels=all_predicted_labels,
         ground_truth=ground_truth,
         failed_instances=failed_instances,
     )
@@ -643,7 +601,6 @@ def _process_cached_dataset(
     dataset_config: "DatasetConfig",
     cache: ModelCache,
     all_preds: list[str],
-    all_predicted_labels: list[object],
     all_bpc_scores: list[float],
     failed_instances: list["FailedInstance"],
 ) -> None:
@@ -662,8 +619,6 @@ def _process_cached_dataset(
             The model output cache.
         all_preds:
             Accumulator for extracted labels.
-        all_predicted_labels:
-            Accumulator for predicted labels.
         all_bpc_scores:
             Accumulator for BPC scores.
         failed_instances:
@@ -692,7 +647,6 @@ def _process_cached_dataset(
         for failed_instance in model_output.failed_instances:
             failed_instance["sample_index"] += offset
         all_preds.extend(extracted_labels)
-        all_predicted_labels.extend(model_output.predicted_labels or [])
 
     failed_instances.extend(model_output.failed_instances)
 

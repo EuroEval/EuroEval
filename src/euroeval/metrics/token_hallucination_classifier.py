@@ -20,6 +20,14 @@ from .base import Metric
 logger = logging.getLogger(__name__)
 
 
+class DetectorToken(t.TypedDict):
+    """Token-level output returned by LettuceDetect."""
+
+    token: str
+    pred: int
+    prob: float
+
+
 if t.TYPE_CHECKING:
     from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
@@ -221,12 +229,14 @@ def detect_hallucinations(
             directory that ``download`` populates is what enables offline runs.
 
     Returns:
-        A hallucination rate (hallucinated_tokens/total_tokens).
+        A hallucination rate over answer content tokens. Blank answers and tokenizer
+        framing tokens are excluded from both numerator and denominator; unknown-token
+        placeholders remain content.
 
     Raises:
         InvalidBenchmark:
-            If there are no tokens found in predicted answers of the
-            hallucination detection model.
+            If the cohort contains no answer content tokens, including when all
+            answers are blank or contain only excluded special tokens.
     """
     if not HfApi().repo_exists(repo_id=model):
         raise InvalidBenchmark(
@@ -251,10 +261,14 @@ def detect_hallucinations(
     hallucinated_tokens = 0
     total_tokens = 0
     skipped_samples = 0
+    special_tokens = set(tokenizer.all_special_tokens) - {tokenizer.unk_token}
 
     for prediction in predictions:
         prompt = id_to_context[prediction["id"]]
         predicted_text = prediction["prediction_text"]
+
+        if not predicted_text.strip():
+            continue
 
         if _answer_too_long(
             answer=predicted_text, tokenizer=tokenizer, max_length=MAX_CONTEXT_LENGTH
@@ -262,9 +276,13 @@ def detect_hallucinations(
             skipped_samples += 1
             continue
 
-        predict_answer = detector.predict_prompt(prompt=prompt, answer=predicted_text)
+        predict_answer: list[DetectorToken] = detector.predict_prompt(
+            prompt=prompt, answer=predicted_text
+        )
 
         for token in predict_answer:
+            if token["token"] in special_tokens:
+                continue
             hallucinated_tokens += token["pred"]
             total_tokens += 1
 
