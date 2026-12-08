@@ -131,16 +131,13 @@ FAROESE_METAPHORICAL_EXPLANATIONS_CONFIG = DatasetConfig(
 
 # Unofficial datasets ###
 
-FOBLIMP_MULTIBLIMP_CONFIG = DatasetConfig(
-    name="foblimp-multiblimp",
-    pretty_name="FoBLiMP-MultiBLiMP",
-    source="EuroEval/foblimp-multiblimp",
-    revision="b6ae7ae63694f09d20522b6ff99f7b58d4968486",
+FOBLIMP_PAIRWISE_LA_CONFIG = DatasetConfig(
+    name="foblimp-pairwise-linguistic-acceptability",
+    pretty_name="FoBLiMP Pairwise Linguistic Acceptability",
+    source="EuroEval/foblimp-pairwise-linguistic-acceptability",
     task=PAIRWISE_LA,
     languages=[FAROESE],
-    train_split=None,
     val_split=None,
-    bootstrap_samples=False,
     unofficial=True,
 )
 

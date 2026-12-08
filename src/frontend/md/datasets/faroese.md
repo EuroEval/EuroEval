@@ -307,52 +307,63 @@ euroeval --model <model-id> --dataset scala-fo
 
 ## Pairwise Linguistic Acceptability
 
-### Unofficial: FoBLiMP-MultiBLiMP
+### Unofficial: FoBLiMP Pairwise Linguistic Acceptability
 
-FoBLiMP-MultiBLiMP is a pairwise Faroese subject–verb agreement evaluation set,
-converted from the `multiblimp` split of [FoBLiMP](https://huggingface.co/datasets/jekunz/FoBLiMP).
-Only that subset is included: the dataset has 232 test pairs and no training or
-validation split. The upstream split revision is
+FoBLiMP Pairwise Linguistic Acceptability is a Faroese subject–verb agreement
+benchmark converted from the `multiblimp` split of
+[FoBLiMP](https://huggingface.co/datasets/jekunz/FoBLiMP). The conversion preserves
+all 232 source pairs and their raw sentence text. The source split revision is
 `2a87620eacf2a7f007222d7ffad84919f4d62d57`.
 
-FoBLiMP originates in the MultiBLiMP benchmark, described by [Jumelet, Weissweiler,
-and Bisazza (2025)](https://arxiv.org/abs/2504.02768). The Faroese subset and its
-provenance are described in [Kunz, Debess, and Simonsen
+Training and test splits contain 32 and 200 pairs, respectively, with no validation
+split. Pairs connected by any repeated candidate sentence, in either the correct or
+incorrect position, are kept together; the resulting splits have no shared candidate
+sentences. Pair IDs are source-row positions. Candidate order is deterministically
+shuffled with seed 4242, and labels `a` and `b` identify the grammatical sentence's
+shown position.
+
+FoBLiMP originates in MultiBLiMP, described by [Jumelet, Weissweiler, and Bisazza
+(2025)](https://arxiv.org/abs/2504.02768). The Faroese subset and its provenance are
+described in [Kunz, Debess, and Simonsen
 (2025)](https://arxiv.org/abs/2510.00810), *Family Matters: Language Transfer and
 Merging for Adapting Small LLMs to Faroese*. The agreement subset inherits
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The upstream collection
 also credits [Scalvini et al. (2025)](https://aclanthology.org/2025.nodalida-1.62/)
-for its translation pairs; those pairs are excluded from this agreement subset.
-Sentences and pairs are retained as provided, including repetitions, so the 232 rows
-are not necessarily independent observations. Pair identifiers in the converted
-dataset are source-row positions; the source has no pair ID field.
+for its translation pairs; those pairs are excluded here.
 
-Each example presents the two source sentences in deterministically shuffled
-`a`/`b` order (seed 4242) and asks the model to choose the grammatical one. The
-example below is schematic; the placeholders are not examples from the dataset:
+Here are three examples from the training split:
 
-```text
-Hvør setningur er grammatiskt rættur?
-Vel setningin, sum hevur rætt samsvar millum grundlið og sagnorð.
-a. <one source sentence>
-b. <the other source sentence>
+```json
+{
+  "text": "Hvør setningur er grammatiskt rættur?\nVel setningin, sum hevur rætt samsvar millum grundlið og sagnorð.\na. Býurin er eisini høvuðsstaður, har býr drotningin, og har eru Fólkatingið og stjórnin.\nb. Býurin er eisini høvuðsstaður, har búgvi drotningin, og har eru Fólkatingið og stjórnin.",
+  "label": "a",
+  "pair_id": "0"
+}
 ```
 
-Labels `a` and `b` identify whichever grammatical sentence appears in that position.
-The task reports pairwise accuracy, not the whole-text, per-token perplexity used in
-the FoBLiMP source. It does not reproduce the source benchmark's original scoring and
-is not directly comparable to it.
+```json
+{
+  "text": "Hvør setningur er grammatiskt rættur?\nVel setningin, sum hevur rætt samsvar millum grundlið og sagnorð.\na. Í fótbólti spæli hon sum málmaður.\nb. Í fótbólti spælir hon sum málmaður.",
+  "label": "b",
+  "pair_id": "1"
+}
+```
 
-Evaluation is zero-shot only, with zero few-shot examples. Bootstrap resampling is
-disabled, preserving the fixed source set. Generative model types are supported,
-including base, instruction-tuned, and reasoning models. Log-probability scoring is
-used when available, with the task's generation fallback otherwise. Accuracy is the
-only metric.
+```json
+{
+  "text": "Hvør setningur er grammatiskt rættur?\nVel setningin, sum hevur rætt samsvar millum grundlið og sagnorð.\na. Soleiðis sigi amerikanska grundlógin.\nb. Soleiðis sigur amerikanska grundlógin.",
+  "label": "b",
+  "pair_id": "2"
+}
+```
 
-The default Faroese multiple-choice prompt configuration is shown below. Internal
-newlines in `{text}` are flattened to spaces when constructing the prompt:
+Evaluation uses the pairwise accuracy metric and the task's default of five few-shot
+examples, sampled from the 32-pair training split. Bootstrap resampling is enabled by
+default. Generative model types are supported, including base, instruction-tuned, and
+reasoning models. Log-probability scoring is used when available, with generation
+fallback otherwise. The default Faroese multiple-choice templates are:
 
-- Prefix:
+- Prefix (including for base decoders):
 
   ```text
   Hetta eru fleirvalsspurningar (við svarum).
@@ -373,17 +384,19 @@ newlines in `{text}` are flattened to spaces when constructing the prompt:
   Svara spurninginum omanfyri við {labels_str}, og ongum øðrum.
   ```
 
-- Label mapping: automatic mapping for the answer choices `a` and `b`.
+- Label mapping: automatic mapping for `a` and `b`.
 
 Run the dataset with:
 
 ```bash
-euroeval --model <model-id> --dataset foblimp-multiblimp
+euroeval --model <model-id> --dataset foblimp-pairwise-linguistic-acceptability
 ```
 
-This controlled agreement contrast is distinct from absolute grammaticality in
-ScaLA-fo, grammatical error detection in GerLangMod-fo, and translation quality. It
-is not a translation-preference task.
+This controlled agreement contrast is distinct from absolute acceptability in ScaLA-fo,
+grammatical error detection in GerLangMod-fo, and translation quality. It is not a
+translation-preference task. EuroEval reports pairwise accuracy, not the source
+benchmark's mean-per-token perplexity; the scores are not equivalent or directly
+comparable.
 
 ## Reading Comprehension
 
