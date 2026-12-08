@@ -22,8 +22,9 @@ one fixed topic inventory.
 Some articles recur in multiple pairs, so pairs are not independent articles.
 EuroEval applies its generic multiple-choice task: Matthews correlation coefficient
 (MCC) is the primary metric and accuracy is secondary. Five-shot prompting is the
-generic default, and candidate labels are derived dynamically from each example. This
-pairwise-choice evaluation does not reproduce FoBCoMP's original perplexity evaluation;
+generic default, with answer labels `a` and `b`. Bootstrap resampling uses the
+framework default. This pairwise-choice evaluation does not reproduce FoBCoMP's
+original perplexity evaluation;
 base, instruction-tuned, and reasoning decoders are supported.
 
 The dataset is licensed under Creative Commons Attribution-NonCommercial-ShareAlike

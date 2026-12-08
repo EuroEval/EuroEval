@@ -19,7 +19,7 @@ TOPIC_SUFFIX = re.compile(r"^(.*) Evnið í hesi grein er (.+)$", re.DOTALL)
 
 
 def main() -> None:
-    """Download, process, and privately upload the FoBCoMP test split.
+    """Download, process, and privately upload the FoBCoMP train/test splits.
 
     Raises:
         TypeError:
