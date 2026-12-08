@@ -50,7 +50,7 @@ class TokenHallucinationMetric(Metric):
 
     def __call__(
         self,
-        predictions: c.Iterable[c.Mapping[str, object]],
+        predictions: c.Iterable[dict[str, t.Any]],
         references: c.Sequence,
         dataset: "Dataset",
         dataset_config: "DatasetConfig",
@@ -204,7 +204,7 @@ def _hallucination_model_ids(
 
 def detect_hallucinations(
     dataset: Dataset,
-    predictions: c.Iterable[c.Mapping[str, object]],
+    predictions: c.Iterable[dict[str, t.Any]],
     model: str,
     device: Device,
     cache_dir: str,
@@ -229,13 +229,14 @@ def detect_hallucinations(
             directory that ``download`` populates is what enables offline runs.
 
     Returns:
-        A hallucination rate over answer content tokens; tokenizer special tokens are
-        excluded from both the numerator and denominator.
+        A hallucination rate over answer content tokens. Blank answers and tokenizer
+        framing tokens are excluded from both numerator and denominator; unknown-token
+        placeholders remain content.
 
     Raises:
         InvalidBenchmark:
-            If there are no tokens found in predicted answers of the
-            hallucination detection model.
+            If the cohort contains no answer content tokens, including when all
+            answers are blank or contain only excluded special tokens.
     """
     if not HfApi().repo_exists(repo_id=model):
         raise InvalidBenchmark(
@@ -263,8 +264,8 @@ def detect_hallucinations(
     special_tokens = set(tokenizer.all_special_tokens) - {tokenizer.unk_token}
 
     for prediction in predictions:
-        prompt = id_to_context[str(prediction["id"])]
-        predicted_text = str(prediction["prediction_text"])
+        prompt = id_to_context[prediction["id"]]
+        predicted_text = prediction["prediction_text"]
 
         if not predicted_text.strip():
             continue

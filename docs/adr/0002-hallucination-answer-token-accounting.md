@@ -22,7 +22,9 @@ matching records from both numerator and denominator. Preserve ordinary records,
 including unknown-token placeholders, as content: when the tokenizer declares its
 unknown token as special, exclude that token from the special-token filter because it
 represents answer content rather than inserted framing. Retain the existing
-`InvalidBenchmark` outcome when a cohort has no counted content tokens.
+`InvalidBenchmark` outcome when a cohort has no counted content tokens. Empty and
+whitespace-only answers contribute neither hallucinations nor content tokens. Supported
+refusals retain their detector labels; the metric does not measure answer completeness.
 
 ## Consequences
 
