@@ -18,6 +18,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Align dataset row metadata with fresh-then-cached prediction and reference order
+  during scoring on partial cache hits.
 - Corrected the Faroese named-entity-recognition prompts.
 - Preserve reliable per-sample logprob label predictions when other samples in the
   batch require text-based fallback.
