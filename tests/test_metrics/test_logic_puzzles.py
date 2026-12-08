@@ -1,7 +1,9 @@
 """Tests for the logic puzzle metrics."""
 
 import pytest
+from datasets import Dataset
 
+from euroeval.data_models import BenchmarkConfig, DatasetConfig
 from euroeval.metrics.logic_puzzles import (
     BestPermutedCellWiseAccuracyMetric,
     CellWiseAccuracyMetric,
@@ -256,3 +258,154 @@ class TestPuzzleLevelAccuracyMetric:
         pred = {"object_1": ["  Alice  "], "object_2": [" Bob "]}
         label = {"object_1": ["Alice"], "object_2": ["Bob"]}
         assert self._call(prediction=pred, label=label) == 1.0
+
+
+@pytest.mark.parametrize(
+    "metric_class", [CellWiseAccuracyMetric, PuzzleLevelAccuracyMetric]
+)
+def test_zebra_parses_and_rejects_predictions_per_sample(
+    metric_class: type[CellWiseAccuracyMetric] | type[PuzzleLevelAccuracyMetric],
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+) -> None:
+    """A malformed sample does not discard valid dictionary or JSON neighbours.
+
+    Args:
+        metric_class: The metric to evaluate.
+        dataset_config: Configuration for the puzzle dataset.
+        benchmark_config: Configuration for the benchmark.
+    """
+    metric = metric_class()
+    result = metric(
+        predictions=[
+            {"object_1": ["Alice", "Red"], "object_2": ["Bob", "Blue"]},
+            '{"object_1": ["Alice", "Red"], "object_2": ["Bob", "Blue"]}',
+            None,
+        ],
+        references=[
+            {"object_1": ["Alice", "Red"], "object_2": ["Bob", "Blue"]},
+            {"object_1": ["Alice", "Red"], "object_2": ["Bob", "Blue"]},
+            {"object_1": ["Alice", "Red"], "object_2": ["Bob", "Blue"]},
+        ],
+        dataset=Dataset.from_dict({"text": ["one", "two", "three"]}),
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+    )
+    assert result == 2 / 3
+
+
+@pytest.mark.parametrize(
+    "metric_class", [CellWiseAccuracyMetric, PuzzleLevelAccuracyMetric]
+)
+@pytest.mark.parametrize(
+    "prediction",
+    [
+        None,
+        {"object_1": "Alice", "object_2": ["Bob", "Blue"]},
+        {"object_1": [{"name": "Alice"}, "Red"], "object_2": ["Bob", "Blue"]},
+        {"object_1": [["Alice"], "Red"], "object_2": ["Bob", "Blue"]},
+    ],
+)
+def test_zebra_rejects_malformed_prediction_shapes(
+    metric_class: type[CellWiseAccuracyMetric] | type[PuzzleLevelAccuracyMetric],
+    prediction: object,
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+) -> None:
+    """Malformed prediction shapes receive zero from either metric.
+
+    Args:
+        metric_class: The metric to evaluate.
+        prediction: The malformed prediction to score.
+        dataset_config: Configuration for the puzzle dataset.
+        benchmark_config: Configuration for the benchmark.
+    """
+    metric = metric_class()
+    result = metric(
+        predictions=[prediction],
+        references=[{"object_1": ["Alice", "Red"], "object_2": ["Bob", "Blue"]}],
+        dataset=Dataset.from_dict({"text": ["puzzle"]}),
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+    )
+    assert result == 0.0
+
+
+@pytest.mark.parametrize(
+    "metric_class", [CellWiseAccuracyMetric, PuzzleLevelAccuracyMetric]
+)
+def test_zebra_rejects_same_count_wrong_house_ids(
+    metric_class: type[CellWiseAccuracyMetric] | type[PuzzleLevelAccuracyMetric],
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+) -> None:
+    """Predictions with renamed houses cannot receive a score.
+
+    Args:
+        metric_class: The metric to evaluate.
+        dataset_config: Configuration for the puzzle dataset.
+        benchmark_config: Configuration for the benchmark.
+    """
+    metric = metric_class()
+    result = metric(
+        predictions=[{"house_1": ["Alice", "Red"], "house_2": ["Bob", "Blue"]}],
+        references=[{"object_1": ["Alice", "Red"], "object_2": ["Bob", "Blue"]}],
+        dataset=Dataset.from_dict({"text": ["puzzle"]}),
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+    )
+    assert result == 0.0
+
+
+@pytest.mark.parametrize(
+    ("prediction", "cell_expected", "puzzle_expected"),
+    [
+        (
+            {"object_1": ["Alice", "Red", "Green"], "object_2": ["Bob", "Blue"]},
+            0.0,
+            0.0,
+        ),
+        ({"object_1": ["Alice", " alice "], "object_2": ["Bob", "Blue"]}, 0.0, 0.0),
+        ({"object_1": ["Alice"], "object_2": ["Bob", "Blue"]}, 0.75, 0.0),
+        ({"object_1": [" Alice ", "RED"], "object_2": ["Bob", " blue "]}, 1.0, 1.0),
+        ({"object_2": [" BLUE ", "bob"], "object_1": ["red", "alice"]}, 1.0, 1.0),
+        (
+            {"object_1": ["Alice", "Red", "Alice"], "object_2": ["Bob", "Blue"]},
+            0.0,
+            0.0,
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "metric_class", [CellWiseAccuracyMetric, PuzzleLevelAccuracyMetric]
+)
+def test_zebra_validates_prediction_rows(
+    metric_class: type[CellWiseAccuracyMetric] | type[PuzzleLevelAccuracyMetric],
+    prediction: object,
+    cell_expected: float,
+    puzzle_expected: float,
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+) -> None:
+    """Rows reject malformed size/duplicates and retain partial matches.
+
+    Args:
+        metric_class: The metric to evaluate.
+        prediction: The prediction to score.
+        cell_expected: Expected cell-wise score.
+        puzzle_expected: Expected puzzle-level score.
+        dataset_config: Configuration for the puzzle dataset.
+        benchmark_config: Configuration for the benchmark.
+    """
+    metric = metric_class()
+    result = metric(
+        predictions=[prediction],
+        references=[{"object_1": ["Alice", "Red"], "object_2": ["Bob", "Blue"]}],
+        dataset=Dataset.from_dict({"text": ["puzzle"]}),
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+    )
+    expected = (
+        cell_expected if metric_class is CellWiseAccuracyMetric else puzzle_expected
+    )
+    assert result == expected
