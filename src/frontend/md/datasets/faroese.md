@@ -312,8 +312,7 @@ euroeval --model <model-id> --dataset scala-fo
 FoBLiMP Pairwise Linguistic Acceptability is a Faroese subject–verb agreement
 benchmark converted from the `multiblimp` split of
 [FoBLiMP](https://huggingface.co/datasets/jekunz/FoBLiMP). The conversion preserves
-all 232 source pairs and their raw sentence text. The source split revision is
-`2a87620eacf2a7f007222d7ffad84919f4d62d57`.
+all 232 source pairs and their raw sentence text.
 
 Training and test splits contain 32 and 200 pairs, respectively, with no validation
 split. Pairs connected by any repeated candidate sentence, in either the correct or
@@ -1135,8 +1134,7 @@ It is licensed under CC BY-NC-SA 4.0. This adaptation converts the source
 with two candidate topics and the label identifies the correct option. Candidate
 options vary between examples; this is not classification over a fixed topic inventory.
 
-The source is pinned to revision
-`21845aa544fd3a9cd6f05a5ba9e4cb5e723365c8`. The source's 234 pairs cover 140
+The source's 234 pairs cover 140
 distinct articles. Articles are grouped by identical text before splitting; each
 complete article group goes to either training or test,
 never both. The resulting split contains 32 training pairs and 202 test pairs, providing
