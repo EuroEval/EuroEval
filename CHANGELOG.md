@@ -20,6 +20,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Export hallucination rate and bits-per-character metadata with lower-is-better
+  direction and correct score ranges.
 - Tool-calling accuracy now rejects arguments not present in the reference and checks
   supplied optional argument values.
 - Match generated named entities only to complete, contiguous token spans.
