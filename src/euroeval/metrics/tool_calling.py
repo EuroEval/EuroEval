@@ -153,10 +153,10 @@ def _evaluate_function_toolcall_response(
             parameters.get("required", None) if isinstance(parameters, dict) else None
         )
 
+        if any(key not in ref_args for key in pred_args):
+            return False
+
         for key, values in ref_args.items():
-            # we only care about required arguments
-            if required_args and key not in required_args:
-                continue
             # BFCL lists "" among the expected values of an optional argument that
             # may be left out
             if key not in pred_args:

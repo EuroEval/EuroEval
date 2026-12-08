@@ -207,11 +207,14 @@ def benchmark_result_to_eee_dict(result: "BenchmarkResult") -> dict:
     * `eval_library`: `name="euroeval"`, library version, and evaluation
       context (languages, task, shot config, library versions, raw per-iteration
       scores) in `additional_details`.
-    * `evaluation_results`: one entry per metric.  The 95 % confidence interval
+    * `evaluation_results`: one entry per metric. The 95 % confidence interval
       half-width stored in the `_se` keys is exposed as a `confidence_interval`
-      with `confidence_level: 0.95`.  Speed metrics (`test_speed`,
-      `test_speed_short`) do not include `score_type`, `min_score`, or
-      `max_score` because tokens-per-second has no fixed upper bound.
+      with `confidence_level: 0.95`. Speed metrics do not include `score_type`,
+      `min_score`, or `max_score` because tokens-per-second has no fixed upper
+      bound.
+    * `hallucination_rate` uses a 0–100 continuous range and is lower-is-better;
+      `bits_per_character` is lower-is-better, continuous and nonnegative, with
+      no maximum score.
 
     Args:
         result:
@@ -268,14 +271,18 @@ def benchmark_result_to_eee_dict(result: "BenchmarkResult") -> dict:
         if uncertainty:
             score_details["uncertainty"] = uncertainty
 
+        normalized_metric_name = metric_name.removeprefix("test_")
         is_speed_metric = "speed" in metric_name
-        metric_config: dict = {"lower_is_better": False}
+        is_lower_is_better = normalized_metric_name in {
+            "hallucination_rate",
+            "bits_per_character",
+        }
+        metric_config: dict = {"lower_is_better": is_lower_is_better}
         if not is_speed_metric:
             metric_config["score_type"] = "continuous"
-            metric_config["min_score"] = (
-                -100 if metric_name.removeprefix("test_") == "mcc" else 0
-            )
-            metric_config["max_score"] = 100
+            metric_config["min_score"] = -100 if normalized_metric_name == "mcc" else 0
+            if normalized_metric_name != "bits_per_character":
+                metric_config["max_score"] = 100
 
         evaluation_results.append(
             {

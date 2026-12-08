@@ -19,6 +19,7 @@
 
 # ---------- Dataset-creation scripts: each is a standalone recipe, not shared library code ----------
 
+3e79da8a89ef  # scripts/dataset_creation/create_foblimp_pairwise_linguistic_acceptability.py, scripts/dataset_creation/create_foblimp_translation_preferences.py; canonical union-find helper in standalone recipes
 897f0ed8b886  # scripts/dataset_creation/create_fquad.py, scripts/dataset_creation/create_squad.py
 d2ed204d79d0  # scripts/dataset_creation/create_hasoc.py, scripts/dataset_creation/create_sarcasm_humor.py
 94bd5869b3e6  # scripts/dataset_creation/create_norne.py
@@ -126,6 +127,7 @@ e255621381ee  # scripts/volunteer_worker_operations.py
 
 # ---------- Private canary: runtime and experiment scripts keep separate trust boundaries ----------
 
+3df6fb3513fe  # euroeval/canary_evidence.py, euroeval_api/canary.py; typed runtime evidence vs untrusted API payload validation
 ed74fe79644a  # euroeval/private_canary.py, scripts/canary/run_private_canary_exposure.py
 3e2c8c92650a  # euroeval/private_canary.py, scripts/canary/run_private_canary_exposure.py
 4972c0f7101c  # euroeval/private_canary.py, scripts/canary/run_private_canary_exposure.py
@@ -154,3 +156,4 @@ f6a57cfb9432  # euroeval/benchmark_modules/zero_shot_classifier.py, euroeval/ben
 fb8b5ae9a5ab  # zero_shot_classifier.py, typed_choice_classification.py; Laya recalculates label mapping, typed choice keeps fixed labels
 
 429a471deb5c  # scripts/review_volunteer_results.py, scripts/harvest.py; distinct validated-record and raw-record canary predicates
+3df6fb3513fe  # euroeval/canary_evidence.py, euroeval_api/canary.py; typed runtime evidence vs untrusted API payload validation
