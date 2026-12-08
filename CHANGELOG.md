@@ -18,6 +18,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Strip trailing whitespace on non-empty base-model prompts in `LiteLLMModel` to
+  match `VLLMModel` completion prompting.
 - Corrected the Faroese named-entity-recognition prompts.
 - Preserve reliable per-sample logprob label predictions when other samples in the
   batch require text-based fallback.
