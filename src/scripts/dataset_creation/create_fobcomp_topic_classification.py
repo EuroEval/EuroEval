@@ -2,10 +2,8 @@
 
 import random
 import re
-from pathlib import Path
 
 from datasets import Dataset, DatasetDict, load_dataset
-from huggingface_hub import DatasetCard
 
 if __package__:
     from .dataset_utils import SEED, upload_private
@@ -36,8 +34,6 @@ def main() -> None:
         raise ValueError(f"Expected 234 source pairs, received {len(source)}")
     dataset = process_dataset(raw_dataset=source)
     upload_private(dataset=dataset, repository_id=TARGET_DATASET)
-    card_path = Path(__file__).with_name("fobcomp_topic_classification_card.md")
-    DatasetCard(card_path.read_text()).push_to_hub(repo_id=TARGET_DATASET)
 
 
 def process_dataset(raw_dataset: Dataset, train_size: int = 32) -> DatasetDict:

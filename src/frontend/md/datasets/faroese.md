@@ -1088,7 +1088,12 @@ When evaluating generative models, we use the following setup (see the
 [methodology](/methodology) for more information):
 
 - Number of few-shot examples: 5 (the generic multiple-choice default)
-- Prefix prompt: empty
+- Prefix prompt:
+
+  ```text
+  Hetta eru fleirvalsspurningar (við svarum).
+  ```
+
 - Base prompt template:
 
   ```text

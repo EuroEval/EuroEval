@@ -138,7 +138,6 @@ FOBCOMP_TOPIC_CLASSIFICATION_CONFIG = DatasetConfig(
     revision="a9c8e09f71b7dc46298c5793f6e59e81c8ba5894",
     task=MULTIPLE_CHOICE,
     languages=[FAROESE],
-    prompt_prefix="",
     prompt_template="{text}\nSvar: {label}",
     instruction_prompt=(
         "Vel evnið, ið lýsir greinini best, við at svara við a ella b.\n\n{text}"

@@ -40,6 +40,12 @@ def test_builtin_hub_datasets_have_pinned_revisions() -> None:
     )
 
 
+def test_fobcomp_base_decoder_has_prompt_prefix() -> None:
+    """FoBCoMP provides an introductory prefix for base-decoder few-shot prompts."""
+    config = dc_module.FOBCOMP_TOPIC_CLASSIFICATION_CONFIG
+    assert config.prompt_prefix.strip()
+
+
 def test_user_dataset_config_defaults_to_main_revision() -> None:
     """User-created configurations retain the conventional main revision default."""
     config = DatasetConfig(task=TOOL_CALLING, languages=[BULGARIAN])
