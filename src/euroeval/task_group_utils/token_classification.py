@@ -277,6 +277,12 @@ def extract_labels_from_generation(
 ) -> c.Sequence[t.Any]:
     """Extract the predicted labels from the generated output.
 
+    Entity text matches complete contiguous token sequences exactly. Candidate
+    spans across entity types are accepted longest-first, with stable input order
+    for equal-length overlaps. Repeated occurrences are considered left to right;
+    repeated surfaces cannot always be disambiguated by the generated entity-list
+    schema.
+
     Args:
         input_batch:
             The input batch, where the keys are the feature names and the values
@@ -300,6 +306,8 @@ def extract_labels_from_generation(
             continue
 
         prompt_label_mapping = dataset_config.prompt_label_mapping
+        candidates: list[tuple[int, int, str]] = []
+        token_sequence = tokens[idx]
         for prompt_tag_name, named_entities in prediction_dict.items():
             if not isinstance(named_entities, list):
                 log(
@@ -331,18 +339,26 @@ def extract_labels_from_generation(
                 )
                 continue
 
-            named_entities = [str(named_entity) for named_entity in named_entities]
             for named_entity in named_entities:
-                for ne_idx, named_entity_word in enumerate(named_entity.split()):
-                    for token_idx, token in enumerate(tokens[idx]):
-                        if named_entity_word in token:
-                            if ne_idx == 0:
-                                predicted_labels[idx][token_idx] = f"b-{tag_name}"
-                            elif (
-                                predicted_labels[idx][token_idx] == "o"
-                                and predicted_labels[idx][token_idx - 1][2:] == tag_name
-                            ):
-                                predicted_labels[idx][token_idx] = f"i-{tag_name}"
+                entity_tokens = str(named_entity).split()
+                span_length = len(entity_tokens)
+                if not span_length:
+                    continue
+                for start_idx in range(len(token_sequence) - span_length + 1):
+                    end_idx = start_idx + span_length
+                    if list(token_sequence[start_idx:end_idx]) == entity_tokens:
+                        candidates.append((span_length, start_idx, tag_name))
+
+        for span_length, start_idx, candidate_tag in sorted(
+            candidates, key=lambda candidate: -candidate[0]
+        ):
+            end_idx = start_idx + span_length
+            if any(label != "o" for label in predicted_labels[idx][start_idx:end_idx]):
+                continue
+            predicted_labels[idx][start_idx] = f"b-{candidate_tag}"
+            predicted_labels[idx][start_idx + 1 : end_idx] = [f"i-{candidate_tag}"] * (
+                span_length - 1
+            )
     return predicted_labels
 
 
