@@ -75,44 +75,40 @@ def dataset_config() -> t.Generator[DummyDatasetConfig, None, None]:
     yield DummyDatasetConfig()
 
 
-def test_all_hallucinations_returns_one(
+def test_all_empty_answers_raise_invalid_benchmark(
     metric: TokenHallucinationMetric,
     dataset_config: DummyDatasetConfig,
     benchmark_config: DummyBenchmarkConfig,
     make_dataset: t.Callable[[list[str]], Dataset],
 ) -> None:
-    """Return 1.0 when every token is flagged as hallucinated.
+    """Reject cohorts that contain no answer content tokens.
 
     Args:
-        metric:
-            Metric supplied to the test.
-        dataset_config:
-            Dataset configuration exercised by the test.
-        benchmark_config:
-            Benchmark configuration exercised by the test.
-        make_dataset:
-            Make dataset supplied to the test.
+        metric: Metric supplied to the test.
+        dataset_config: Dataset configuration exercised by the test.
+        benchmark_config: Benchmark configuration exercised by the test.
+        make_dataset: Make dataset supplied to the test.
     """
-    detector = _make_detector(predict_return=[{"pred": 1}])
-    dataset = make_dataset(["ctx1", "ctx2"])
-    predictions = [
-        {"id": "0", "prediction_text": "hallucinated1", "no_answer_probability": 0.0},
-        {"id": "1", "prediction_text": "hallucinated2", "no_answer_probability": 0.0},
-    ]
+    detector = _make_detector(
+        predict_return=[{"token": "<eos>", "pred": 0, "prob": 0.1}]
+    )
     with patch(DETECTOR_PATH, return_value=detector):
-        result = metric(
-            predictions=predictions,
-            references=[],
-            dataset=dataset,
-            dataset_config=dataset_config,  # ty: ignore[invalid-argument-type]
-            benchmark_config=benchmark_config,  # ty: ignore[invalid-argument-type]
-        )
-    assert result == pytest.approx(1.0)
+        with pytest.raises(InvalidBenchmark):
+            metric(
+                predictions=[
+                    {"id": "0", "prediction_text": ""},
+                    {"id": "1", "prediction_text": " "},
+                ],
+                references=[],
+                dataset=make_dataset(["context"] * 2),
+                dataset_config=dataset_config,  # ty: ignore[invalid-argument-type]
+                benchmark_config=benchmark_config,  # ty: ignore[invalid-argument-type]
+            )
 
 
 def _make_detector(
-    predict_return: list[dict[str, int]] | None = None,
-    predict_side_effect: c.Callable[..., list[dict[str, int]]] | None = None,
+    predict_return: list[dict[str, t.Any]] | None = None,
+    predict_side_effect: c.Callable[..., list[dict[str, t.Any]]] | None = None,
     max_length: int = 512,
 ) -> MagicMock:
     """Build a mocked ``HallucinationDetector`` instance.
@@ -131,7 +127,10 @@ def _make_detector(
         A configured mock detector instance.
     """
     detector = MagicMock()
-    detector.detector.tokenizer.return_value = {"input_ids": [1, 2, 3]}
+    tokenizer = MagicMock()
+    tokenizer.return_value = {"input_ids": [1, 2, 3]}
+    tokenizer.all_special_tokens = ["<eos>", "<sep>"]
+    detector.detector.tokenizer = tokenizer
     detector.detector.max_length = max_length
     if predict_side_effect is not None:
         detector.predict_prompt.side_effect = predict_side_effect
@@ -177,6 +176,41 @@ def metric() -> t.Generator[TokenHallucinationMetric, None, None]:
     )
 
 
+def test_all_hallucinations_returns_one(
+    metric: TokenHallucinationMetric,
+    dataset_config: DummyDatasetConfig,
+    benchmark_config: DummyBenchmarkConfig,
+    make_dataset: t.Callable[[list[str]], Dataset],
+) -> None:
+    """Return 1.0 when every token is flagged as hallucinated.
+
+    Args:
+        metric:
+            Metric supplied to the test.
+        dataset_config:
+            Dataset configuration exercised by the test.
+        benchmark_config:
+            Benchmark configuration exercised by the test.
+        make_dataset:
+            Make dataset supplied to the test.
+    """
+    detector = _make_detector(predict_return=[{"pred": 1}])
+    dataset = make_dataset(["ctx1", "ctx2"])
+    predictions = [
+        {"id": "0", "prediction_text": "hallucinated1", "no_answer_probability": 0.0},
+        {"id": "1", "prediction_text": "hallucinated2", "no_answer_probability": 0.0},
+    ]
+    with patch(DETECTOR_PATH, return_value=detector):
+        result = metric(
+            predictions=predictions,
+            references=[],
+            dataset=dataset,
+            dataset_config=dataset_config,  # ty: ignore[invalid-argument-type]
+            benchmark_config=benchmark_config,  # ty: ignore[invalid-argument-type]
+        )
+    assert result == pytest.approx(1.0)
+
+
 def test_detector_uses_correct_model_id(
     metric: TokenHallucinationMetric,
     dataset_config: DummyDatasetConfig,
@@ -217,6 +251,41 @@ def test_detector_uses_correct_model_id(
         device=Device.CPU,
         cache_dir=".euroeval_cache",
     )
+
+
+def test_empty_answers_do_not_dilute_content_rate(
+    metric: TokenHallucinationMetric,
+    dataset_config: DummyDatasetConfig,
+    benchmark_config: DummyBenchmarkConfig,
+    make_dataset: t.Callable[[list[str]], Dataset],
+) -> None:
+    """Ignore records with no answer content when scoring a cohort.
+
+    Args:
+        metric: Metric supplied to the test.
+        dataset_config: Dataset configuration exercised by the test.
+        benchmark_config: Benchmark configuration exercised by the test.
+        make_dataset: Make dataset supplied to the test.
+    """
+    detector = _make_detector()
+    detector.predict_prompt.side_effect = [
+        [{"token": "claim", "pred": 1, "prob": 0.9}],
+        [{"token": "<eos>", "pred": 0, "prob": 0.1}],
+        [{"token": "<sep>", "pred": 0, "prob": 0.1}],
+    ]
+    with patch(DETECTOR_PATH, return_value=detector):
+        result = metric(
+            predictions=[
+                {"id": "0", "prediction_text": "claim"},
+                {"id": "1", "prediction_text": ""},
+                {"id": "2", "prediction_text": "  "},
+            ],
+            references=[],
+            dataset=make_dataset(["context"] * 3),
+            dataset_config=dataset_config,  # ty: ignore[invalid-argument-type]
+            benchmark_config=benchmark_config,  # ty: ignore[invalid-argument-type]
+        )
+    assert result == pytest.approx(1.0)
 
 
 def test_metric_initialization(metric: TokenHallucinationMetric) -> None:
@@ -357,6 +426,38 @@ def test_partial_hallucinations_returns_correct_rate(
             predictions=predictions,
             references=[],
             dataset=dataset,
+            dataset_config=dataset_config,  # ty: ignore[invalid-argument-type]
+            benchmark_config=benchmark_config,  # ty: ignore[invalid-argument-type]
+        )
+    assert result == pytest.approx(0.5)
+
+
+def test_special_tokens_do_not_change_content_token_rate(
+    metric: TokenHallucinationMetric,
+    dataset_config: DummyDatasetConfig,
+    benchmark_config: DummyBenchmarkConfig,
+    make_dataset: t.Callable[[list[str]], Dataset],
+) -> None:
+    """Exclude detector outputs declared as tokenizer special tokens.
+
+    Args:
+        metric: Metric supplied to the test.
+        dataset_config: Dataset configuration exercised by the test.
+        benchmark_config: Benchmark configuration exercised by the test.
+        make_dataset: Make dataset supplied to the test.
+    """
+    detector = _make_detector(
+        predict_return=[
+            {"token": "London", "pred": 1, "prob": 0.9},
+            {"token": ".", "pred": 0, "prob": 0.1},
+            {"token": "<eos>", "pred": 0, "prob": 0.1},
+        ]
+    )
+    with patch(DETECTOR_PATH, return_value=detector):
+        result = metric(
+            predictions=[{"id": "0", "prediction_text": "London."}],
+            references=[],
+            dataset=make_dataset(["context"]),
             dataset_config=dataset_config,  # ty: ignore[invalid-argument-type]
             benchmark_config=benchmark_config,  # ty: ignore[invalid-argument-type]
         )
