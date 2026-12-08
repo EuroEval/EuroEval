@@ -32,13 +32,16 @@ Unicode word rules and are not guaranteed linguistically precise. Scores across
 languages therefore reflect a consistent implementation, not guaranteed equivalent
 linguistic word definitions.
 
-Retain Google's original NLTK regexp tokenizer behind the explicit `ifeval_en`
-mode for reproducing English IFEval counts. Name this metric variant differently
-so scores cannot be confused. Existing archived scores are not recalculated.
+Retain the original English IFEval counter's standard-library `re` semantics
+for `r"\w+"` behind the explicit `ifeval_en` mode. Later NLTK versions changed
+regular-expression engines, so calling NLTK directly would make compatibility
+counts version-dependent. Name this metric variant differently so scores cannot
+be confused. Existing archived scores are not recalculated.
 
 Pin ICU to make its bundled segmentation data reproducible. Published wheels
-cover a range of common platforms; unsupported platforms may not install the
-dependency.
+cover Linux, macOS and Windows without a separate ICU installation or compiler.
+Unsupported platforms may not install the dependency; generic Unicode
+segmentation is not silently substituted.
 
 ## Consequences
 

@@ -1,9 +1,9 @@
 """Word-counting rules used by IFEval."""
 
+import re
 import typing as t
 
 from icu4py.breakers import WordBreaker
-from nltk.tokenize import RegexpTokenizer
 
 from ...exceptions import InvalidBenchmark
 
@@ -36,7 +36,7 @@ def count_words(
     if mode == "ifeval_en":
         if language.split("-")[0].lower() != "en":
             raise InvalidBenchmark("The ifeval_en word-count mode requires English.")
-        return len(RegexpTokenizer(pattern=r"\w+").tokenize(text=text))
+        return len(re.findall(pattern=r"\w+", string=text))
     return sum(
         any(character.isalnum() for character in segment)
         for segment in WordBreaker(text, language)

@@ -20,7 +20,7 @@ from euroeval.types import Labels, Predictions
 
 def test_english_compatibility_mode_preserves_original_tokenizer() -> None:
     """Canonical tokenizer counts and rejects non-English input."""
-    assert count_words("can't 3.14 nai\u0308ve", mode="ifeval_en") == 5
+    assert count_words(text="can't 3.14 nai\u0308ve", mode="ifeval_en") == 6
     assert count_words("can't", mode="multilingual") == 1
     with pytest.raises(InvalidBenchmark):
         count_words("你好", language="zh", mode="ifeval_en")
