@@ -569,7 +569,10 @@ def generate_single_iteration(
             The model output cache.
 
     Returns:
-        A dictionary of scores with a 'failed_instances' key.
+        A dictionary of scores with 'failed_instances' containing legacy scored
+        failures and 'raw_failed_instances' containing every parser failure observed
+        before scoring filters. In BPC mode, 'failed_instances' retains its legacy
+        unfiltered meaning; 'raw_failed_instances' records the same observed failures.
     """
     cache.load()
 
