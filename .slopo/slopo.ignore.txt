@@ -19,6 +19,7 @@
 
 # ---------- Dataset-creation scripts: each is a standalone recipe, not shared library code ----------
 
+3e79da8a89ef  # scripts/dataset_creation/create_foblimp_pairwise_linguistic_acceptability.py, scripts/dataset_creation/create_foblimp_translation_preferences.py; canonical union-find helper in standalone recipes
 897f0ed8b886  # scripts/dataset_creation/create_fquad.py, scripts/dataset_creation/create_squad.py
 d2ed204d79d0  # scripts/dataset_creation/create_hasoc.py, scripts/dataset_creation/create_sarcasm_humor.py
 94bd5869b3e6  # scripts/dataset_creation/create_norne.py
