@@ -1,4 +1,4 @@
-"""Regression tests for Faroese question-answering prompts."""
+"""Regression tests for concise reading-comprehension prompts."""
 
 import pytest
 
@@ -19,10 +19,10 @@ from euroeval.languages import FAROESE
     [None, GenerativeType.INSTRUCTION_TUNED],
     ids=["base", "instruction"],
 )
-def test_faroese_qa_prompts_request_minimal_answer_spans(
+def test_faroese_qa_prompts_allow_concise_answers(
     dataset_config: DatasetConfig, generative_type: GenerativeType | None
 ) -> None:
-    """Both Faroese QA datasets request minimal answer spans in rendered prompts.
+    """Both Faroese QA datasets encourage concise answers in rendered prompts.
 
     Args:
         dataset_config: The Faroese question-answering dataset configuration.
@@ -70,11 +70,11 @@ def test_faroese_qa_prompts_request_minimal_answer_spans(
         else rendered["messages"][0][-1]["content"]
     )
     assert "trimum orðum" not in prompt
-    assert "bert við tí stytsta tekstbrotinum" in prompt
+    assert "stytsta tekstbrotinum" not in prompt
     assert context in prompt
     assert question in prompt
     if generative_type is None:
-        assert f"Svara bert við tí stytsta tekstbrotinum: {answer}" in prompt
+        assert f"Svara stutt: {answer}" in prompt
     else:
         assert any(
             message["role"] == "assistant" and message["content"] == answer
