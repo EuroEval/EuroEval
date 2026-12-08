@@ -37,7 +37,7 @@ from euroeval.types import FailedInstance, IterationScores
     [(False, 0.5, [0, 1]), (True, 1.0, [])],
     ids=["correct-and-incorrect-fallbacks", "valid-answers"],
 )
-def test_iteration_preserves_raw_parser_failures_through_export(
+def test_iteration_preserves_all_parser_failures_through_export(
     tmp_path: Path,
     model_config: ModelConfig,
     valid_outputs: bool,
@@ -70,6 +70,7 @@ def test_iteration_preserves_raw_parser_failures_through_export(
     )
 
     assert scores["accuracy"] == pytest.approx(expected_accuracy)
+    assert "raw_failed_instances" not in scores
     failures = t.cast(list[FailedInstance], scores["failed_instances"])
     assert [failure["sample_index"] for failure in failures] == expected_failed_indices
     assert all(failure["error"] for failure in failures)

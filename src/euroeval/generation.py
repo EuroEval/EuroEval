@@ -40,7 +40,6 @@ def _compute_final_scores(
     model: "BenchmarkModule",
     all_bpc_scores: list[float],
     all_preds: list[str],
-    all_predicted_labels: list[object],
     ground_truth: list[t.Any],
     failed_instances: list["FailedInstance"],
 ) -> "IterationScores":
@@ -59,8 +58,6 @@ def _compute_final_scores(
             List of BPC scores.
         all_preds:
             List of extracted labels.
-        all_predicted_labels:
-            List of predicted labels.
         ground_truth:
             List of ground truth labels.
         failed_instances:
@@ -188,7 +185,6 @@ def _process_batch(
     benchmark_config: "BenchmarkConfig",
     dataset_config: "DatasetConfig",
     all_preds: list[str],
-    all_predicted_labels: list[object],
     all_bpc_scores: list[float],
     failed_instances: list["FailedInstance"],
     cache: ModelCache,
@@ -206,8 +202,6 @@ def _process_batch(
             The dataset configuration.
         all_preds:
             Accumulator for extracted labels.
-        all_predicted_labels:
-            Accumulator for predicted labels.
         all_bpc_scores:
             Accumulator for BPC scores.
         failed_instances:
@@ -249,7 +243,6 @@ def _process_batch(
         for failed_instance in model_output.failed_instances:
             failed_instance["sample_index"] += offset
         all_preds.extend(extracted_labels)
-        all_predicted_labels.extend(model_output.predicted_labels or [])
 
     failed_instances.extend(model_output.failed_instances)
 
@@ -531,7 +524,6 @@ def generate_single_iteration(
         non_cached_dataset = dataset
 
     all_preds: list[str] = []
-    all_predicted_labels: list[object] = []
     all_bpc_scores: list[float] = []
     failed_instances: list["FailedInstance"] = []
 
@@ -553,7 +545,6 @@ def generate_single_iteration(
                 benchmark_config=benchmark_config,
                 dataset_config=dataset_config,
                 all_preds=all_preds,
-                all_predicted_labels=all_predicted_labels,
                 all_bpc_scores=all_bpc_scores,
                 failed_instances=failed_instances,
                 cache=cache,
@@ -572,7 +563,6 @@ def generate_single_iteration(
             dataset_config=dataset_config,
             cache=cache,
             all_preds=all_preds,
-            all_predicted_labels=all_predicted_labels,
             all_bpc_scores=all_bpc_scores,
             failed_instances=failed_instances,
         )
@@ -590,7 +580,6 @@ def generate_single_iteration(
         model=model,
         all_bpc_scores=all_bpc_scores,
         all_preds=all_preds,
-        all_predicted_labels=all_predicted_labels,
         ground_truth=ground_truth,
         failed_instances=failed_instances,
     )
@@ -603,7 +592,6 @@ def _process_cached_dataset(
     dataset_config: "DatasetConfig",
     cache: ModelCache,
     all_preds: list[str],
-    all_predicted_labels: list[object],
     all_bpc_scores: list[float],
     failed_instances: list["FailedInstance"],
 ) -> None:
@@ -622,8 +610,6 @@ def _process_cached_dataset(
             The model output cache.
         all_preds:
             Accumulator for extracted labels.
-        all_predicted_labels:
-            Accumulator for predicted labels.
         all_bpc_scores:
             Accumulator for BPC scores.
         failed_instances:
@@ -652,7 +638,6 @@ def _process_cached_dataset(
         for failed_instance in model_output.failed_instances:
             failed_instance["sample_index"] += offset
         all_preds.extend(extracted_labels)
-        all_predicted_labels.extend(model_output.predicted_labels or [])
 
     failed_instances.extend(model_output.failed_instances)
 
