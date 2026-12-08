@@ -428,7 +428,7 @@ class TestGroupResultsByModel:
             ([-60, -80, 101, None], [-60.0, -80.0]),
         ],
     )
-    def test_negative_mcc_and_invalid_iterations(
+    def test_bootstrap_interval_negative_mcc_and_invalid_iterations(
         self, raw: list, expected: list[float]
     ) -> None:
         """Retain valid negative MCC without allowing invalid iterations through.
@@ -456,7 +456,7 @@ class TestGroupResultsByModel:
         scores = group_results_by_model(results=[record])["org/model"]["angry-tweets"]
         assert scores[0][0] == expected
         assert scores[0][1] == -70.0
-        assert scores[0][2] == 10.0
+        assert scores[0][2] == pytest.approx(14.1421356237)
 
     def test_non_mcc_rejects_negative_and_out_of_range_scores(self) -> None:
         """Unsigned percentage metrics reject negative and over-100 samples."""

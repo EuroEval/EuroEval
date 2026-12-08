@@ -1335,6 +1335,10 @@ class Benchmarker:
                     model_id=model_config.model_id,
                     model_revision=model_config.revision,
                     model_param=model_config.param,
+                    bootstrap=(
+                        dataset_config.bootstrap_samples
+                        and dataset_config.task != SPEED
+                    ),
                 )
 
                 model_id_to_be_stored = model_config.model_id

@@ -525,7 +525,11 @@ def _build_model_row_data(
         main_score = scores[0][1]
         if not math.isnan(main_score):
             score_str = " / ".join(
-                f"{total_score:,.2f} ± {std_err:,.2f}"
+                (
+                    f"{total_score:,.2f} ± {std_err:,.2f}"
+                    if math.isfinite(std_err)
+                    else f"{total_score:,.2f}"
+                )
                 for _, total_score, std_err in scores
             )
         else:
@@ -598,7 +602,7 @@ def _build_model_row_data(
 
 
 def _format_rank_score(entry: object) -> str:
-    """Render a {"score", "ci_upper", ...} dict as "score +/- margin", or "-".
+    """Render both percentile endpoints for a rank score, or "-".
 
     Args:
         entry:
@@ -610,15 +614,18 @@ def _format_rank_score(entry: object) -> str:
     if not isinstance(entry, dict):
         return "-"
     score = entry.get("score", float("nan"))
+    ci_lower = entry.get("ci_lower", float("nan"))
     ci_upper = entry.get("ci_upper", float("nan"))
     if not (isinstance(score, (int, float)) and math.isfinite(score)):
         return "-"
-    margin = (
-        (ci_upper - score)
-        if isinstance(ci_upper, int | float) and math.isfinite(ci_upper)
-        else 0.0
-    )
-    return f"{score:.2f} \u00b1 {margin:.2f}"
+    if (
+        isinstance(ci_lower, int | float)
+        and math.isfinite(ci_lower)
+        and isinstance(ci_upper, int | float)
+        and math.isfinite(ci_upper)
+    ):
+        return f"{score:.2f} [{ci_lower:.2f}, {ci_upper:.2f}]"
+    return f"{score:.2f}"
 
 
 def _collect_orthogonal_scores(

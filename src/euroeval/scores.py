@@ -21,6 +21,7 @@ def log_scores(
     model_id: str,
     model_revision: str,
     model_param: str | None,
+    bootstrap: bool = True,
 ) -> "ScoreDict":
     """Log the scores.
 
@@ -38,11 +39,13 @@ def log_scores(
             The revision of the model.
         model_param:
             The model parameter, if any.
+        bootstrap:
+            Whether the iteration scores represent bootstrap replicates.
 
     Returns:
         A dictionary with keys 'raw_scores' and 'total', with 'raw_scores' being
         identical to `scores` and 'total' being a dictionary with the aggregated scores
-        (means and standard errors).
+        (means and 95% confidence-interval halfwidths).
     """
     if model_revision and model_revision != "main":
         model_id += f"@{model_revision}"
@@ -52,7 +55,9 @@ def log_scores(
     total_dict: dict[str, float] = dict()
     all_log_strs: list[str] = [f"Finished benchmarking {model_id} on {dataset_name}."]
     for metric in metrics:
-        test_score, test_se = aggregate_scores(scores=scores, metric=metric)
+        test_score, test_se = aggregate_scores(
+            scores=scores, metric=metric, bootstrap=bootstrap
+        )
         test_score, test_score_str = metric.postprocessing_fn(test_score)
         test_se, test_se_str = metric.postprocessing_fn(test_se)
         total_dict[f"test_{metric.name}"] = test_score
@@ -75,9 +80,9 @@ def log_scores(
 
 
 def aggregate_scores(
-    scores: c.Sequence["IterationScores"], metric: "Metric"
+    scores: c.Sequence["IterationScores"], metric: "Metric", bootstrap: bool = True
 ) -> tuple[float, float]:
-    """Helper function to compute the mean with confidence intervals.
+    """Compute the point mean and approximate normal bootstrap interval halfwidth.
 
     Args:
         scores:
@@ -85,6 +90,8 @@ def aggregate_scores(
             "<split>_<metric_name>", such as "val_f1", and values the metric values.
         metric:
             The metric, which is used to collect the correct metric from `scores`.
+        bootstrap:
+            Whether the iteration scores represent bootstrap replicates.
 
     Returns:
         A pair of floats, containing the score and the radius of its 95% confidence
@@ -103,9 +110,8 @@ def aggregate_scores(
         ]
         test_score = np.mean(test_scores).item()
 
-        if len(test_scores) > 1:
-            sample_std = np.std(test_scores, ddof=1)
-            test_se = (sample_std / np.sqrt(len(test_scores))).item()
+        if bootstrap and len(test_scores) > 1:
+            test_se = np.std(test_scores, ddof=1).item()
         else:
             test_se = np.nan
 
