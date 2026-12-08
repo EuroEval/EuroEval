@@ -25,7 +25,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   batch require text-based fallback.
 - Download only the configured pipeline file from Hugging Face, avoiding repository
   tree pagination and using the Hub SDK's transient download retries.
-- Count IFEval words using canonical word-token boundaries, excluding punctuation.
+- Use pinned ICU multilingual word segmentation for IFEval, retaining an explicitly
+  named canonical English compatibility mode.
 
 ## [v18.5.1] - 2026-12-02
 

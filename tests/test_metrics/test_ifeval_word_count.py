@@ -7,8 +7,17 @@ import pytest
 from datasets import Dataset
 
 from euroeval.data_models import BenchmarkConfig, DatasetConfig
+from euroeval.exceptions import InvalidBenchmark
 from euroeval.metrics.ifeval.constraints import check_number_words
 from euroeval.metrics.ifeval.metric import IFEvalInstructionAccuracy
+from euroeval.metrics.ifeval.word_counting import count_words
+
+
+def test_english_compatibility_mode_preserves_original_tokenizer() -> None:
+    """Canonical tokenizer counts and rejects non-English input."""
+    assert count_words("can't 3.14 nai\u0308ve", mode="ifeval_en") == 5
+    with pytest.raises(InvalidBenchmark):
+        count_words("你好", language="zh", mode="ifeval_en")
 
 
 @pytest.mark.parametrize(
@@ -79,6 +88,19 @@ def test_instruction_accuracy_rejects_empty_predictions(
         )
 
     assert result == 0.0
+
+
+def test_multilingual_word_count_uses_language_specific_segmentation() -> None:
+    """Language-specific segmentation counts dictionary-segmented text."""
+    assert count_words("你好，世界。", language="zh") == 2
+    assert count_words("私は学生です。", language="ja") == 4
+    assert count_words("ฉันรักภาษาไทย", language="th") == 4
+    assert count_words("L’été arrive.", language="fr") == 2
+    assert count_words("one-two") == 2
+    assert count_words("can't") == 1
+    assert count_words("3.14") == 1
+    assert count_words("nai\u0308ve") == 1
+    assert count_words("_ … 😀") == 0
 
 
 def test_number_words_counts_hyphenated_and_unicode_words() -> None:
