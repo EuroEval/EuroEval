@@ -20,6 +20,14 @@ from .base import Metric
 logger = logging.getLogger(__name__)
 
 
+class DetectorToken(t.TypedDict):
+    """Token-level output returned by LettuceDetect."""
+
+    token: str
+    pred: int
+    prob: float
+
+
 if t.TYPE_CHECKING:
     from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
@@ -42,7 +50,7 @@ class TokenHallucinationMetric(Metric):
 
     def __call__(
         self,
-        predictions: c.Iterable[dict[str, t.Any]],
+        predictions: c.Iterable[c.Mapping[str, object]],
         references: c.Sequence,
         dataset: "Dataset",
         dataset_config: "DatasetConfig",
@@ -196,7 +204,7 @@ def _hallucination_model_ids(
 
 def detect_hallucinations(
     dataset: Dataset,
-    predictions: c.Iterable[dict[str, t.Any]],
+    predictions: c.Iterable[c.Mapping[str, object]],
     model: str,
     device: Device,
     cache_dir: str,
@@ -252,10 +260,14 @@ def detect_hallucinations(
     hallucinated_tokens = 0
     total_tokens = 0
     skipped_samples = 0
+    special_tokens = set(tokenizer.all_special_tokens) - {tokenizer.unk_token}
 
     for prediction in predictions:
-        prompt = id_to_context[prediction["id"]]
-        predicted_text = prediction["prediction_text"]
+        prompt = id_to_context[str(prediction["id"])]
+        predicted_text = str(prediction["prediction_text"])
+
+        if not predicted_text.strip():
+            continue
 
         if _answer_too_long(
             answer=predicted_text, tokenizer=tokenizer, max_length=MAX_CONTEXT_LENGTH
@@ -263,9 +275,10 @@ def detect_hallucinations(
             skipped_samples += 1
             continue
 
-        predict_answer = detector.predict_prompt(prompt=prompt, answer=predicted_text)
+        predict_answer: list[DetectorToken] = detector.predict_prompt(
+            prompt=prompt, answer=predicted_text
+        )
 
-        special_tokens = set(tokenizer.all_special_tokens)
         for token in predict_answer:
             if token["token"] in special_tokens:
                 continue

@@ -19,7 +19,9 @@ including for empty answers, rather than answer content.
 
 Use the active detector tokenizer's `all_special_tokens` metadata to exclude
 matching records from both numerator and denominator. Preserve ordinary records,
-including unknown-token placeholders, as content. Retain the existing
+including unknown-token placeholders, as content: when the tokenizer declares its
+unknown token as special, exclude that token from the special-token filter because it
+represents answer content rather than inserted framing. Retain the existing
 `InvalidBenchmark` outcome when a cohort has no counted content tokens.
 
 ## Consequences
