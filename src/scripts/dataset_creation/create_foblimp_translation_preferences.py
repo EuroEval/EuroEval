@@ -15,7 +15,7 @@ else:
 
 SOURCE_DATASET = "jekunz/FoBLiMP"
 SOURCE_REVISION = "2a87620eacf2a7f007222d7ffad84919f4d62d57"
-TARGET_DATASET = "EuroEval/foblimp"
+TARGET_DATASET = "EuroEval/foblimp-translation-preference"
 DATASET_CARD = """---
 language:
 - fo

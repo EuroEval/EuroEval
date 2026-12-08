@@ -1038,7 +1038,7 @@ euroeval --model <model-id> --dataset ragtruth-fo
 
 ## Translation Preference
 
-### Unofficial: FoBlimp
+### Unofficial: FoBlimp Translation Preference
 
 [FoBlimp](https://huggingface.co/datasets/jekunz/FoBLiMP) is a Faroese benchmark of
 human-rated better and worse translations, released under CC BY-SA 4.0. It is described
@@ -1053,7 +1053,7 @@ independent observations.
 
 The grouped split has 64 training and 616 test examples, with no validation split. The
 requested 64-row training size is achieved without separating connected candidate groups.
-The dataset is unofficial, not bootstrapped, and supports generative models: base,
+The dataset is unofficial and supports generative models: base,
 instruction-tuned, and reasoning. Matthews correlation coefficient (MCC), ranging from
 -100% to +100%, is the primary metric; accuracy is secondary. This is source-unconditioned
 preference prediction, not translation generation and not a substitute for the original
@@ -1114,7 +1114,7 @@ When evaluating generative models, we use the following setup (see the
 You can evaluate this dataset directly as follows:
 
 ```bash
-euroeval --model <model-id> --dataset foblimp
+euroeval --model <model-id> --dataset foblimp-translation-preference
 ```
 
 ## Translation

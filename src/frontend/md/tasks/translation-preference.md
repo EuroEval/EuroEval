@@ -23,5 +23,5 @@ Accuracy, the proportion of pairs with the correct selection, is secondary.
 ## 🛠️ How to run
 
 ```bash
-euroeval --model <model-id> --dataset foblimp
+euroeval --model <model-id> --dataset foblimp-translation-preference
 ```
