@@ -9,6 +9,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Added the unofficial Faroese datasets `foblimp-translation-preference`, `fobcomp`,
+  and `foblimp-pairwise-linguistic-acceptability`.
 - Refreshed LiteLLM metadata for Gemini 4, Claude Mythos 5.2, DeepSeek V4-Pro,
   Mistral Large/Small 4 and hosted GLM/DeepSeek models, GPT-6 Rosalind, and the
   current Alexandra API models, preserving unpublished metadata as unknown.
@@ -19,6 +21,7 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Normalised boundary whitespace in predictions and references for text-to-text tasks.
+- Corrected the Faroese named-entity-recognition prompts.
 - Preserve reliable per-sample logprob label predictions when other samples in the
   batch require text-based fallback.
 - Download only the configured pipeline file from Hugging Face, avoiding repository
