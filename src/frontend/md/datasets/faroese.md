@@ -329,8 +329,8 @@ described in [Kunz, Debess, and Simonsen
 Merging for Adapting Small LLMs to Faroese*. The agreement subset inherits
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The upstream collection
 also credits [Scalvini et al. (2025)](https://aclanthology.org/2025.nodalida-1.62/)
-for its translation pairs; those pairs are excluded here. Accuracy is used as the
-evaluation metric.
+for its translation pairs; those pairs are excluded here. Matthews correlation
+coefficient (MCC) is the primary metric, with accuracy reported as a secondary metric.
 
 Here are three examples from the training split:
 
