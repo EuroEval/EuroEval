@@ -67,8 +67,11 @@ def _compute_final_scores(
             List of failed instances.
 
     Returns:
-        Dictionary of scores.
+        Dictionary of scores with legacy scoring-filtered 'failed_instances' and
+        unfiltered 'raw_failed_instances'. The raw key is present even when no
+        failures were observed.
     """
+    raw_failed_instances = list(failed_instances)
     if benchmark_config.use_bits_per_character:
         if all_bpc_scores:
             bpc_score = bpc_metric(
@@ -81,6 +84,7 @@ def _compute_final_scores(
             return {
                 bpc_metric.name: bpc_score if bpc_score is not None else float("inf"),
                 "failed_instances": failed_instances,
+                "raw_failed_instances": raw_failed_instances,
             }
         else:
             log_once(
@@ -88,7 +92,11 @@ def _compute_final_scores(
                 "Assigning infinite BPC (worst score).",
                 level=logging.WARNING,
             )
-            return {bpc_metric.name: float("inf"), "failed_instances": failed_instances}
+            return {
+                bpc_metric.name: float("inf"),
+                "failed_instances": failed_instances,
+                "raw_failed_instances": raw_failed_instances,
+            }
     else:
         # Filter failed instances to only genuine scoring failures
         failed_instances = [
@@ -103,7 +111,11 @@ def _compute_final_scores(
             dataset=dataset,
             benchmark_config=benchmark_config,
         )
-        return {**metrics_scores, "failed_instances": failed_instances}
+        return {
+            **metrics_scores,
+            "failed_instances": failed_instances,
+            "raw_failed_instances": raw_failed_instances,
+        }
 
 
 def _labels_match(predicted: object, gold: object) -> bool:
