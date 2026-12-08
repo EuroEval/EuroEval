@@ -19,8 +19,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Corrected the Faroese named-entity-recognition prompts.
-- Ask Faroese reading-comprehension prompts for the shortest answer span without a
-  three-word limit.
+- Encourage brief answers in reading-comprehension prompts across all languages
+  without imposing a three-word limit.
 - Preserve reliable per-sample logprob label predictions when other samples in the
   batch require text-based fallback.
 - Download only the configured pipeline file from Hugging Face, avoiding repository
