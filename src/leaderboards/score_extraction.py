@@ -562,12 +562,14 @@ def group_results_by_model(
             )
             raw_scores = [score * scale_factor for score in raw_scores]
 
-            if (
-                len(raw_scores) > 1
-                and bootstrap_eligibility.get(dataset, False)
-                and metric not in {"speed", "speed_short"}
-            ):
-                std_err = statistics.stdev(raw_scores)
+            if len(raw_scores) > 1 and metric not in {"speed", "speed_short"}:
+                sample_sd = statistics.stdev(raw_scores)
+                if bootstrap_eligibility.get(dataset, False):
+                    std_err = sample_sd
+                elif task == "european-values":
+                    std_err = sample_sd / math.sqrt(len(raw_scores))
+                else:
+                    std_err = float("nan")
             else:
                 std_err = float("nan")
 

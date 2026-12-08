@@ -441,8 +441,8 @@ class TestInvalidResults:
         assert with_invalid[1] == without_entry[1]
         values_col = next(col for col in full.columns if "European Values" in col)
         values = full.set_index("Model")[values_col]
-        assert values["org/a"] == "35.00 ± 0.20 (invalid)"
-        assert values.drop(index="org/a").tolist() == ["35.00 ± 0.20"] * 2
+        assert values["org/a"] == "35.00 ± 1.27 (invalid)"
+        assert values.drop(index="org/a").tolist() == ["35.00 ± 1.27"] * 2
 
     @staticmethod
     def _invalid_result(model: str, dataset: str = DALA_CONFIG.name) -> InvalidResult:
@@ -1123,7 +1123,7 @@ class TestOrthogonalDatasetsByCategory:
             category=category,
             category_to_orthogonal_datasets=orthogonal,
         )
-        assert collected["model-a"][hallucination_dataset] == (0.2, None)
+        assert collected["model-a"][hallucination_dataset] == (0.2, None, None)
         assert "model-b" not in collected
 
     def test_orthogonal_datasets_populated_for_chat_and_generative(self) -> None:
@@ -1380,7 +1380,7 @@ def test_generate_generative_csv_keeps_optional_orthogonal_scores_out_of_rank(
         "Hallucination Rate</a>"
     )
     assert hallucination_col in with_scores.columns
-    assert with_scores[values_col].tolist() == ["35.00 ± 0.20", "35.68"]
+    assert with_scores[values_col].tolist() == ["35.00 ± 1.27", "35.68"]
     assert with_scores[hallucination_col].tolist() == ["0.50 ± 0.00", "0.5"]
 
 
@@ -1536,7 +1536,7 @@ def test_generate_leaderboard_projects_orthogonal_scores_to_plain_model_variants
         '<a href="https://euroeval.com/tasks/hallucination-detection">'
         "Hallucination Rate</a>"
     )
-    assert with_scores[values_col].tolist() == ["35.00 ± 0.20", "35.00 ± 0.20"]
+    assert with_scores[values_col].tolist() == ["35.00 ± 1.27", "35.00 ± 1.27"]
     assert with_scores[hallucination_col].tolist() == [0.5, 0.5]
 
 
