@@ -5,6 +5,7 @@ import logging
 import typing as t
 from pathlib import Path
 
+from ...exceptions import InvalidBenchmark
 from ...logging_utils import log_once
 from ...nltk_utils import ensure_nltk_packages
 from ..base import Metric
@@ -14,7 +15,7 @@ from .word_counting import WordCountMode
 if t.TYPE_CHECKING:
     from datasets.arrow_dataset import Dataset
 
-    from ..data_models import BenchmarkConfig, DatasetConfig
+    from ...data_models import BenchmarkConfig, DatasetConfig
 
 logger = logging.getLogger(__name__)
 
@@ -25,11 +26,16 @@ class IFEvalInstructionAccuracy(Metric):
     def __init__(self, *, word_count_mode: WordCountMode = "multilingual") -> None:
         """Initialise the metric with a word-count convention.
 
+        Args:
+            word_count_mode: Word-counting convention to apply.
+
         Raises:
-            ValueError: If the word-count mode is invalid.
+            InvalidBenchmark: If the word-count mode is invalid.
         """
         if word_count_mode not in ("multilingual", "ifeval_en"):
-            raise ValueError(f"Unknown IFEval word-count mode: {word_count_mode!r}.")
+            raise InvalidBenchmark(
+                f"Unknown IFEval word-count mode: {word_count_mode!r}."
+            )
         self.word_count_mode = word_count_mode
         self.downloaded_nltk = False
         name = (
@@ -65,7 +71,20 @@ class IFEvalInstructionAccuracy(Metric):
 
         Returns:
             The instruction-level accuracy.
+
+        Raises:
+            InvalidBenchmark: If the English compatibility mode is used with a
+                non-English dataset.
         """
+        language = dataset_config.main_language
+        if isinstance(language, tuple):
+            language = language[1]
+        if (
+            self.word_count_mode == "ifeval_en"
+            and language.code.split("-")[0].lower() != "en"
+        ):
+            raise InvalidBenchmark("The ifeval_en word-count mode requires English.")
+
         if not self.downloaded_nltk:
             ensure_nltk_packages(Path(benchmark_config.cache_dir))
             self.downloaded_nltk = True
@@ -98,12 +117,8 @@ class IFEvalInstructionAccuracy(Metric):
 
                 constraint_function = ALL_CONSTRAINTS[instruction_id]
                 constraint_kwargs = dict(kwargs)
-                if "number_words" in instruction_id:
-                    language = dataset_config.main_language
-                    if isinstance(language, tuple):
-                        language = language[1]
-                    constraint_kwargs["word_count_language"] = language.code
-                    constraint_kwargs["word_count_mode"] = self.word_count_mode
+                constraint_kwargs["word_count_language"] = language.code
+                constraint_kwargs["word_count_mode"] = self.word_count_mode
                 is_following = constraint_function(response, **constraint_kwargs)
                 results.append(is_following)
 
