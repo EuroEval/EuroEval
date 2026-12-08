@@ -1063,23 +1063,24 @@ perplexity evaluation. The translation pairs originate from
 Three examples from the training split:
 
 ```json
-[
-  {
-    "pair_id": 9,
-    "text": "Hvør týðing er best? Vel tað alternativið, sum er best týtt.\na. \"Eg haldi, at tey fara helst at vera sera varin í framtíðini.\"\nb. ðað er ikki vist, at tey fóru at vera varin, tá ið tey fóru víðari.",
-    "label": "a"
-  },
-  {
-    "pair_id": 10,
-    "text": "Hvør týðing er best? Vel tað alternativið, sum er best týtt.\na. ðað er ikki vist, at tey fóru at vera varin, tá ið tey fóru víðari.\nb. Eg haldi, at tey fara at vera sera varin framyvir.",
-    "label": "b"
-  },
-  {
-    "pair_id": 11,
-    "text": "Hvør týðing er best? Vel tað alternativið, sum er best týtt.\na. Eg haldi, at tey fara helst at vera sera varin framyvir.\nb. ðað er ikki vist, at tey fóru at vera varin, tá ið tey fóru víðari.",
-    "label": "a"
-  }
-]
+{
+  "text": "Hvør týðing er best? Vel tað alternativið, sum er best týtt.\na. \"Eg haldi, at tey fara helst at vera sera varin í framtíðini.\"\nb. ðað er ikki vist, at tey fóru at vera varin, tá ið tey fóru víðari.",
+  "label": "a"
+}
+```
+
+```json
+{
+  "text": "Hvør týðing er best? Vel tað alternativið, sum er best týtt.\na. ðað er ikki vist, at tey fóru at vera varin, tá ið tey fóru víðari.\nb. Eg haldi, at tey fara at vera sera varin framyvir.",
+  "label": "b"
+}
+```
+
+```json
+{
+  "text": "Hvør týðing er best? Vel tað alternativið, sum er best týtt.\na. Eg haldi, at tey fara helst at vera sera varin framyvir.\nb. ðað er ikki vist, at tey fóru at vera varin, tá ið tey fóru víðari.",
+  "label": "a"
+}
 ```
 
 When evaluating generative models, we use the following setup (see the
