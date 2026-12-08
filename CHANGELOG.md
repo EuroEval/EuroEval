@@ -20,6 +20,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Count every generation parser/extraction failure, including failures with correct
+  fallback predictions.
 - Align dataset row metadata with fresh-then-cached prediction and reference order
   during scoring on partial cache hits.
 - Exclude tokenizer-declared special tokens from hallucination-rate accounting.
@@ -34,6 +36,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   batch require text-based fallback.
 - Download only the configured pipeline file from Hugging Face, avoiding repository
   tree pagination and using the Hub SDK's transient download retries.
+- Use pinned ICU multilingual word segmentation for IFEval, retaining an explicitly
+  named canonical English compatibility mode.
 - Clarify that few-shot length thresholds count characters, not tokenizer tokens.
 - Validate logic-puzzle house identities and attribute rows while preserving partial
   cell credit and scoring malformed predictions as incorrect.
