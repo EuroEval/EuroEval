@@ -3,14 +3,16 @@
 import copy
 import json
 import typing as t
-from collections.abc import Sequence
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from unittest.mock import create_autospec
 
 import pytest
+import torch
 from datasets import Dataset
+from evaluate import EvaluationModule
+from sklearn.metrics import accuracy_score
 
 from euroeval.benchmark_modules import BenchmarkModule
 from euroeval.data_models import (
@@ -23,8 +25,7 @@ from euroeval.data_models import (
 from euroeval.dataset_configs.faroese import FOSENT_CONFIG
 from euroeval.enums import BatchingPreference, InferenceBackend, ModelType
 from euroeval.generation import generate_single_iteration
-from euroeval.languages import DANISH
-from euroeval.metrics.base import Metric
+from euroeval.metrics import accuracy_metric
 from euroeval.model_cache import ModelCache
 from euroeval.scores import log_scores
 from euroeval.task_group_utils import sequence_classification
@@ -50,7 +51,7 @@ def test_historical_records_keep_raw_failure_diagnostics_absent(tmp_path: Path) 
                     "failed_instances": [{"sample_index": 1, "error": "legacy"}],
                 }
             ],
-            "total": {"num_failed_instances": 1},
+            "total": {"test_accuracy": 50.0, "num_failed_instances": 1.0},
         },
         "num_model_parameters": 0,
         "max_sequence_length": 0,
@@ -67,14 +68,34 @@ def test_historical_records_keep_raw_failure_diagnostics_absent(tmp_path: Path) 
     restored = BenchmarkResult.from_jsonl(results_path=path)
 
     assert len(restored) == 1
-    historical_scores = t.cast(
-        dict[str, object], t.cast(dict[str, object], restored[0].results)["raw"]
-    )
-    assert "raw_failed_instances" not in historical_scores
+    historical_scores = t.cast(list[IterationScores], restored[0].results["raw"])
+    assert "raw_failed_instances" not in historical_scores[0]
+    exported_path = tmp_path / "historical-export.jsonl"
+    restored[0].append_to_results(results_path=exported_path)
+    exported_record = BenchmarkResult.from_jsonl(results_path=exported_path)[0]
+    exported_raw = t.cast(list[IterationScores], exported_record.results["raw"])
+    assert "raw_failed_instances" not in exported_raw[0]
+    exported_total = t.cast(dict[str, float], exported_record.results["total"])
+    assert exported_total["num_failed_instances"] == 1.0
 
 
+@pytest.mark.parametrize(
+    (
+        "valid_outputs",
+        "expected_accuracy",
+        "expected_raw_indices",
+        "expected_failed_indices",
+    ),
+    [(False, 0.5, [0, 1], [1]), (True, 1.0, [], [])],
+    ids=["correct-and-incorrect-fallbacks", "valid-answers"],
+)
 def test_iteration_preserves_raw_parser_failures_through_export(
-    tmp_path: Path, model_config: ModelConfig
+    tmp_path: Path,
+    model_config: ModelConfig,
+    valid_outputs: bool,
+    expected_accuracy: float,
+    expected_raw_indices: list[int],
+    expected_failed_indices: list[int],
 ) -> None:
     """Preserve parser failures even when fallback prediction matches the gold label.
 
@@ -83,9 +104,17 @@ def test_iteration_preserves_raw_parser_failures_through_export(
             Temporary location for cache and exported records.
         model_config:
             Offline model configuration fixture.
+        valid_outputs:
+            Whether the model returns valid labels instead of empty outputs.
+        expected_accuracy:
+            Accuracy implied by the supplied answers and gold labels.
+        expected_raw_indices:
+            Samples whose outputs cannot be parsed.
+        expected_failed_indices:
+            Samples whose parsing failures also produce incorrect fallback labels.
     """
     dataset, dataset_config, benchmark_config, model, cache = _evaluation_setup(
-        tmp_path=tmp_path, model_config=model_config
+        tmp_path=tmp_path, model_config=model_config, valid_outputs=valid_outputs
     )
     scores = generate_single_iteration(
         dataset=dataset,
@@ -95,12 +124,15 @@ def test_iteration_preserves_raw_parser_failures_through_export(
         cache=cache,
     )
 
-    assert scores["accuracy"] == pytest.approx(0.5)
+    assert scores["accuracy"] == pytest.approx(expected_accuracy)
     legacy_failures = t.cast(list[FailedInstance], scores["failed_instances"])
-    assert [failure["sample_index"] for failure in legacy_failures] == [1]
+    assert [
+        failure["sample_index"] for failure in legacy_failures
+    ] == expected_failed_indices
     assert "raw_failed_instances" in scores
     raw_failures = t.cast(list[FailedInstance], scores["raw_failed_instances"])
-    assert [failure["sample_index"] for failure in raw_failures] == [0, 1]
+    assert [failure["sample_index"] for failure in raw_failures] == expected_raw_indices
+    assert all(failure["error"] for failure in raw_failures)
 
     result_scores = log_scores(
         dataset_name=dataset_config.name,
@@ -111,7 +143,8 @@ def test_iteration_preserves_raw_parser_failures_through_export(
         model_param=model_config.param,
     )
     total_scores = t.cast(dict[str, float], result_scores["total"])
-    assert total_scores["num_failed_instances"] == 1
+    assert total_scores["num_failed_instances"] == len(expected_failed_indices)
+    assert total_scores["test_accuracy"] == pytest.approx(100 * expected_accuracy)
     result = BenchmarkResult(
         dataset=dataset_config.name,
         task=dataset_config.task.name,
@@ -129,16 +162,19 @@ def test_iteration_preserves_raw_parser_failures_through_export(
     )
     exported = result.to_eee_dict()
     evaluations = t.cast(list[dict[str, object]], exported["evaluation_results"])
+    assert len(evaluations) == 1
     evaluation = evaluations[0]
+    assert evaluation["evaluation_name"] == "test_accuracy"
     score_details = t.cast(dict[str, object], evaluation["score_details"])
     details = t.cast(dict[str, str], score_details["details"])
-    assert details["num_failed_instances"] == "1.0"
+    assert float(details["num_failed_instances"]) == len(expected_failed_indices)
+    assert score_details["score"] == pytest.approx(100 * expected_accuracy)
     eval_library = t.cast(dict[str, object], exported["eval_library"])
     additional_details = t.cast(dict[str, str], eval_library["additional_details"])
     encoded_raw = json.loads(additional_details["raw_results"])
     assert isinstance(encoded_raw, list)
     exported_failures = encoded_raw[0]["raw_failed_instances"]
-    assert [failure["sample_index"] for failure in exported_failures] == [0, 1]
+    assert exported_failures == raw_failures
     path = tmp_path / "results.jsonl"
     result.append_to_results(results_path=path)
     restored = BenchmarkResult.from_jsonl(results_path=path)
@@ -149,11 +185,11 @@ def test_iteration_preserves_raw_parser_failures_through_export(
     restored_failures = t.cast(
         list[FailedInstance], restored_scores["raw_failed_instances"]
     )
-    assert [failure["sample_index"] for failure in restored_failures] == [0, 1]
+    assert restored_failures == raw_failures
 
 
 def _evaluation_setup(
-    tmp_path: Path, model_config: ModelConfig
+    tmp_path: Path, model_config: ModelConfig, valid_outputs: bool = False
 ) -> tuple[Dataset, DatasetConfig, BenchmarkConfig, BenchmarkModule, ModelCache]:
     """Build a real classification evaluation with inference isolated at the model.
 
@@ -162,12 +198,20 @@ def _evaluation_setup(
             Directory for the generated-output cache.
         model_config:
             Offline model configuration supplied by the test fixture.
+        valid_outputs:
+            Whether inference produces the declared positive and negative labels.
 
     Returns:
         The dataset, dataset configuration, benchmark configuration, model, and cache.
     """
     dataset_config = copy.copy(FOSENT_CONFIG)
-    dataset_config.task = replace(FOSENT_CONFIG.task, metrics=[AccuracyMetric()])
+    metric = copy.copy(accuracy_metric)
+    metric_backend = create_autospec(EvaluationModule, instance=True)
+    metric_backend.compute.side_effect = lambda *, predictions, references: {
+        "accuracy": accuracy_score(y_true=references, y_pred=predictions)
+    }
+    metric.metric = metric_backend
+    dataset_config.task = replace(FOSENT_CONFIG.task, metrics=[metric])
     dataset_config.allow_invalid_model_outputs = True
     dataset_config.bootstrap_samples = True
     dataset = Dataset.from_dict(
@@ -179,7 +223,7 @@ def _evaluation_setup(
     )
     benchmark_config = BenchmarkConfig(
         datasets=[dataset_config],
-        languages=[DANISH],
+        languages=list(dataset_config.languages),
         finetuning_batch_size=1,
         raise_errors=False,
         cache_dir=str(tmp_path),
@@ -188,7 +232,7 @@ def _evaluation_setup(
         api_version=None,
         progress_bar=False,
         save_results=False,
-        device=__import__("torch").device("cpu"),
+        device=torch.device("cpu"),
         trust_remote_code=False,
         clear_model_cache=False,
         evaluate_test_split=False,
@@ -216,7 +260,15 @@ def _evaluation_setup(
     model.model_config = real_model_config
     model.batching_preference = BatchingPreference.ALL_AT_ONCE
     model.generate.side_effect = lambda inputs, **kwargs: GenerativeModelOutput(
-        sequences=[""] * len(inputs["text"]), scores=None
+        sequences=(
+            [
+                dataset_config.prompt_label_mapping[label]
+                for label in ["positive", "negative"]
+            ]
+            if valid_outputs
+            else [""] * len(inputs["text"])
+        ),
+        scores=None,
     )
     model.extract_labels_from_generation = partial(
         sequence_classification.extract_labels_from_generation,
@@ -236,41 +288,3 @@ def _evaluation_setup(
         indent_json_when_saving=False,
     )
     return dataset, dataset_config, benchmark_config, model, cache
-
-
-class AccuracyMetric(Metric):
-    """Compute classification accuracy without external metric downloads."""
-
-    def __init__(self) -> None:
-        """Initialise the named accuracy metric."""
-        super().__init__(name="accuracy", pretty_name="Accuracy")
-
-    def __call__(
-        self,
-        predictions: Sequence,
-        references: Sequence,
-        dataset: Dataset,
-        dataset_config: DatasetConfig,
-        benchmark_config: BenchmarkConfig,
-    ) -> float:
-        """Return the fraction of predictions that match their references.
-
-        Args:
-            predictions:
-                Predicted class identifiers.
-            references:
-                Gold class identifiers.
-            dataset:
-                Dataset being evaluated.
-            dataset_config:
-                Classification dataset configuration.
-            benchmark_config:
-                Benchmark configuration.
-
-        Returns:
-            The accuracy as a fraction.
-        """
-        return sum(
-            prediction == reference
-            for prediction, reference in zip(predictions, references, strict=True)
-        ) / len(references)

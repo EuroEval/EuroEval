@@ -67,7 +67,7 @@ def _compute_final_scores(
             List of failed instances.
 
     Returns:
-        Dictionary of scores with legacy scoring-filtered 'failed_instances' and
+        Dictionary of scores with legacy 'failed_instances' and
         unfiltered 'raw_failed_instances'. The raw key is present even when no
         failures were observed.
     """
@@ -570,9 +570,10 @@ def generate_single_iteration(
 
     Returns:
         A dictionary of scores with 'failed_instances' containing legacy scored
-        failures and 'raw_failed_instances' containing every parser failure observed
-        before scoring filters. In BPC mode, 'failed_instances' retains its legacy
-        unfiltered meaning; 'raw_failed_instances' records the same observed failures.
+        failures and 'raw_failed_instances' containing every parser/extraction failure
+        observed before scoring filters. In BPC mode, 'failed_instances' retains its
+        legacy unfiltered meaning; 'raw_failed_instances' records the same failures.
+        Older saved iterations may omit the raw key; absence does not imply zero.
     """
     cache.load()
 
