@@ -104,8 +104,7 @@ def aggregate_scores(
         test_score = np.mean(test_scores).item()
 
         if len(test_scores) > 1:
-            sample_std = np.std(test_scores, ddof=1)
-            test_se = (sample_std / np.sqrt(len(test_scores))).item()
+            test_se = np.std(test_scores, ddof=1).item()
         else:
             test_se = np.nan
 
