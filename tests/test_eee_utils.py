@@ -117,6 +117,16 @@ class TestEeeUtils:
         ("metric_name", "score", "expected_config"),
         [
             (
+                "test_accuracy",
+                42.5,
+                {
+                    "lower_is_better": False,
+                    "score_type": "continuous",
+                    "min_score": 0,
+                    "max_score": 100,
+                },
+            ),
+            (
                 "hallucination_rate",
                 12.5,
                 {
@@ -151,7 +161,16 @@ class TestEeeUtils:
     def test_metric_metadata(
         self, metric_name: str, score: float, expected_config: dict[str, object]
     ) -> None:
-        """Export lower-is-better metrics with their appropriate score ranges."""
+        """Export metric directions and ranges without changing stored scores.
+
+        Args:
+            metric_name:
+                The metric key stored in the benchmark result.
+            score:
+                The stored score to preserve through export and import.
+            expected_config:
+                The metric direction, score type and bounds required by EEE.
+        """
         result = BenchmarkResult(
             dataset="metric-metadata",
             model="some-model",
@@ -188,6 +207,7 @@ class TestEeeUtils:
         total = t.cast(dict[str, float], restored.results["total"])
         assert total[metric_name] == score
         assert total[f"{metric_name}_se"] == 1.5
+        assert restored.results["raw"] == result.results["raw"]
 
     def test_older_eee_records_without_provenance_remain_readable(
         self, benchmark_result: BenchmarkResult
