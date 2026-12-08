@@ -20,6 +20,7 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Normalised boundary whitespace in predictions and references for text-to-text tasks.
 - Corrected the Faroese named-entity-recognition prompts.
 - Preserve reliable per-sample logprob label predictions when other samples in the
   batch require text-based fallback.
