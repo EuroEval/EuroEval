@@ -1085,6 +1085,25 @@ def test_manual_stored_choice_retains_canonical_bytes(tmp_path: Path) -> None:
     assert not any(path.startswith("_history/") for path in api.objects)
 
 
+def test_metadata_enrichment_accepts_equivalent_remote_json_encoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Equivalent source and canonical JSON bytes do not block enrichment."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    publisher, api = _publisher(tmp_path)
+    source = _record()
+    record = json.loads(source)
+    record["model_info"]["additional_details"] = {"open": True}
+    candidate = json.dumps(record).encode()
+    identity = identity_from_eee_record(record)
+    path = identity_to_path(identity).as_posix()
+    api.objects[path] = json.dumps(json.loads(source), indent=2).encode()
+
+    with publisher.session() as session:
+        assert session.publish(records=[candidate], sources={identity: source}) == 1
+    assert api.objects[path] == candidate
+
+
 def test_metadata_source_race_does_not_cache_false_receipt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
