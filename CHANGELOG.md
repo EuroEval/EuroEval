@@ -18,6 +18,7 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Exclude tokenizer-declared special tokens from hallucination-rate accounting.
 - Corrected the Faroese named-entity-recognition prompts.
 - Preserve reliable per-sample logprob label predictions when other samples in the
   batch require text-based fallback.

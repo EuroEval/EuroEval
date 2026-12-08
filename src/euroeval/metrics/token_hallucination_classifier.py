@@ -221,7 +221,8 @@ def detect_hallucinations(
             directory that ``download`` populates is what enables offline runs.
 
     Returns:
-        A hallucination rate (hallucinated_tokens/total_tokens).
+        A hallucination rate over answer content tokens; tokenizer special tokens are
+        excluded from both the numerator and denominator.
 
     Raises:
         InvalidBenchmark:
@@ -264,7 +265,10 @@ def detect_hallucinations(
 
         predict_answer = detector.predict_prompt(prompt=prompt, answer=predicted_text)
 
+        special_tokens = set(tokenizer.all_special_tokens)
         for token in predict_answer:
+            if token["token"] in special_tokens:
+                continue
             hallucinated_tokens += token["pred"]
             total_tokens += 1
 
