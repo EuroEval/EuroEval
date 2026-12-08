@@ -20,6 +20,7 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Exclude tokenizer-declared special tokens from hallucination-rate accounting.
 - Export hallucination rate and bits-per-character metadata with lower-is-better
   direction and correct score ranges.
 - Tool-calling accuracy now rejects arguments not present in the reference and checks
