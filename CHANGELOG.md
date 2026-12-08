@@ -20,6 +20,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Tool-calling accuracy now rejects arguments not present in the reference and checks
+  supplied optional argument values.
 - Match generated named entities only to complete, contiguous token spans.
 - Normalised boundary whitespace in predictions and references for text-to-text tasks.
 - Corrected the Faroese named-entity-recognition prompts.
