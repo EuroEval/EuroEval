@@ -1153,9 +1153,11 @@ class PublicationSession:
                     raise PublicationError(f"Invalid stored conflict choice for {path}")
                 writes.append((path, candidate, current))
                 continue
+            source = (sources or {}).get(identity)
             if (
                 is_metadata_only_transform(current_record, record)
-                and (sources or {}).get(identity) != current
+                and source != current
+                and (source is None or _decode_record(source, path) != current_record)
             ):
                 raise PublicationError(
                     f"Unresolved metadata transformation without exact source at {path}"
