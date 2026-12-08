@@ -6,7 +6,7 @@ import sys
 import typing as t
 from pathlib import Path
 
-from datasets import Dataset
+from datasets import Dataset, concatenate_datasets
 from tqdm.auto import tqdm
 
 from .enums import BatchingPreference, TaskGroup
@@ -622,10 +622,19 @@ def generate_single_iteration(
         non_cached_dataset=non_cached_dataset, cached_dataset=cached_dataset
     )
 
+    # Outputs and references are in fresh-then-cached order, so align row metadata
+    # (e.g. tool-calling function schemas) in the same order before scoring.
+    if len(cached_dataset) == 0:
+        scoring_dataset = non_cached_dataset
+    elif len(non_cached_dataset) == 0:
+        scoring_dataset = cached_dataset
+    else:
+        scoring_dataset = concatenate_datasets([non_cached_dataset, cached_dataset])
+
     # Compute and return final scores
     return _compute_final_scores(
         benchmark_config=benchmark_config,
-        dataset=dataset,
+        dataset=scoring_dataset,
         dataset_config=dataset_config,
         model=model,
         all_bpc_scores=all_bpc_scores,

@@ -2,6 +2,7 @@
 
 import copy
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -101,6 +102,103 @@ def model_config_mock(tmp_path: Path) -> MagicMock:
     cfg.model_id = "fake-model"
     cfg.model_cache_dir = str(tmp_path)
     return cfg
+
+
+@pytest.mark.parametrize(
+    ("cached_texts", "expected_order"),
+    [
+        ({"cached-a", "cached-c"}, [1, 0, 2]),
+        (set(), [0, 1, 2]),
+        ({"cached-a", "fresh-b", "cached-c"}, [0, 1, 2]),
+    ],
+    ids=["partial cache hit", "all fresh", "all cached"],
+)
+def test_generate_single_iteration_aligns_dataset_metadata(
+    dataset_config: MagicMock,
+    benchmark_config: MagicMock,
+    cached_texts: set[str],
+    expected_order: list[int],
+) -> None:
+    """Dataset metadata passed to compute_metrics matches fresh-then-cached order.
+
+    Args:
+        dataset_config:
+            Dataset configuration exercised by the test.
+        benchmark_config:
+            Benchmark configuration exercised by the test.
+        cached_texts:
+            Prompt texts treated as cache hits in this test case.
+        expected_order:
+            Expected row-index order seen by `compute_metrics`.
+    """
+    dataset_config = copy.copy(dataset_config)
+    benchmark_config = copy.copy(benchmark_config)
+    dataset_config.prompt_label_mapping = {}
+    dataset_config.bootstrap_samples = True
+    benchmark_config.progress_bar = False
+    benchmark_config.use_bits_per_character = False
+    benchmark_config.debug = False
+
+    texts = ["cached-a", "fresh-b", "cached-c"]
+    labels = ["la", "lb", "lc"]
+    functions = ["schema-a", "schema-b", "schema-c"]
+    ds = Dataset.from_dict({"text": texts, "label": labels, "function": functions})
+
+    model = MagicMock()
+    model.batching_preference = BatchingPreference.ALL_AT_ONCE
+    model.generate.side_effect = lambda inputs: GenerativeModelOutput(
+        sequences=[f"pred-{text}" for text in inputs["text"]]
+    )
+    model.extract_labels_from_generation.side_effect = lambda **kwargs: list(
+        kwargs["model_output"].sequences
+    )
+    captured: dict[str, list[str]] = {}
+
+    def fake_compute_metrics(
+        model_outputs_and_labels: tuple[list[str], list[str]],
+        dataset: Dataset,
+        benchmark_config: MagicMock,
+    ) -> dict[str, float]:
+        """Record predictions, references, and metadata passed to metric scoring.
+
+        Args:
+            model_outputs_and_labels:
+                Tuple of predicted and reference label sequences.
+            dataset:
+                Dataset passed alongside predictions and references.
+            benchmark_config:
+                Benchmark configuration passed to `compute_metrics`.
+
+        Returns:
+            Dummy metric score dictionary.
+        """
+        del benchmark_config
+        captured["preds"] = list(model_outputs_and_labels[0])
+        captured["refs"] = list(model_outputs_and_labels[1])
+        captured["functions"] = list(dataset["function"])
+        return {"tool_calling_accuracy": 1.0}
+
+    model.compute_metrics.side_effect = fake_compute_metrics
+
+    cached_entries = {
+        text: SimpleNamespace(sequence=f"pred-{text}", scores=None, bpc_score=None)
+        for text in cached_texts
+    }
+    cache = MagicMock()
+    cache.__contains__.side_effect = lambda key: key in cached_entries
+    cache.__getitem__.side_effect = lambda key: cached_entries[key]
+
+    generate_single_iteration(
+        dataset=ds,
+        model=model,
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+        cache=cache,
+    )
+
+    assert captured["preds"] == [f"pred-{texts[i]}" for i in expected_order]
+    assert captured["refs"] == [labels[i] for i in expected_order]
+    assert captured["functions"] == [functions[i] for i in expected_order]
 
 
 @pytest.mark.parametrize("progress_bar", [True, False])
