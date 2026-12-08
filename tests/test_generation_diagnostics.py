@@ -32,61 +32,9 @@ from euroeval.task_group_utils import sequence_classification
 from euroeval.types import FailedInstance, IterationScores
 
 
-def test_historical_records_keep_raw_failure_diagnostics_absent(tmp_path: Path) -> None:
-    """Do not infer raw failures when loading older records without that field.
-
-    Args:
-        tmp_path:
-            Temporary location for the historical JSONL record.
-    """
-    record = {
-        "dataset": "historical",
-        "task": "sentiment-classification",
-        "languages": ["fo"],
-        "model": "historical-model",
-        "results": {
-            "raw": [
-                {
-                    "accuracy": 0.5,
-                    "failed_instances": [{"sample_index": 1, "error": "legacy"}],
-                }
-            ],
-            "total": {"test_accuracy": 50.0, "num_failed_instances": 1.0},
-        },
-        "num_model_parameters": 0,
-        "max_sequence_length": 0,
-        "vocabulary_size": 0,
-        "merge": False,
-        "generative": True,
-        "generative_type": None,
-        "few_shot": False,
-        "validation_split": False,
-    }
-    path = tmp_path / "historical.jsonl"
-    path.write_text(json.dumps(record) + "\n", encoding="utf-8")
-
-    restored = BenchmarkResult.from_jsonl(results_path=path)
-
-    assert len(restored) == 1
-    historical_scores = t.cast(list[IterationScores], restored[0].results["raw"])
-    assert "raw_failed_instances" not in historical_scores[0]
-    exported_path = tmp_path / "historical-export.jsonl"
-    restored[0].append_to_results(results_path=exported_path)
-    exported_record = BenchmarkResult.from_jsonl(results_path=exported_path)[0]
-    exported_raw = t.cast(list[IterationScores], exported_record.results["raw"])
-    assert "raw_failed_instances" not in exported_raw[0]
-    exported_total = t.cast(dict[str, float], exported_record.results["total"])
-    assert exported_total["num_failed_instances"] == 1.0
-
-
 @pytest.mark.parametrize(
-    (
-        "valid_outputs",
-        "expected_accuracy",
-        "expected_raw_indices",
-        "expected_failed_indices",
-    ),
-    [(False, 0.5, [0, 1], [1]), (True, 1.0, [], [])],
+    ("valid_outputs", "expected_accuracy", "expected_failed_indices"),
+    [(False, 0.5, [0, 1]), (True, 1.0, [])],
     ids=["correct-and-incorrect-fallbacks", "valid-answers"],
 )
 def test_iteration_preserves_raw_parser_failures_through_export(
@@ -94,7 +42,6 @@ def test_iteration_preserves_raw_parser_failures_through_export(
     model_config: ModelConfig,
     valid_outputs: bool,
     expected_accuracy: float,
-    expected_raw_indices: list[int],
     expected_failed_indices: list[int],
 ) -> None:
     """Preserve parser failures even when fallback prediction matches the gold label.
@@ -108,10 +55,8 @@ def test_iteration_preserves_raw_parser_failures_through_export(
             Whether the model returns valid labels instead of empty outputs.
         expected_accuracy:
             Accuracy implied by the supplied answers and gold labels.
-        expected_raw_indices:
-            Samples whose outputs cannot be parsed.
         expected_failed_indices:
-            Samples whose parsing failures also produce incorrect fallback labels.
+            Samples whose outputs cannot be parsed.
     """
     dataset, dataset_config, benchmark_config, model, cache = _evaluation_setup(
         tmp_path=tmp_path, model_config=model_config, valid_outputs=valid_outputs
@@ -125,14 +70,9 @@ def test_iteration_preserves_raw_parser_failures_through_export(
     )
 
     assert scores["accuracy"] == pytest.approx(expected_accuracy)
-    legacy_failures = t.cast(list[FailedInstance], scores["failed_instances"])
-    assert [
-        failure["sample_index"] for failure in legacy_failures
-    ] == expected_failed_indices
-    assert "raw_failed_instances" in scores
-    raw_failures = t.cast(list[FailedInstance], scores["raw_failed_instances"])
-    assert [failure["sample_index"] for failure in raw_failures] == expected_raw_indices
-    assert all(failure["error"] for failure in raw_failures)
+    failures = t.cast(list[FailedInstance], scores["failed_instances"])
+    assert [failure["sample_index"] for failure in failures] == expected_failed_indices
+    assert all(failure["error"] for failure in failures)
 
     result_scores = log_scores(
         dataset_name=dataset_config.name,
@@ -173,19 +113,18 @@ def test_iteration_preserves_raw_parser_failures_through_export(
     additional_details = t.cast(dict[str, str], eval_library["additional_details"])
     encoded_raw = json.loads(additional_details["raw_results"])
     assert isinstance(encoded_raw, list)
-    exported_failures = encoded_raw[0]["raw_failed_instances"]
-    assert exported_failures == raw_failures
+    exported_failures = encoded_raw[0]["failed_instances"]
+    assert exported_failures == failures
     path = tmp_path / "results.jsonl"
     result.append_to_results(results_path=path)
     restored = BenchmarkResult.from_jsonl(results_path=path)
     assert len(restored) == 1
     restored_raw = t.cast(dict[str, object], restored[0].results)["raw"]
     restored_scores = t.cast(list[IterationScores], restored_raw)[0]
-    assert "raw_failed_instances" in restored_scores
     restored_failures = t.cast(
-        list[FailedInstance], restored_scores["raw_failed_instances"]
+        list[FailedInstance], restored_scores["failed_instances"]
     )
-    assert restored_failures == raw_failures
+    assert restored_failures == failures
 
 
 def _evaluation_setup(

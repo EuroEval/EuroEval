@@ -67,11 +67,8 @@ def _compute_final_scores(
             List of failed instances.
 
     Returns:
-        Dictionary of scores with legacy 'failed_instances' and
-        unfiltered 'raw_failed_instances'. The raw key is present even when no
-        failures were observed.
+        Dictionary of scores including every parser or extraction failure.
     """
-    raw_failed_instances = list(failed_instances)
     if benchmark_config.use_bits_per_character:
         if all_bpc_scores:
             bpc_score = bpc_metric(
@@ -84,7 +81,6 @@ def _compute_final_scores(
             return {
                 bpc_metric.name: bpc_score if bpc_score is not None else float("inf"),
                 "failed_instances": failed_instances,
-                "raw_failed_instances": raw_failed_instances,
             }
         else:
             log_once(
@@ -92,63 +88,14 @@ def _compute_final_scores(
                 "Assigning infinite BPC (worst score).",
                 level=logging.WARNING,
             )
-            return {
-                bpc_metric.name: float("inf"),
-                "failed_instances": failed_instances,
-                "raw_failed_instances": raw_failed_instances,
-            }
+            return {bpc_metric.name: float("inf"), "failed_instances": failed_instances}
     else:
-        # Filter failed instances to only genuine scoring failures
-        failed_instances = [
-            failed_instance
-            for failed_instance in failed_instances
-            if (idx := failed_instance["sample_index"]) < len(ground_truth)
-            and idx < len(all_predicted_labels)
-            and not _labels_match(all_predicted_labels[idx], ground_truth[idx])
-        ]
         metrics_scores = model.compute_metrics(
             model_outputs_and_labels=(all_preds, ground_truth),
             dataset=dataset,
             benchmark_config=benchmark_config,
         )
-        return {
-            **metrics_scores,
-            "failed_instances": failed_instances,
-            "raw_failed_instances": raw_failed_instances,
-        }
-
-
-def _labels_match(predicted: object, gold: object) -> bool:
-    """Check whether a predicted label (or label sequence) matches the gold one.
-
-    The comparison is case-insensitive, and for token-classification label
-    sequences it is an exact element-wise match. For sequence classification this
-    mirrors the task metric exactly. For token classification the metric is
-    span-based F1 rather than element-wise equality, but failed instances there
-    only arise when JSON parsing fails entirely (so the prediction defaults to all
-    "o"); exact-match then correctly treats an all-"o" prediction against an
-    all-"o" gold as not a failure, which is the intended behaviour.
-
-    Args:
-        predicted:
-            The model's predicted label, or its list of per-token labels.
-        gold:
-            The gold label, or its list of per-token labels.
-
-    Returns:
-        Whether the prediction matches the gold label.
-    """
-    if isinstance(predicted, str) and isinstance(gold, str):
-        return predicted.lower() == gold.lower()
-    if isinstance(predicted, list) and isinstance(gold, list):
-        predicted_norm = [
-            label.lower() if isinstance(label, str) else label for label in predicted
-        ]
-        gold_norm = [
-            label.lower() if isinstance(label, str) else label for label in gold
-        ]
-        return predicted_norm == gold_norm
-    return predicted == gold
+        return {**metrics_scores, "failed_instances": failed_instances}
 
 
 def _extract_ground_truth(
@@ -569,11 +516,8 @@ def generate_single_iteration(
             The model output cache.
 
     Returns:
-        A dictionary of scores with 'failed_instances' containing legacy scored
-        failures and 'raw_failed_instances' containing every parser/extraction failure
-        observed before scoring filters. In BPC mode, 'failed_instances' retains its
-        legacy unfiltered meaning; 'raw_failed_instances' records the same failures.
-        Older saved iterations may omit the raw key; absence does not imply zero.
+        A dictionary of scores with 'failed_instances' containing every
+        parser or extraction failure. This does not affect task scores or BPC.
     """
     cache.load()
 
