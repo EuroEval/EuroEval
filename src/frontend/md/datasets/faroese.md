@@ -1116,6 +1116,87 @@ You can evaluate this dataset directly as follows:
 euroeval --model <model-id> --dataset ragtruth-fo
 ```
 
+## Translation Preference
+
+### Unofficial: FoBlimp Translation Preference
+
+[FoBlimp](https://huggingface.co/datasets/jekunz/FoBLiMP) is a Faroese benchmark of
+human-rated better and worse translations, released under CC BY-SA 4.0. It is described
+by [Kunz et al. (2025), *Family Matters: Language Transfer and Merging for Adapting
+Small LLMs to Faroese*](https://arxiv.org/abs/2510.00810). Translation preference pairs
+are sourced from that dataset; English source sentences are not included. Candidate order
+is randomised deterministically and the label identifies the better candidate. All 680
+source rows and original `pair_id` indices are retained, including repeated pairs. Rows
+connected by any repeated candidate (including repetitions across the correct and wrong
+columns) are assigned together to avoid candidate-text leakage. Repeated examples are not
+independent observations.
+
+The grouped split has 64 training and 616 test examples, with no validation split. The
+requested 64-row training size is achieved without separating connected candidate groups.
+The dataset is unofficial and supports generative models: base,
+instruction-tuned, and reasoning. Matthews correlation coefficient (MCC), ranging from
+-100% to +100%, is the primary metric; accuracy is secondary. This is source-unconditioned
+preference prediction, not translation generation and not a substitute for the original
+perplexity evaluation. The translation pairs originate from
+[Scalvini et al. (2025), *Rethinking Low-Resource MT*](https://aclanthology.org/2025.nodalida-1.62/).
+
+Three examples from the training split:
+
+```json
+{
+  "text": "Hvør týðing er best? Vel tað alternativið, sum er best týtt.\na. \"Eg haldi, at tey fara helst at vera sera varin í framtíðini.\"\nb. ðað er ikki vist, at tey fóru at vera varin, tá ið tey fóru víðari.",
+  "label": "a"
+}
+```
+
+```json
+{
+  "text": "Hvør týðing er best? Vel tað alternativið, sum er best týtt.\na. ðað er ikki vist, at tey fóru at vera varin, tá ið tey fóru víðari.\nb. Eg haldi, at tey fara at vera sera varin framyvir.",
+  "label": "b"
+}
+```
+
+```json
+{
+  "text": "Hvør týðing er best? Vel tað alternativið, sum er best týtt.\na. Eg haldi, at tey fara helst at vera sera varin framyvir.\nb. ðað er ikki vist, at tey fóru at vera varin, tá ið tey fóru víðari.",
+  "label": "a"
+}
+```
+
+When evaluating generative models, we use the following setup (see the
+[methodology](/methodology) for more information):
+
+- Number of few-shot examples: 5
+- Prefix prompt:
+
+  ```text
+  Hetta eru fleirvalsspurningar (við svarum).
+  ```
+
+- Base prompt template:
+
+  ```text
+  Spurningur: {text}
+  Svar: {label}
+  ```
+
+- Instruction-tuned prompt template:
+
+  ```text
+  Spurningur: {text}
+
+  Svara spurninginum omanfyri við {labels_str}, og ongum øðrum.
+  ```
+
+- Label mapping: `a` ➡️ `a`, `b` ➡️ `b`; the better candidate determines the label.
+- Log-probability scoring when available, with generation as the fallback.
+
+You can evaluate this dataset directly as follows:
+
+```bash
+euroeval --model <model-id> --dataset foblimp-translation-preference
+```
+
 ## Translation
 
 ### FLORES+ English to Faroese

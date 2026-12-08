@@ -84,6 +84,7 @@ sections:
       - { path: tasks/summarization.md, title: Summarization }
       - { path: tasks/tool-calling.md, title: Tool calling }
       - { path: tasks/translation.md, title: Translation }
+      - { path: tasks/translation-preference.md, title: Translation preference }
 
   - id: datasets
     title: Datasets
