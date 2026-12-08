@@ -13,6 +13,7 @@ from itertools import chain
 
 import numpy as np
 import pandas as pd
+from scipy.stats import t as student_t
 from tqdm.auto import tqdm
 
 from euroeval.constants import ORTHOGONAL_TASKS
@@ -424,7 +425,9 @@ def _build_model_row_data(
     leaderboard_configs: dict[str, dict[str, list[str]]],
     category_to_datasets: dict[str, list[str]],
     category_to_orthogonal_datasets: dict[str, dict[str, str]],
-    orthogonal_scores_by_plain: dict[str, dict[str, tuple[float, float | None]]],
+    orthogonal_scores_by_plain: dict[
+        str, dict[str, tuple[float, float | None, int | None]]
+    ],
     metadata_dict: dict[str, dict],
     invalid_datasets: set[str],
 ) -> dict[str, t.Any]:
@@ -499,13 +502,15 @@ def _build_model_row_data(
         for task in category_to_orthogonal_datasets[category].values()
     }
 
-    orthogonal_scores: dict[str, list[tuple[float, float | None]]] = defaultdict(list)
+    orthogonal_scores: dict[str, list[tuple[float, float | None, int | None]]] = (
+        defaultdict(list)
+    )
     invalid_orthogonal_tasks: set[str] = set()
-    for dataset, score_and_std_err in orthogonal_scores_by_plain.get(
+    for dataset, score_uncertainty_and_df in orthogonal_scores_by_plain.get(
         plain_model_id(model_id), {}
     ).items():
         orthogonal_task = category_to_orthogonal_datasets[category][dataset]
-        orthogonal_scores[orthogonal_task].append(score_and_std_err)
+        orthogonal_scores[orthogonal_task].append(score_uncertainty_and_df)
         if dataset in invalid_datasets:
             invalid_orthogonal_tasks.add(orthogonal_task)
 
@@ -526,11 +531,20 @@ def _build_model_row_data(
         if not math.isnan(main_score):
             score_str = " / ".join(
                 (
-                    f"{total_score:,.2f} ± {1.96 * std_err:,.2f}"
+                    f"{total_score:,.2f} ± "
+                    f"{
+                        (
+                            float(student_t.ppf(0.975, len(raw_scores) - 1))
+                            if category_to_orthogonal_datasets[category].get(dataset)
+                            == 'european-values'
+                            and len(raw_scores) >= 2
+                            else 1.96
+                        )
+                        * std_err:,.2f}"
                     if math.isfinite(std_err)
                     else f"{total_score:,.2f}"
                 )
-                for _, total_score, std_err in scores
+                for raw_scores, total_score, std_err in scores
             )
         else:
             score_str = "-"
@@ -543,13 +557,27 @@ def _build_model_row_data(
         if not dataset_scores:
             orthogonal_task_scores[task] = float("nan")
             continue
-        point = np.mean([score for score, _ in dataset_scores]).item()
-        uncertainties = [std_err for _, std_err in dataset_scores]
+        point = np.mean([score for score, _, _ in dataset_scores]).item()
+        uncertainties = [std_err for _, std_err, _ in dataset_scores]
         if all(std_err is not None for std_err in uncertainties):
             sum_squared_errors = sum(
                 std_err**2 for std_err in uncertainties if std_err is not None
             )
-            halfwidth = 1.96 * math.sqrt(sum_squared_errors) / len(dataset_scores)
+            aggregate_se = math.sqrt(sum_squared_errors) / len(dataset_scores)
+            if task == "european-values":
+                if sum_squared_errors == 0:
+                    halfwidth = 0.0
+                else:
+                    degrees_of_freedom = sum_squared_errors**2 / sum(
+                        std_err**4 / df
+                        for _, std_err, df in dataset_scores
+                        if std_err is not None and df is not None
+                    )
+                    halfwidth = float(
+                        student_t.ppf(0.975, degrees_of_freedom) * aggregate_se
+                    )
+            else:
+                halfwidth = 1.96 * aggregate_se
             orthogonal_task_scores[task] = f"{point:,.2f} ± {halfwidth:,.2f}"
         else:
             orthogonal_task_scores[task] = (
@@ -632,7 +660,7 @@ def _collect_orthogonal_scores(
     model_results: dict[str, dict[str, list[tuple[list[float], float, float]]]],
     category: str,
     category_to_orthogonal_datasets: dict[str, dict[str, str]],
-) -> dict[str, dict[str, tuple[float, float | None]]]:
+) -> dict[str, dict[str, tuple[float, float | None, int | None]]]:
     """Collect orthogonal scores keyed by plain model id.
 
     Args:
@@ -646,9 +674,9 @@ def _collect_orthogonal_scores(
     Returns:
         Dictionary mapping model ids and datasets to scores and usable standard errors.
     """
-    orthogonal_scores_by_model: dict[str, dict[str, tuple[float, float | None]]] = (
-        defaultdict(dict)
-    )
+    orthogonal_scores_by_model: dict[
+        str, dict[str, tuple[float, float | None, int | None]]
+    ] = defaultdict(dict)
     for other_model_id, other_results in model_results.items():
         for dataset in category_to_orthogonal_datasets[category]:
             if dataset not in other_results:
@@ -663,9 +691,16 @@ def _collect_orthogonal_scores(
                 and std_err >= 0
                 else None
             )
+            orthogonal_task = category_to_orthogonal_datasets[category][dataset]
+            degrees_of_freedom = (
+                len([score for score in raw_scores if math.isfinite(score)]) - 1
+                if orthogonal_task == "european-values" and usable_std_err is not None
+                else None
+            )
             orthogonal_scores_by_model[plain_model_id(other_model_id)][dataset] = (
                 main_score,
                 usable_std_err,
+                degrees_of_freedom,
             )
     return orthogonal_scores_by_model
 
