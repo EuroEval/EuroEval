@@ -1093,6 +1093,9 @@ def extract_few_shot_examples(
     This will always extract the examples from the training split.
 
     We ensure that the few-shot examples are unique by picking them one at a time.
+    Classification and question-answering prefer shorter text or context using
+    increasing character-count thresholds. This heuristic is not a tokenizer-aware
+    context budget.
 
     Args:
         dataset:
@@ -1204,10 +1207,9 @@ def _extract_classification_examples(
         InvalidBenchmark:
             If not enough short examples are found.
     """
-    # Locate the maximum number of tokens that constitutes a short example
-    for max_num_tokens in [512, 1024, 2048, 4096, 8192]:
+    for max_num_characters in [512, 1024, 2048, 4096, 8192]:
         train_with_short_examples = shuffled_train.filter(
-            lambda example: len(example["text"]) < max_num_tokens
+            lambda example: len(example["text"]) < max_num_characters
         )
         num_short_examples = len(train_with_short_examples)
         if num_short_examples >= num_few_shots:
@@ -1284,10 +1286,9 @@ def _extract_question_answering_examples(
         InvalidBenchmark:
             If not enough short examples are found.
     """
-    # Locate the maximum number of tokens that constitutes a short example
-    for max_num_tokens in [512, 1024, 2048, 4096, 8192]:
+    for max_num_characters in [512, 1024, 2048, 4096, 8192]:
         train_with_short_examples = shuffled_train.filter(
-            lambda example: len(example["context"]) < max_num_tokens
+            lambda example: len(example["context"]) < max_num_characters
         )
         num_short_examples = len(train_with_short_examples)
         if num_short_examples >= num_few_shots:
