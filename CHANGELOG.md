@@ -9,6 +9,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Added the unofficial Faroese datasets `foblimp-translation-preference`, `fobcomp`,
+  and `foblimp-pairwise-linguistic-acceptability`.
 - Refreshed LiteLLM metadata for Gemini 4, Claude Mythos 5.2, DeepSeek V4-Pro,
   Mistral Large/Small 4 and hosted GLM/DeepSeek models, GPT-6 Rosalind, and the
   current Alexandra API models, preserving unpublished metadata as unknown.
@@ -19,11 +21,20 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Exclude tokenizer-declared special tokens from hallucination-rate accounting.
+- Export hallucination rate and bits-per-character metadata with lower-is-better
+  direction and correct score ranges.
+- Tool-calling accuracy now rejects arguments not present in the reference and checks
+  supplied optional argument values.
+- Match generated named entities only to complete, contiguous token spans.
+- Normalised boundary whitespace in predictions and references for text-to-text tasks.
 - Corrected the Faroese named-entity-recognition prompts.
 - Preserve reliable per-sample logprob label predictions when other samples in the
   batch require text-based fallback.
 - Download only the configured pipeline file from Hugging Face, avoiding repository
   tree pagination and using the Hub SDK's transient download retries.
+- Clarify that few-shot length thresholds count characters, not tokenizer tokens.
+- Validate logic-puzzle house identities and attribute rows while preserving partial
+  cell credit and scoring malformed predictions as incorrect.
 
 ## [v18.5.1] - 2026-12-02
 
