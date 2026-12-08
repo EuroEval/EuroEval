@@ -109,6 +109,9 @@ frontend component tests.
 Only write tests for public functions and classes. Exercise private helpers through
 public interfaces; do not import them directly in tests.
 
+Do not add tests for dataset-creation scripts or their conversion helpers. Validate
+created datasets through the existing tests in `tests/test_data_loading.py` instead.
+
 ## Formatting, linting, and type checking
 
 All checks are run with `make check`, which runs all the pre-commit hooks. The following

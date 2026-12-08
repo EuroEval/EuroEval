@@ -155,3 +155,4 @@ f6a57cfb9432  # euroeval/benchmark_modules/zero_shot_classifier.py, euroeval/ben
 fb8b5ae9a5ab  # zero_shot_classifier.py, typed_choice_classification.py; Laya recalculates label mapping, typed choice keeps fixed labels
 
 429a471deb5c  # scripts/review_volunteer_results.py, scripts/harvest.py; distinct validated-record and raw-record canary predicates
+3df6fb3513fe  # euroeval/canary_evidence.py, euroeval_api/canary.py; typed runtime evidence vs untrusted API payload validation
