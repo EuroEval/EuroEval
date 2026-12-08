@@ -20,7 +20,7 @@ from euroeval.tasks import RC
 def test_reading_comprehension_prompts_allow_concise_answers(
     language: Language, few_shot: bool, generative_type: GenerativeType | None
 ) -> None:
-    """Render concise prompts without word caps, preserving inputs and answers.
+    """Render answer-only prompts with minimal words and complete demonstrations.
 
     Args:
         language: The reading-comprehension prompt language.
@@ -75,6 +75,45 @@ def test_reading_comprehension_prompts_allow_concise_answers(
         if generative_type is None
         else rendered["messages"][0][-1]["content"]
     )
+    expected_guidance = {
+        "sq": ("me sa më pak fjalë", "vetëm përgjigjja"),
+        "be": ("як мага меншай колькасцю слоў", "толькі адказ"),
+        "bs": ("sa što manje riječi", "samo odgovor"),
+        "bg": ("възможно най-малко думи", "само отговорът"),
+        "ca": ("amb tan poques paraules com sigui possible", "només la resposta"),
+        "hr": ("što manje riječi", "samo odgovor"),
+        "cs": ("co nejméně slovy", "pouze odpověď"),
+        "da": ("med så få ord som muligt", "kun svaret"),
+        "de": ("in so wenigen Wörtern wie möglich", "nur die Antwort"),
+        "el": ("με όσο το δυνατόν λιγότερες λέξεις", "μόνο την απάντηση"),
+        "hu": ("a lehető legkevesebb szóval", "csak a választ"),
+        "en": ("in as few words as possible", "answer only"),
+        "es": ("en el menor número de palabras posible", "solo la respuesta"),
+        "et": ("võimalikult väheste sõnadega", "ainult vastus"),
+        "fi": ("mahdollisimman vähin sanoin", "vain vastaus"),
+        "fo": ("við so fáum orðum sum gjørligt", "bert svarið"),
+        "fr": ("en aussi peu de mots que possible", "uniquement la réponse"),
+        "is": ("með sem fæstum orðum", "aðeins svarið"),
+        "it": ("con il minor numero di parole possibile", "solo la risposta"),
+        "lt": ("kuo mažiau žodžių", "tik atsakymą"),
+        "lv": ("ar pēc iespējas mazāk vārdiem", "tikai atbildi"),
+        "nb": ("med så få ord som mulig", "kun svaret"),
+        "nl": ("in zo weinig mogelijk woorden", "alleen het antwoord"),
+        "nn": ("med så få ord som mogleg", "berre svaret"),
+        "no": ("med så få ord som mulig", "kun svaret"),
+        "ro": ("cu cât mai puține cuvinte posibil", "doar răspunsul"),
+        "pl": ("jak najmniejszej liczby słów", "tylko odpowiedź"),
+        "pt": ("com o menor número de palavras possível", "apenas a resposta"),
+        "sl": ("s čim manj besedami", "samo odgovor"),
+        "sk": ("čo najmenším počtom slov", "iba odpoveď"),
+        "sr": ("са што мање речи", "само одговор"),
+        "sv": ("med så få ord som möjligt", "endast svaret"),
+        "uk": ("якомога меншою кількістю слів", "лише відповідь"),
+        "lb": ("mat sou mann Wierder wéi méiglech", "nëmmen d'Äntwert"),
+    }
+    brevity, answer_only = expected_guidance[language.code]
+    assert brevity in prompt
+    assert answer_only in prompt
     assert "trimum orðum" not in prompt
     assert "3" not in prompt
     assert context in prompt

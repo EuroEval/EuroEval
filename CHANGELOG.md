@@ -32,8 +32,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - Match generated named entities only to complete, contiguous token spans.
 - Normalised boundary whitespace in predictions and references for text-to-text tasks.
 - Corrected the Faroese named-entity-recognition prompts.
-- Ask for answers in only a few words across reading-comprehension languages
-  instead of imposing a three-word limit.
+- Ask for answers in as few words as possible (answer only) across
+  reading-comprehension languages instead of imposing a three-word limit.
 - Preserve reliable per-sample logprob label predictions when other samples in the
   batch require text-based fallback.
 - Download only the configured pipeline file from Hugging Face, avoiding repository
