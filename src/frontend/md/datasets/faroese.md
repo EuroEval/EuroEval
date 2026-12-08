@@ -305,6 +305,92 @@ You can evaluate this dataset directly as follows:
 euroeval --model <model-id> --dataset scala-fo
 ```
 
+## Pairwise Linguistic Acceptability
+
+### Unofficial: FoBLiMP Pairwise Linguistic Acceptability
+
+FoBLiMP Pairwise Linguistic Acceptability is a Faroese subject–verb agreement
+benchmark converted from the `multiblimp` split of
+[FoBLiMP](https://huggingface.co/datasets/jekunz/FoBLiMP). The conversion preserves
+all 232 source pairs and their raw sentence text.
+
+Training and test splits contain 32 and 200 pairs, respectively, with no validation
+split. Pairs connected by any repeated candidate sentence, in either the correct or
+incorrect position, are kept together; the resulting splits have no shared candidate
+sentences. Pair IDs are source-row positions. Candidate order is deterministically
+shuffled with seed 4242, and labels `a` and `b` identify the grammatical sentence's
+shown position. Repeated sentences are retained, so pair rows should not be treated
+as independent observations.
+
+FoBLiMP originates in MultiBLiMP, described by [Jumelet, Weissweiler, and Bisazza
+(2025)](https://arxiv.org/abs/2504.02768). The Faroese subset and its provenance are
+described in [Kunz, Debess, and Simonsen
+(2025)](https://arxiv.org/abs/2510.00810), *Family Matters: Language Transfer and
+Merging for Adapting Small LLMs to Faroese*. The agreement subset inherits
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The upstream collection
+also credits [Scalvini et al. (2025)](https://aclanthology.org/2025.nodalida-1.62/)
+for its translation pairs; those pairs are excluded here. Matthews correlation
+coefficient (MCC) is the primary metric, with accuracy reported as a secondary metric.
+
+Here are three examples from the training split:
+
+```json
+{
+  "text": "Hvør setningur er grammatiskt rættur?\nVel setningin, sum hevur rætt samsvar millum grundlið og sagnorð.\na. Býurin er eisini høvuðsstaður, har býr drotningin, og har eru Fólkatingið og stjórnin.\nb. Býurin er eisini høvuðsstaður, har búgvi drotningin, og har eru Fólkatingið og stjórnin.",
+  "label": "a",
+  "pair_id": "0"
+}
+```
+
+```json
+{
+  "text": "Hvør setningur er grammatiskt rættur?\nVel setningin, sum hevur rætt samsvar millum grundlið og sagnorð.\na. Í fótbólti spæli hon sum málmaður.\nb. Í fótbólti spælir hon sum málmaður.",
+  "label": "b",
+  "pair_id": "1"
+}
+```
+
+```json
+{
+  "text": "Hvør setningur er grammatiskt rættur?\nVel setningin, sum hevur rætt samsvar millum grundlið og sagnorð.\na. Soleiðis sigi amerikanska grundlógin.\nb. Soleiðis sigur amerikanska grundlógin.",
+  "label": "b",
+  "pair_id": "2"
+}
+```
+
+When evaluating generative models, we use the following setup (see the
+[methodology](/methodology) for more information on how these are used):
+
+- Number of few-shot examples: 5
+- Prefix prompt:
+
+  ```text
+  Hetta eru fleirvalsspurningar (við svarum).
+  ```
+
+- Base prompt template:
+
+  ```text
+  Spurningur: {text}
+  Svar: {label}
+  ```
+
+- Instruction-tuned prompt template:
+
+  ```text
+  Spurningur: {text}
+
+  Svara spurninginum omanfyri við {labels_str}, og ongum øðrum.
+  ```
+
+- Label mapping: automatic mapping for `a` and `b`.
+
+You can evaluate this dataset directly as follows:
+
+```bash
+euroeval --model <model-id> --dataset foblimp-pairwise-linguistic-acceptability
+```
+
 ## Reading Comprehension
 
 ### FoQA
@@ -1048,8 +1134,7 @@ It is licensed under CC BY-NC-SA 4.0. This adaptation converts the source
 with two candidate topics and the label identifies the correct option. Candidate
 options vary between examples; this is not classification over a fixed topic inventory.
 
-The source is pinned to revision
-`21845aa544fd3a9cd6f05a5ba9e4cb5e723365c8`. The source's 234 pairs cover 140
+The source's 234 pairs cover 140
 distinct articles. Articles are grouped by identical text before splitting; each
 complete article group goes to either training or test,
 never both. The resulting split contains 32 training pairs and 202 test pairs, providing
