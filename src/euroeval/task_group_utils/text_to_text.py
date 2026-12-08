@@ -52,6 +52,12 @@ def compute_metrics(
         model_outputs_and_labels=model_outputs_and_labels
     )
 
+    predictions = [
+        prediction.strip() if isinstance(prediction, str) else prediction
+        for prediction in predictions
+    ]
+    labels = [label.strip() if isinstance(label, str) else label for label in labels]
+
     results: dict[str, float] = dict()
     for metric in dataset_config.task.metrics:
         # Some metrics can be computed on hardware accelerators. In this case we
