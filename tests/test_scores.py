@@ -13,6 +13,25 @@ from euroeval.types import FailedInstance, ScoreDict
 class TestAggregateScores:
     """Tests for the `aggregate_scores` function."""
 
+    def test_bootstrap_ci_does_not_shrink_with_replicate_count(
+        self, metric: Metric
+    ) -> None:
+        """Use the raw bootstrap spread as the confidence interval scale.
+
+        Args:
+            metric:
+                Metric supplied to the test.
+        """
+        short = [{f"test_{metric.name}": value} for value in (0.0, 2.0)]
+        long = [{f"test_{metric.name}": value} for value in (0.0, 2.0) * 20]
+
+        assert aggregate_scores(scores=short, metric=metric)[1] == pytest.approx(
+            1.96 * np.sqrt(2)
+        )
+        assert aggregate_scores(scores=long, metric=metric)[1] == pytest.approx(
+            1.96 * np.sqrt(2)
+        )
+
     def test_no_scores(self, metric: Metric) -> None:
         """Test that `aggregate_scores` works when no scores are provided.
 
