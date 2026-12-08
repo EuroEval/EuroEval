@@ -50,6 +50,7 @@ dependencies = [
     "cyrtranslit>=1.2.0",
     "google-cloud-aiplatform>=1.157.0",
     "kaleido>=1.3.0",
+    "icu4py==1.2.0",
 ]
 
 [project.optional-dependencies]
