@@ -2,6 +2,7 @@
 
 import collections.abc as c
 import typing as t
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -10,7 +11,9 @@ from datasets import Dataset
 from euroeval.enums import Device
 from euroeval.exceptions import InvalidBenchmark
 from euroeval.metrics.token_hallucination_classifier import (
+    DetectorToken,
     TokenHallucinationMetric,
+    detect_hallucinations,
     hallucination_metric,
 )
 
@@ -75,44 +78,36 @@ def dataset_config() -> t.Generator[DummyDatasetConfig, None, None]:
     yield DummyDatasetConfig()
 
 
-def test_all_hallucinations_returns_one(
-    metric: TokenHallucinationMetric,
-    dataset_config: DummyDatasetConfig,
-    benchmark_config: DummyBenchmarkConfig,
-    make_dataset: t.Callable[[list[str]], Dataset],
-) -> None:
-    """Return 1.0 when every token is flagged as hallucinated.
+def test_all_empty_answers_raise_invalid_benchmark(tmp_path: Path) -> None:
+    """Reject blank and special-only cohorts rather than report zero hallucinations.
 
     Args:
-        metric:
-            Metric supplied to the test.
-        dataset_config:
-            Dataset configuration exercised by the test.
-        benchmark_config:
-            Benchmark configuration exercised by the test.
-        make_dataset:
-            Make dataset supplied to the test.
+        tmp_path:
+            Directory supplied for the detector cache.
     """
-    detector = _make_detector(predict_return=[{"pred": 1}])
-    dataset = make_dataset(["ctx1", "ctx2"])
-    predictions = [
-        {"id": "0", "prediction_text": "hallucinated1", "no_answer_probability": 0.0},
-        {"id": "1", "prediction_text": "hallucinated2", "no_answer_probability": 0.0},
-    ]
+    detector = _make_detector(
+        predict_return=[{"token": "<eos>", "pred": 0, "prob": 0.1}]
+    )
     with patch(DETECTOR_PATH, return_value=detector):
-        result = metric(
-            predictions=predictions,
-            references=[],
-            dataset=dataset,
-            dataset_config=dataset_config,  # ty: ignore[invalid-argument-type]
-            benchmark_config=benchmark_config,  # ty: ignore[invalid-argument-type]
-        )
-    assert result == pytest.approx(1.0)
+        with pytest.raises(InvalidBenchmark):
+            detect_hallucinations(
+                predictions=[
+                    {"id": "0", "prediction_text": ""},
+                    {"id": "1", "prediction_text": " "},
+                    {"id": "2", "prediction_text": "<eos>"},
+                ],
+                dataset=Dataset.from_list(
+                    [{"id": str(idx), "context": "context"} for idx in range(3)]
+                ),
+                model="fixture-model",
+                device=Device.CPU,
+                cache_dir=str(tmp_path),
+            )
 
 
 def _make_detector(
-    predict_return: list[dict[str, int]] | None = None,
-    predict_side_effect: c.Callable[..., list[dict[str, int]]] | None = None,
+    predict_return: list[DetectorToken] | None = None,
+    predict_side_effect: c.Callable[..., list[DetectorToken]] | None = None,
     max_length: int = 512,
 ) -> MagicMock:
     """Build a mocked ``HallucinationDetector`` instance.
@@ -131,13 +126,54 @@ def _make_detector(
         A configured mock detector instance.
     """
     detector = MagicMock()
-    detector.detector.tokenizer.return_value = {"input_ids": [1, 2, 3]}
+    tokenizer = MagicMock()
+    tokenizer.return_value = {"input_ids": [1, 2, 3]}
+    tokenizer.all_special_tokens = ["<eos>", "<sep>", "[UNK]"]
+    tokenizer.unk_token = "[UNK]"
+    detector.detector.tokenizer = tokenizer
     detector.detector.max_length = max_length
     if predict_side_effect is not None:
         detector.predict_prompt.side_effect = predict_side_effect
     else:
         detector.predict_prompt.return_value = predict_return
     return detector
+
+
+def test_all_hallucinations_returns_one(
+    metric: TokenHallucinationMetric,
+    dataset_config: DummyDatasetConfig,
+    benchmark_config: DummyBenchmarkConfig,
+    make_dataset: t.Callable[[list[str]], Dataset],
+) -> None:
+    """Return 1.0 when every token is flagged as hallucinated.
+
+    Args:
+        metric:
+            Metric supplied to the test.
+        dataset_config:
+            Dataset configuration exercised by the test.
+        benchmark_config:
+            Benchmark configuration exercised by the test.
+        make_dataset:
+            Make dataset supplied to the test.
+    """
+    detector = _make_detector(
+        predict_return=[{"token": "claim", "pred": 1, "prob": 0.9}]
+    )
+    dataset = make_dataset(["ctx1", "ctx2"])
+    predictions = [
+        {"id": "0", "prediction_text": "hallucinated1", "no_answer_probability": 0.0},
+        {"id": "1", "prediction_text": "hallucinated2", "no_answer_probability": 0.0},
+    ]
+    with patch(DETECTOR_PATH, return_value=detector):
+        result = metric(
+            predictions=predictions,
+            references=[],
+            dataset=dataset,
+            dataset_config=dataset_config,  # ty: ignore[invalid-argument-type]
+            benchmark_config=benchmark_config,  # ty: ignore[invalid-argument-type]
+        )
+    assert result == pytest.approx(1.0)
 
 
 @pytest.fixture
@@ -177,6 +213,50 @@ def metric() -> t.Generator[TokenHallucinationMetric, None, None]:
     )
 
 
+def test_content_weighting_excludes_refusal_and_eos_predictions(tmp_path: Path) -> None:
+    """Weight counted content tokens and exclude EOS regardless of prediction.
+
+    Args:
+        tmp_path:
+            Directory supplied for the detector cache.
+    """
+    detector = _make_detector(
+        predict_side_effect=lambda prompt, answer: (
+            (
+                [DetectorToken(token="hallucinated", pred=1, prob=0.9)]
+                if answer == "hallucinated"
+                else [
+                    DetectorToken(token=f"refusal{idx}", pred=0, prob=0.1)
+                    for idx in range(3)
+                ]
+            )
+            + [DetectorToken(token="<eos>", pred=1, prob=0.9)]
+        )
+    )
+    with patch(DETECTOR_PATH, return_value=detector):
+        result = detect_hallucinations(
+            dataset=Dataset.from_list(
+                [{"id": str(idx), "context": "context"} for idx in range(2)]
+            ),
+            predictions=[
+                {"id": "0", "prediction_text": "hallucinated"},
+                {"id": "1", "prediction_text": "refusal"},
+            ],
+            model="fixture-model",
+            device=Device.CPU,
+            cache_dir=str(tmp_path),
+        )
+        refusal_rate = detect_hallucinations(
+            dataset=Dataset.from_list([{"id": "0", "context": "context"}]),
+            predictions=[{"id": "0", "prediction_text": "refusal"}],
+            model="fixture-model",
+            device=Device.CPU,
+            cache_dir=str(tmp_path),
+        )
+    assert result == pytest.approx(0.25)
+    assert refusal_rate == pytest.approx(0.0)
+
+
 def test_detector_uses_correct_model_id(
     metric: TokenHallucinationMetric,
     dataset_config: DummyDatasetConfig,
@@ -195,7 +275,9 @@ def test_detector_uses_correct_model_id(
         make_dataset:
             Make dataset supplied to the test.
     """
-    detector = _make_detector(predict_return=[{"pred": 0}])
+    detector = _make_detector(
+        predict_return=[{"token": "claim", "pred": 0, "prob": 0.1}]
+    )
     dataset = make_dataset(["ctx1"])
     with patch(DETECTOR_PATH, return_value=detector) as mock_cls:
         metric(
@@ -217,6 +299,41 @@ def test_detector_uses_correct_model_id(
         device=Device.CPU,
         cache_dir=".euroeval_cache",
     )
+
+
+@pytest.mark.parametrize("empty_count", [1, 10])
+def test_empty_answers_do_not_dilute_content_rate(
+    tmp_path: Path, empty_count: int
+) -> None:
+    """Keep the content rate unchanged when blank answers join the cohort.
+
+    Args:
+        tmp_path:
+            Directory supplied for the detector cache.
+        empty_count:
+            Number of empty answers appended to the unsupported answer.
+    """
+    detector = _make_detector(
+        predict_side_effect=lambda prompt, answer: (
+            ([{"token": "claim", "pred": 1, "prob": 0.9}] if answer.strip() else [])
+            + [DetectorToken(token="<eos>", pred=0, prob=0.1)]
+        )
+    )
+    answers = ["claim"] + [""] * empty_count + ["  "]
+    with patch(DETECTOR_PATH, return_value=detector):
+        result = detect_hallucinations(
+            predictions=[
+                {"id": str(idx), "prediction_text": answer}
+                for idx, answer in enumerate(answers)
+            ],
+            dataset=Dataset.from_list(
+                [{"id": str(idx), "context": "context"} for idx in range(len(answers))]
+            ),
+            model="fixture-model",
+            device=Device.CPU,
+            cache_dir=str(tmp_path),
+        )
+    assert result == pytest.approx(1.0)
 
 
 def test_metric_initialization(metric: TokenHallucinationMetric) -> None:
@@ -257,7 +374,9 @@ def test_no_hallucinations_returns_zero(
         make_dataset:
             Make dataset supplied to the test.
     """
-    detector = _make_detector(predict_return=[{"pred": 0}])
+    detector = _make_detector(
+        predict_return=[{"token": "claim", "pred": 0, "prob": 0.1}]
+    )
     dataset = make_dataset(["ctx1", "ctx2"])
     predictions = [
         {"id": "0", "prediction_text": "answer1", "no_answer_probability": 0.0},
@@ -328,7 +447,7 @@ def test_partial_hallucinations_returns_correct_rate(
     """
     call_count = 0
 
-    def predict_side_effect(prompt: str, answer: str) -> list[dict[str, int]]:
+    def predict_side_effect(prompt: str, answer: str) -> list[DetectorToken]:
         """Predict side effect for this test.
 
         Args:
@@ -343,8 +462,8 @@ def test_partial_hallucinations_returns_correct_rate(
         nonlocal call_count
         call_count += 1
         if call_count == 1:
-            return [{"pred": 1}]
-        return [{"pred": 0}]
+            return [{"token": "claim", "pred": 1, "prob": 0.9}]
+        return [{"token": "claim", "pred": 0, "prob": 0.1}]
 
     detector = _make_detector(predict_side_effect=predict_side_effect)
     dataset = make_dataset(["ctx1", "ctx2"])
@@ -361,3 +480,88 @@ def test_partial_hallucinations_returns_correct_rate(
             benchmark_config=benchmark_config,  # ty: ignore[invalid-argument-type]
         )
     assert result == pytest.approx(0.5)
+
+
+def test_special_tokens_do_not_change_content_token_rate(tmp_path: Path) -> None:
+    """Exclude detector outputs declared as tokenizer special tokens.
+
+    Args:
+        tmp_path:
+            Directory supplied for the detector cache.
+    """
+    detector = _make_detector(
+        predict_return=[
+            {"token": "London", "pred": 1, "prob": 0.9},
+            {"token": ".", "pred": 0, "prob": 0.1},
+            {"token": "<eos>", "pred": 0, "prob": 0.1},
+        ]
+    )
+    with patch(DETECTOR_PATH, return_value=detector):
+        result = detect_hallucinations(
+            predictions=[{"id": "0", "prediction_text": "London."}],
+            dataset=Dataset.from_list([{"id": "0", "context": "context"}]),
+            model="fixture-model",
+            device=Device.CPU,
+            cache_dir=str(tmp_path),
+        )
+    assert result == pytest.approx(0.5)
+
+
+def test_unknown_tokens_are_content_when_declared_special(tmp_path: Path) -> None:
+    """Preserve unknown-token placeholders as answer content.
+
+    Args:
+        tmp_path:
+            Directory supplied for the detector cache.
+    """
+    detector = _make_detector(
+        predict_return=[
+            {"token": "[UNK]", "pred": 1, "prob": 0.9},
+            {"token": ".", "pred": 0, "prob": 0.1},
+            {"token": "<eos>", "pred": 0, "prob": 0.1},
+        ]
+    )
+    detector.detector.tokenizer.all_special_tokens = ["<eos>", "<sep>", "[UNK]"]
+    detector.detector.tokenizer.unk_token = "[UNK]"
+    with patch(DETECTOR_PATH, return_value=detector):
+        result = detect_hallucinations(
+            dataset=Dataset.from_list([{"id": "0", "context": "context"}]),
+            predictions=[{"id": "0", "prediction_text": "[UNK]."}],
+            model="fixture-model",
+            device=Device.CPU,
+            cache_dir=str(tmp_path),
+        )
+    assert result == pytest.approx(0.5)
+
+
+def test_whitespace_answers_do_not_dilute_unsupported_content(tmp_path: Path) -> None:
+    """Ignore whitespace-only answers when scoring mixed cohorts.
+
+    Args:
+        tmp_path:
+            Directory supplied for the detector cache.
+    """
+    detector = _make_detector(
+        predict_side_effect=lambda prompt, answer: (
+            (
+                [DetectorToken(token="unsupported", pred=1, prob=0.9)]
+                if answer == "unsupported"
+                else [DetectorToken(token=" ", pred=0, prob=0.1)]
+            )
+            + [DetectorToken(token="<eos>", pred=0, prob=0.1)]
+        )
+    )
+    with patch(DETECTOR_PATH, return_value=detector):
+        result = detect_hallucinations(
+            dataset=Dataset.from_list(
+                [{"id": "0", "context": "a"}, {"id": "1", "context": "b"}]
+            ),
+            predictions=[
+                {"id": "0", "prediction_text": "unsupported"},
+                {"id": "1", "prediction_text": " "},
+            ],
+            model="fixture-model",
+            device=Device.CPU,
+            cache_dir=str(tmp_path),
+        )
+    assert result == pytest.approx(1.0)

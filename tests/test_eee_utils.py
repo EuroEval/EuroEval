@@ -1,6 +1,7 @@
 """Tests for the `eee_utils` module."""
 
 import json
+import typing as t
 from collections.abc import Generator
 from pathlib import Path
 
@@ -111,6 +112,102 @@ class TestEeeUtils:
             assert parsed["schema_version"] == "0.2.1"
 
         results_path.unlink(missing_ok=True)
+
+    @pytest.mark.parametrize(
+        ("metric_name", "score", "expected_config"),
+        [
+            (
+                "test_accuracy",
+                42.5,
+                {
+                    "lower_is_better": False,
+                    "score_type": "continuous",
+                    "min_score": 0,
+                    "max_score": 100,
+                },
+            ),
+            (
+                "hallucination_rate",
+                12.5,
+                {
+                    "lower_is_better": True,
+                    "score_type": "continuous",
+                    "min_score": 0,
+                    "max_score": 100,
+                },
+            ),
+            (
+                "test_hallucination_rate",
+                12.5,
+                {
+                    "lower_is_better": True,
+                    "score_type": "continuous",
+                    "min_score": 0,
+                    "max_score": 100,
+                },
+            ),
+            (
+                "bits_per_character",
+                123.5,
+                {"lower_is_better": True, "score_type": "continuous", "min_score": 0},
+            ),
+            (
+                "test_bits_per_character",
+                123.5,
+                {"lower_is_better": True, "score_type": "continuous", "min_score": 0},
+            ),
+        ],
+    )
+    def test_metric_metadata(
+        self, metric_name: str, score: float, expected_config: dict[str, object]
+    ) -> None:
+        """Export metric directions and ranges without changing stored scores.
+
+        Args:
+            metric_name:
+                The metric key stored in the benchmark result.
+            score:
+                The stored score to preserve through export and import.
+            expected_config:
+                The metric direction, score type and bounds required by EEE.
+        """
+        result = BenchmarkResult(
+            dataset="metric-metadata",
+            model="some-model",
+            generative=True,
+            generative_type="instruction_tuned",
+            few_shot=None,
+            validation_split=None,
+            num_model_parameters=0,
+            max_sequence_length=0,
+            vocabulary_size=0,
+            merge=False,
+            languages=["da"],
+            task="metric-metadata",
+            results={
+                "total": {metric_name: score, f"{metric_name}_se": 1.5},
+                "raw": [{metric_name: score}],
+            },
+        )
+
+        eee = result.to_eee_dict()
+        evaluation_results = t.cast(list[dict], eee["evaluation_results"])
+        exported = evaluation_results[0]
+        assert exported["metric_config"] == expected_config
+        assert exported["score_details"]["score"] == score
+        assert exported["score_details"]["uncertainty"]["confidence_interval"] == {
+            "lower": score - 1.5,
+            "upper": score + 1.5,
+            "confidence_level": 0.95,
+            "method": "bootstrap",
+        }
+        assert exported["score_details"]["uncertainty"]["num_samples"] == 1
+
+        restored = BenchmarkResult.from_dict(eee)
+        total = t.cast(dict[str, float], restored.results["total"])
+        assert total[metric_name] == score
+        assert total[f"{metric_name}_se"] == 1.5
+        assert restored.results["raw"] == result.results["raw"]
 
     def test_older_eee_records_without_provenance_remain_readable(
         self, benchmark_result: BenchmarkResult
