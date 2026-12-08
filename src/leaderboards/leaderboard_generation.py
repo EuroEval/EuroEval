@@ -526,7 +526,7 @@ def _build_model_row_data(
         if not math.isnan(main_score):
             score_str = " / ".join(
                 (
-                    f"{total_score:,.2f} ± {std_err:,.2f}"
+                    f"{total_score:,.2f} ± {1.96 * std_err:,.2f}"
                     if math.isfinite(std_err)
                     else f"{total_score:,.2f}"
                 )

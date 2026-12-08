@@ -45,9 +45,17 @@ class TestAggregateScores:
             aggregate_scores(scores=scores, metric=metric, bootstrap=False)[1]
         )
 
-    def test_bootstrap_interval_scores(
-        self, scores: list[dict[str, float]], metric: Metric
-    ) -> None:
+    def test_no_scores(self, metric: Metric) -> None:
+        """Test that `aggregate_scores` works when no scores are provided.
+
+        Args:
+            metric:
+                Metric supplied to the test.
+        """
+        agg_scores = aggregate_scores(scores=list(), metric=metric)
+        assert np.isnan(agg_scores).all()
+
+    def test_scores(self, scores: list[dict[str, float]], metric: Metric) -> None:
         """Test that `aggregate_scores` works when scores are provided.
 
         Args:
@@ -59,23 +67,12 @@ class TestAggregateScores:
         # Aggregate scores using the `agg_scores` function
         agg_scores = aggregate_scores(scores=scores, metric=metric)
 
-        # Derive the point mean and sample spread from the raw bootstrap scores.
         test_scores = [dct[f"test_{metric.name}"] for dct in scores]
         test_mean = np.mean(test_scores)
         test_se = 1.96 * np.std(test_scores, ddof=1)
 
         # Assert that `aggregate_scores` computed the same
         assert agg_scores == (test_mean, test_se)
-
-    def test_no_scores(self, metric: Metric) -> None:
-        """Test that `aggregate_scores` works when no scores are provided.
-
-        Args:
-            metric:
-                Metric supplied to the test.
-        """
-        agg_scores = aggregate_scores(scores=list(), metric=metric)
-        assert np.isnan(agg_scores).all()
 
 
 class TestLogScores:

@@ -1198,7 +1198,8 @@ Here is an abbreviated example:
     sample standard deviation of bootstrap scores; not a standard error of the mean).
     They are exposed in EEE as `confidence_interval { lower, upper,
     confidence_level: 0.95 }`. Importing an existing EEE interval preserves its
-    supplied bounds and does not recalculate it.
+    symmetric halfwidth; asymmetric bounds are not represented by this interchange
+    format.
 
 The EEE format can be read back into a `BenchmarkResult` object without any loss of
 information:

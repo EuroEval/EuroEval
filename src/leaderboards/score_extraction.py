@@ -565,7 +565,7 @@ def group_results_by_model(
             if (
                 len(raw_scores) > 1
                 and bootstrap_eligibility.get(dataset, False)
-                and metric not in {"speed", "speed_short", "bits_per_character"}
+                and metric not in {"speed", "speed_short"}
             ):
                 std_err = statistics.stdev(raw_scores)
             else:
