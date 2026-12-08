@@ -10,6 +10,7 @@ from ..tasks import (
     KNOW,
     LA,
     LOGIC,
+    MULTIPLE_CHOICE,
     NER,
     PAIRWISE_LA,
     RC,
@@ -130,6 +131,23 @@ FAROESE_METAPHORICAL_EXPLANATIONS_CONFIG = DatasetConfig(
 
 
 # Unofficial datasets ###
+
+FOBCOMP_TOPIC_CLASSIFICATION_CONFIG = DatasetConfig(
+    name="fobcomp",
+    pretty_name="FoBCoMP",
+    source="EuroEval/fobcomp",
+    revision="a9c8e09f71b7dc46298c5793f6e59e81c8ba5894",
+    task=MULTIPLE_CHOICE,
+    languages=[FAROESE],
+    prompt_template="{text}\nSvar: {label}",
+    instruction_prompt=(
+        "Vel evnið, ið lýsir greinini best, við at svara við a ella b.\n\n{text}"
+    ),
+    labels=["a", "b"],
+    val_split=None,
+    unofficial=True,
+)
+
 
 FOBLIMP_PAIRWISE_LA_CONFIG = DatasetConfig(
     name="foblimp-pairwise-linguistic-acceptability",

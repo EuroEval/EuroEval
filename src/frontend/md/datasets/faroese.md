@@ -330,7 +330,8 @@ described in [Kunz, Debess, and Simonsen
 Merging for Adapting Small LLMs to Faroese*. The agreement subset inherits
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The upstream collection
 also credits [Scalvini et al. (2025)](https://aclanthology.org/2025.nodalida-1.62/)
-for its translation pairs; those pairs are excluded here.
+for its translation pairs; those pairs are excluded here. Accuracy is used as the
+evaluation metric.
 
 Here are three examples from the training split:
 
@@ -358,26 +359,24 @@ Here are three examples from the training split:
 }
 ```
 
-Evaluation uses the pairwise accuracy metric and the task's default of five few-shot
-examples, sampled from the 32-pair training split. Bootstrap resampling is enabled by
-default. Generative model types are supported, including base, instruction-tuned, and
-reasoning models. Log-probability scoring is used when available, with generation
-fallback otherwise. The default Faroese multiple-choice templates are:
+When evaluating generative models, we use the following setup (see the
+[methodology](/methodology) for more information on how these are used):
 
-- Prefix (including for base decoders):
+- Number of few-shot examples: 5
+- Prefix prompt:
 
   ```text
   Hetta eru fleirvalsspurningar (við svarum).
   ```
 
-- Base-model template:
+- Base prompt template:
 
   ```text
   Spurningur: {text}
   Svar: {label}
   ```
 
-- Instruction-tuned template:
+- Instruction-tuned prompt template:
 
   ```text
   Spurningur: {text}
@@ -387,17 +386,11 @@ fallback otherwise. The default Faroese multiple-choice templates are:
 
 - Label mapping: automatic mapping for `a` and `b`.
 
-Run the dataset with:
+You can evaluate this dataset directly as follows:
 
 ```bash
 euroeval --model <model-id> --dataset foblimp-pairwise-linguistic-acceptability
 ```
-
-This controlled agreement contrast is distinct from absolute acceptability in ScaLA-fo,
-grammatical error detection in GerLangMod-fo, and translation quality. It is not a
-translation-preference task. EuroEval reports pairwise accuracy, not the source
-benchmark's mean-per-token perplexity; the scores are not equivalent or directly
-comparable.
 
 ## Reading Comprehension
 
@@ -1128,6 +1121,87 @@ You can evaluate this dataset directly as follows:
 
 ```bash
 euroeval --model <model-id> --dataset ragtruth-fo
+```
+
+## Topic Classification
+
+### Unofficial: FoBCoMP
+
+[FoBCoMP](https://arxiv.org/abs/2510.00810) (Kunz et al., 2025, “Family Matters”)
+is a Faroese benchmark built on news articles from the corpus introduced by Debess et
+al. (2024), described in [“Good or Bad News?”](https://aclanthology.org/2024.lrec-main.690/).
+It is licensed under CC BY-NC-SA 4.0. This adaptation converts the source
+`topic_classification` pairs into a pairwise choice task: each article is presented
+with two candidate topics and the label identifies the correct option. Candidate
+options vary between examples; this is not classification over a fixed topic inventory.
+
+The source is pinned to revision
+`21845aa544fd3a9cd6f05a5ba9e4cb5e723365c8`. The source's 234 pairs cover 140
+distinct articles. Articles are grouped by identical text before splitting; each
+complete article group goes to either training or test,
+never both. The resulting split contains 32 training pairs and 202 test pairs, providing
+training examples for few-shot prompting. There is no validation split.
+
+The generic multiple-choice task uses Matthews correlation coefficient (MCC) as its
+primary metric and accuracy as a secondary metric. It uses five-shot prompting by
+default, with answer labels `a` and `b`. Bootstrap resampling uses the framework
+default. This pairwise-choice evaluation does not reproduce FoBCoMP's original
+perplexity evaluation. Repeated article pairs remain dependent observations.
+
+Here are three examples from the training split:
+
+```json
+{
+  "text": "Greinin: 53 tilburðir aftrat Smittutalið ger aftur eitt kvink uppeftir, og í gjár vórðu 53 tilburðir av koronu staðfestir. Í løtuni eru 389 smittað í Føroyum. Í gjár vóru 53 nýggir tilburðir staðfestir, vísa nýggjastu tølini hjá landslæknanum. Landslæknin hevur verið í sambandi við øll tey smittaðu. 2423 kanningar vóru gjørdar seinasta døgnið. Í løtuni eru 389 smittað, sjey eru innløgd, og 13 eru deyð við koronu í Føroyum.\n\nHvat er evnið í hesi grein?\nEvni:\na. heilsa\nb. tøkni",
+  "label": "a"
+}
+```
+
+```json
+{
+  "text": "Greinin: Avlýsa dyst í bestu mansdeildini orsakað av koronu Dysturin millum Neistan og VÍF, sum skuldi vera í kvøld, er útsettur. Dysturin í Burn deildini millum Neistan og VÍF, sum skuldi vera í kvøld klokkan 20, er útsettur. Orsøkin er sum so nógv annað í hesum døgum, korona. Hesum boðar Hondbóltssambandið frá seinnapartin. VÍF og Neistin liggja ávikavist á triðja og fjórða plássið við 10 og 8 stigum aftaná níggju dystir. Seinast liðini hittust var í Vestmanna 17. oktober, og tá vann Neistin 30-26.\n\nHvat er evnið í hesi grein?\nEvni:\na. heilsa\nb. tøkni",
+  "label": "a"
+}
+```
+
+```json
+{
+  "text": "Greinin: Jólatrøini í Nes kommunu verða tendrað leygardagin Haldið verður við kommunuskrivstovuna á Toftum kl. 15.30 Leygardagin 27. november kl. 15.30 verða jólatrøini hjá Nes kommunu tendraði. Haldið verður við kommunuskrivstovuna á Toftum kl. 15.30, har Ingrid Hansen fer at røða og tendra jólatræið. Hornorkestrið hjá Nes sóknar Musikkfelag luttekur. Orsakað av korona/smittuvandanum vórðu jólapakkar býttir út til børnini í Barnagarðinum, Frítíðarskúlanum og í skúlanum fríggjadagin.\n\nHvat er evnið í hesi grein?\nEvni:\na. lýsing av tiltaki\nb. kriminalitetur og rættur",
+  "label": "a"
+}
+```
+
+When evaluating generative models, we use the following setup (see the
+[methodology](/methodology) for more information):
+
+- Number of few-shot examples: 5 (the generic multiple-choice default)
+- Prefix prompt:
+
+  ```text
+  Hetta eru fleirvalsspurningar (við svarum).
+  ```
+
+- Base prompt template:
+
+  ```text
+  {text}
+  Svar: {label}
+  ```
+
+- Instruction-tuned prompt template:
+
+  ```text
+  Vel evnið, ið lýsir greinini best, við at svara við a ella b.
+
+  {text}
+  ```
+
+- Label mapping: `a` ➡️ `a`, `b` ➡️ `b`; the correct topic determines the label.
+
+You can evaluate this dataset directly as follows:
+
+```bash
+euroeval --model <model-id> --dataset fobcomp
 ```
 
 ## Translation Preference
