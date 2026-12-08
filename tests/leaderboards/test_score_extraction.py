@@ -427,6 +427,7 @@ class TestGroupResultsByModel:
             ("angry-tweets", [60.0, 80.0], 70.0, 14.1421356237),
             ("angry-tweets", [60.0], 70.0, math.nan),
             ("valeu-da", [60.0, 80.0], 70.0, math.nan),
+            ("speed", [60.0, 80.0], 70.0, math.nan),
         ],
     )
     def test_bootstrap_interval_eligibility_and_sample_spread(
@@ -444,11 +445,11 @@ class TestGroupResultsByModel:
             expected_mean: Stored point estimate to preserve.
             expected_std: Expected sample standard deviation or NaN.
         """
-        task = (
-            "sentiment-classification"
-            if dataset == "angry-tweets"
-            else "european-values"
-        )
+        task = {
+            "angry-tweets": "sentiment-classification",
+            "valeu-da": "european-values",
+            "speed": "speed",
+        }[dataset]
         metric = task_metric_names(task)[0]
         record = {
             "model_info": {"name": "org/model"},

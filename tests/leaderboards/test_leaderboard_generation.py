@@ -1436,6 +1436,8 @@ def test_generate_leaderboard_bootstrap_interval_uses_95_percent_standard_error(
     rank_score = generated.loc[0, "Rank score"]
     point, interval = rank_score.split(" [")
     lower, upper = (float(value) for value in interval.rstrip("]").split(", "))
+    assert lower == 0.0
+    assert upper == 2.0
     assert lower <= float(point) <= upper
 
 
