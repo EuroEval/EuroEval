@@ -23,6 +23,7 @@ from euroeval.dataset_configs.danish import (
 )
 from euroeval.dataset_configs.norwegian import NOREC_CONFIG
 from euroeval.dataset_configs.swedish import SCALA_SV_CONFIG, SWEREC_CONFIG
+from scripts.create_language_spider_plot import load_language_scores
 from src.leaderboards import leaderboard_generation
 from src.leaderboards.enums import LeaderboardCategory
 from src.leaderboards.invalid_results import InvalidResult, load_invalid_results
@@ -509,8 +510,8 @@ class TestInvalidResults:
             )
             for config in (DALA_CONFIG, ANGRY_TWEETS_CONFIG)
         )
-        assert row[dala_col] == "72.00 ± 2.00 (invalid)"
-        assert row[angry_tweets_col] == "71.00 ± 1.00"
+        assert row[dala_col] == "72.00 ± 3.92 (invalid)"
+        assert row[angry_tweets_col] == "71.00 ± 1.96"
         assert row["Rank score"] == "-"
         other_rows = full.set_index("Model").drop(index="org/a")
         assert not other_rows[dala_col].str.contains("(invalid)", regex=False).any()
@@ -1409,7 +1410,11 @@ def test_generate_leaderboard_bootstrap_interval_uses_95_percent_standard_error(
         }
     }
     prepared = PreparedLeaderboardResults(
-        model_results={model_id: {dataset: [([70.0, 80.0], 75.0, 2.0)]}},
+        model_results={
+            model_id: {
+                dataset: [([75.0 - math.sqrt(2.0), 75.0 + math.sqrt(2.0)], 75.0, 2.0)]
+            }
+        },
         metadata=metadata,
         invalid_datasets={},
     )
@@ -1439,6 +1444,12 @@ def test_generate_leaderboard_bootstrap_interval_uses_95_percent_standard_error(
     assert lower == 0.0
     assert upper == 2.0
     assert lower <= float(point) <= upper
+
+    scores, _, languages = load_language_scores(
+        models=(model_id,), languages=("da",), csv_dir=tmp_path
+    )
+    assert scores == {model_id: {"da": float(point)}}
+    assert languages == ["da"]
 
 
 def test_generate_leaderboard_projects_orthogonal_scores_to_plain_model_variants(

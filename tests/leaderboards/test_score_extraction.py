@@ -680,16 +680,12 @@ class TestGroupResultsByModel:
         assert raw_scores == [60.0, 62.0]
         # Total score is already postprocessed (not scaled here)
         assert total_score == 61.86
-        # std_err should be computed from scaled raw scores:
-        # stdev([60.0, 62.0]) / sqrt(2) = 1.414... / 1.414... = 1.0
-        assert std_err == 1.0
+        assert std_err == pytest.approx(1.4142135623730951)
 
     def test_std_err_scaled_with_raw_scores(self) -> None:
-        """Regression test: std_err should be scaled when raw scores are scaled.
+        """Recompute bootstrap spread from raw scores in displayed units.
 
-        When raw scores are normalised to [0, 1] and scaled to [0, 100],
-        the std_err must also be scaled by 100 to match. Otherwise, cells
-        show values like "61.86 ± 0.01" instead of "61.86 ± 1.00".
+        A stored legacy interval halfwidth is not a bootstrap standard error.
         """
         # Build a minimal EEE-style record with raw scores in [0, 1] range
         record = {
@@ -719,8 +715,7 @@ class TestGroupResultsByModel:
         assert raw_scores == [60.0, 62.0]
         # Total score is already postprocessed (not scaled here)
         assert total_score == 61.86
-        # std_err should be scaled from 0.01 to 1.0
-        assert std_err == 1.0
+        assert std_err == pytest.approx(1.4142135623730951)
 
 
 class TestIsBetterMetadata:
