@@ -46,7 +46,20 @@ def test_few_shot_prefers_text_under_character_threshold(
     itr_idx: int,
     benchmark_config: BenchmarkConfig,
 ) -> None:
-    """Select the source text below the initial character-count threshold."""
+    """Select the source text below the initial character-count threshold.
+
+    Args:
+        task:
+            Classification or question-answering task to exercise.
+        field:
+            Source field whose character length determines eligibility.
+        examples:
+            One-word inputs immediately below and at the initial threshold.
+        itr_idx:
+            Iteration index controlling deterministic sampling.
+        benchmark_config:
+            Benchmark configuration supplied by the offline fixture.
+    """
     dataset_config = DatasetConfig(
         task=task,
         languages=[DANISH],
@@ -54,7 +67,7 @@ def test_few_shot_prefers_text_under_character_threshold(
         name="few-shot-character-heuristic",
         labels=["positive"] if task == SENT else None,
     )
-    dataset = DatasetDict({"train": Dataset.from_list(examples)})
+    dataset = DatasetDict({"train": Dataset.from_list(mapping=examples)})
 
     selected = extract_few_shot_examples(
         dataset=dataset,
