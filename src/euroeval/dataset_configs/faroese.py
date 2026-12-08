@@ -135,6 +135,7 @@ FOBLIMP_PAIRWISE_LA_CONFIG = DatasetConfig(
     name="foblimp-pairwise-linguistic-acceptability",
     pretty_name="FoBLiMP Pairwise Linguistic Acceptability",
     source="EuroEval/foblimp-pairwise-linguistic-acceptability",
+    revision="4f51da703a0404be4536861cc566d246d239e8e5",
     task=PAIRWISE_LA,
     languages=[FAROESE],
     val_split=None,

@@ -320,7 +320,8 @@ split. Pairs connected by any repeated candidate sentence, in either the correct
 incorrect position, are kept together; the resulting splits have no shared candidate
 sentences. Pair IDs are source-row positions. Candidate order is deterministically
 shuffled with seed 4242, and labels `a` and `b` identify the grammatical sentence's
-shown position.
+shown position. Repeated sentences are retained, so pair rows should not be treated
+as independent observations.
 
 FoBLiMP originates in MultiBLiMP, described by [Jumelet, Weissweiler, and Bisazza
 (2025)](https://arxiv.org/abs/2504.02768). The Faroese subset and its provenance are
