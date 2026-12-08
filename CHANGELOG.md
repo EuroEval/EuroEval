@@ -36,6 +36,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   batch require text-based fallback.
 - Download only the configured pipeline file from Hugging Face, avoiding repository
   tree pagination and using the Hub SDK's transient download retries.
+- Use pinned ICU multilingual word segmentation for IFEval, retaining an explicitly
+  named canonical English compatibility mode.
 - Clarify that few-shot length thresholds count characters, not tokenizer tokens.
 - Validate logic-puzzle house identities and attribute rows while preserving partial
   cell credit and scoring malformed predictions as incorrect.
