@@ -422,6 +422,72 @@ class TestGroupResultsByModel:
     """Tests for the `group_results_by_model` function."""
 
     @pytest.mark.parametrize(
+        ("dataset", "raw_scores", "expected_mean", "expected_std"),
+        [
+            ("angry-tweets", [60.0, 80.0], 70.0, 14.1421356237),
+            ("angry-tweets", [60.0], 70.0, math.nan),
+            ("valeu-da", [60.0, 80.0], 70.0, math.nan),
+        ],
+    )
+    def test_bootstrap_interval_eligibility_and_sample_spread(
+        self,
+        dataset: str,
+        raw_scores: list[float],
+        expected_mean: float,
+        expected_std: float,
+    ) -> None:
+        """Use sample spread only for eligible replicate-backed datasets.
+
+        Args:
+            dataset: Dataset controlling bootstrap eligibility.
+            raw_scores: Per-iteration metric values.
+            expected_mean: Stored point estimate to preserve.
+            expected_std: Expected sample standard deviation or NaN.
+        """
+        task = (
+            "sentiment-classification"
+            if dataset == "angry-tweets"
+            else "european-values"
+        )
+        metric = task_metric_names(task)[0]
+        record = {
+            "model_info": {"name": "org/model"},
+            "eval_library": {
+                "version": "17.6.0",
+                "additional_details": {
+                    "dataset": dataset,
+                    "task": task,
+                    "validation_split": True,
+                    "few_shot": "false",
+                    "raw_results": [{f"test_{metric}": value} for value in raw_scores],
+                },
+            },
+            "evaluation_results": [
+                {
+                    "evaluation_name": f"test_{metric}",
+                    "score_details": {"score": expected_mean},
+                },
+                {
+                    "evaluation_name": f"test_{metric}_se",
+                    "score_details": {"score": 999.0},
+                },
+            ],
+        }
+
+        grouped = group_results_by_model(results=[record])
+        scores = next(
+            dataset_scores
+            for model_scores in grouped.values()
+            if (dataset_scores := model_scores.get(dataset))
+        )[0]
+
+        assert scores[1] == expected_mean
+        if math.isnan(expected_std):
+            assert math.isnan(scores[2])
+        else:
+            assert scores[2] == pytest.approx(expected_std)
+
+    @pytest.mark.parametrize(
         ("raw", "expected"),
         [
             ([-0.6, -0.8, float("nan"), float("inf"), -101, "bad"], [-60.0, -80.0]),

@@ -27,6 +27,7 @@ from src.leaderboards import leaderboard_generation
 from src.leaderboards.enums import LeaderboardCategory
 from src.leaderboards.invalid_results import InvalidResult, load_invalid_results
 from src.leaderboards.leaderboard_generation import (
+    PreparedLeaderboardResults,
     _build_category_dataset_maps,
     _compute_eligible_models_and_ranks,
     _create_simplified_and_rename,
@@ -1380,6 +1381,62 @@ def test_generate_generative_csv_keeps_optional_orthogonal_scores_out_of_rank(
     assert hallucination_col in with_scores.columns
     assert with_scores[values_col].tolist() == ["35.00 ± 0.20", "35.68"]
     assert with_scores[hallucination_col].tolist() == ["0.50 ± 0.00", "0.5"]
+
+
+def test_generate_leaderboard_bootstrap_interval_uses_95_percent_standard_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The public CSV reports the 95% margin from standard error.
+
+    Args:
+        monkeypatch: Pytest fixture for replacing external configuration.
+        tmp_path: Temporary directory for generated files.
+    """
+    dataset = ANGRY_TWEETS_CONFIG.name
+    model_id = "org/model"
+    metadata = {
+        model_id: {
+            "generative_type": "instruction_tuned",
+            "model_type": None,
+            "parameters": 100,
+            "vocabulary_size": math.nan,
+            "context": math.nan,
+            "release_date": None,
+            "open": True,
+            "commercial": False,
+            "merge": False,
+            "trained_from_scratch": False,
+        }
+    }
+    prepared = PreparedLeaderboardResults(
+        model_results={model_id: {dataset: [([70.0, 80.0], 75.0, 2.0)]}},
+        metadata=metadata,
+        invalid_datasets={},
+    )
+    monkeypatch.setattr(leaderboard_generation, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(
+        leaderboard_generation,
+        "official_datasets_for_language",
+        lambda language: {ANGRY_TWEETS_CONFIG.task.name: [dataset]},
+    )
+    monkeypatch.setattr(leaderboard_generation, "NUM_BOOTSTRAPS", 20)
+
+    leaderboard_generation.generate_leaderboard(
+        leaderboard_name="danish",
+        language_names=["danish"],
+        categories=[LeaderboardCategory.GENERATIVE],
+        force=True,
+        prepared_results=prepared,
+    )
+
+    generated = pd.read_csv(tmp_path / "danish_generative.csv", skiprows=1)
+    score_column = next(column for column in generated if dataset in column)
+    assert generated.loc[0, score_column] == "75.00 ± 3.92"
+
+    rank_score = generated.loc[0, "Rank score"]
+    point, interval = rank_score.split(" [")
+    lower, upper = (float(value) for value in interval.rstrip("]").split(", "))
+    assert lower <= float(point) <= upper
 
 
 def test_generate_leaderboard_projects_orthogonal_scores_to_plain_model_variants(
