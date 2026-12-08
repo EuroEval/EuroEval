@@ -427,6 +427,8 @@ class TestGroupResultsByModel:
             ("angry-tweets", [60.0, 80.0], 70.0, 14.1421356237),
             ("angry-tweets", [60.0], 70.0, math.nan),
             ("valeu-da", [60.0, 80.0], 70.0, 10.0),
+            ("valeu-da", [60.0], 70.0, math.nan),
+            ("valeu-da", [70.0, 70.0], 70.0, 0.0),
             ("speed", [60.0, 80.0], 70.0, math.nan),
         ],
     )

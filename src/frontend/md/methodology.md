@@ -66,7 +66,9 @@ For each model and dataset that supports sample bootstrapping, we evaluate the m
 across 10 bootstrap iterations, resampling the training and test samples with
 replacement. The reported point score remains the mean of the iteration scores. Its
 approximate normal 95% bootstrap interval is the point mean ± 1.96 times the sample
-standard deviation of the bootstrap scores. This is not a standard error of the mean:
+standard deviation of the bootstrap scores. European Values instead reports a
+conditional Student-t interval for repeated-run means on its fixed questions. This is
+not a standard error of the mean:
 we do not divide the bootstrap spread by the square root of the number of iterations.
 
 Ten iterations make this interval estimate noisy; nominal 95% coverage is not guaranteed.

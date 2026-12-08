@@ -1291,6 +1291,97 @@ def test_generate_all_models_csv_preserves_classifier_icon(
     assert icons == {"org/laya": "🎯", "org/encoder": "🔍"}
 
 
+@pytest.mark.parametrize(
+    ("danish_scores", "swedish_scores", "expected"),
+    [
+        ([30.0, 40.0], None, "35.00 ± 63.53"),
+        ([30.0, 40.0], [40.0, 50.0, 60.0], "42.50 ± 12.44"),
+        ([30.0, 40.0], [50.0], "42.50"),
+        ([35.0, 35.0], [50.0, 50.0], "42.50 ± 0.00"),
+        (
+            [30.0, 40.0, math.nan, math.inf, -1.0, 101.0],
+            [40.0, 50.0, 60.0],
+            "42.50 ± 12.44",
+        ),
+    ],
+)
+def test_generate_european_values_repeat_mean_intervals(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    danish_scores: list[float],
+    swedish_scores: list[float] | None,
+    expected: str,
+) -> None:
+    """Generate conditional repeat intervals through real score extraction.
+
+    Args:
+        monkeypatch: Pytest fixture for isolating output and scope metadata.
+        tmp_path: Temporary CSV output directory.
+        danish_scores: Danish evaluation repeats, including invalid observations.
+        swedish_scores: Optional Swedish evaluation repeats.
+        expected: Independently calculated formatted task interval.
+    """
+    records = []
+    inputs = [("angry-tweets", "sentiment-classification", "mcc", [70.0, 80.0], 75.0)]
+    inputs.append(
+        ("valeu-da", "european-values", "european_values", danish_scores, 35.0)
+    )
+    if swedish_scores is not None:
+        inputs.append(
+            ("valeu-sv", "european-values", "european_values", swedish_scores, 50.0)
+        )
+    for dataset, task, metric, raw, point in inputs:
+        records.append(
+            {
+                "model_info": {
+                    "name": "org/model",
+                    "additional_details": {"generative_type": "instruction_tuned"},
+                },
+                "eval_library": {
+                    "version": "17.6.0",
+                    "additional_details": {
+                        "dataset": dataset,
+                        "task": task,
+                        "validation_split": False,
+                        "few_shot": False,
+                        "raw_results": [{f"test_{metric}": score} for score in raw],
+                    },
+                },
+                "evaluation_results": [
+                    {
+                        "evaluation_name": f"test_{metric}",
+                        "score_details": {"score": point},
+                    }
+                ],
+            }
+        )
+    prepared = leaderboard_generation.prepare_leaderboard_results(
+        results=records, excluded_models=()
+    )
+    languages = ["danish"] if swedish_scores is None else ["danish", "swedish"]
+    monkeypatch.setattr(leaderboard_generation, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(
+        leaderboard_generation,
+        "official_datasets_for_language",
+        lambda language: {
+            "sentiment-classification": ["angry-tweets"],
+            "european-values": ["valeu-da" if language == "danish" else "valeu-sv"],
+        },
+    )
+    leaderboard_generation.generate_leaderboard(
+        leaderboard_name="repeat-intervals",
+        language_names=languages,
+        categories=[LeaderboardCategory.GENERATIVE],
+        force=True,
+        prepared_results=prepared,
+    )
+    frame = pd.read_csv(
+        tmp_path / "repeat-intervals_generative.csv", skiprows=1, dtype=str
+    )
+    column = next(col for col in frame if "European Values" in col)
+    assert frame[column].tolist() == [expected]
+
+
 def test_generate_generative_csv_keeps_optional_orthogonal_scores_out_of_rank(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

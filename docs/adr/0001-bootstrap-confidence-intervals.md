@@ -41,8 +41,6 @@ replicates. Ten replicates still produce a noisy approximate interval, not guara
 estimate fully paired within-dataset covariance. Newly generated rank medians and ties
 may differ; historical result files and raw scores are not rewritten. Unsupported
 non-bootstrap evaluations remain point-only when their status is known. European Values
-repeats are ordinary observations of a fixed loaded dataset, so its leaderboard uses the
-sample standard deviation divided by the square root of the repeat count, with Student-t
-intervals and Welch-Satterthwaite degrees of freedom for language aggregation. These
-conditional repeat-mean intervals do not represent dataset-sampling uncertainty. Bootstrap
-uncertainty elsewhere retains the normal 1.96 multiplier.
+repeat-mean intervals are a separate conditional exception documented in
+[ADR 0002](0002-european-values-intervals.md). Bootstrap uncertainty elsewhere retains
+the normal 1.96 multiplier.
