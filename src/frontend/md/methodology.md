@@ -62,18 +62,19 @@ can be overridden with the `--generative-type` flag.
 
 ## Robust Evaluation
 
-For each model and dataset, we evaluate the model as described above 10 times, each time
-on a bootstrapped (i.e., sampling with replacement) version of the training and test
-set. The evaluation score is then the mean of these scores, along with a 95% confidence
-interval, computed as the mean ± 1.96 x [standard
-error](https://en.wikipedia.org/wiki/Standard_error) of the mean, where the standard
-error of the mean is the [sample standard
-deviation](https://en.wikipedia.org/wiki/Standard_deviation#Corrected_sample_standard_deviation)
-divided by the square root of the number of samples.
+For each model and dataset that supports sample bootstrapping, we evaluate the model
+across 10 bootstrap iterations, resampling the training and test samples with
+replacement. The reported point score remains the mean of the iteration scores. Its
+approximate normal 95% bootstrap interval is the point mean ± 1.96 times the sample
+standard deviation of the bootstrap scores. This is not a standard error of the mean:
+we do not divide the bootstrap spread by the square root of the number of iterations.
 
-The bootstrap theorem means that this mean and associated confidence interval will be
-asymptotically correct, giving us a more reliable estimate of the true performance of
-the model, rather than just the performance on a single test set, which can be noisy.
+Ten iterations make this interval estimate noisy; nominal 95% coverage is not guaranteed.
+The method reflects variation across the complete observed procedure, including
+resampling training data and few-shot demonstrations where applicable, but it does not
+capture every source of uncertainty. Configurations that do not bootstrap samples and
+speed measurements do not receive a bootstrap interval. A constant observed spread can
+legitimately yield a zero-width interval.
 
 ## Encoder Finetuning
 
@@ -245,22 +246,23 @@ many of each there happen to be.
 
 ### Confidence intervals
 
-The leaderboard reports each overall mean rank score as **score ± margin**, where the
-margin is a 95% confidence interval computed by bootstrap resampling rather than by
-propagating analytical error through the nested means:
+The leaderboard reports rank-score point estimates with percentile bounds. For each of
+100 outer bootstrap replicates, datasets are resampled with replacement within task and
+the hierarchy is recomputed using the existing fixed dataset normalizers. Each dataset
+contributes one draw from its empirical bootstrap-score distribution, centred on the
+stored point score. This approximates the distribution of the already bootstrapped
+statistics rather than resampling the iterations again. The 2.5th and 97.5th percentiles
+are shown as the bounds; the stored point estimate remains the ranking score and is used
+for sorting.
 
-1. **Resample datasets with replacement**, stratified by task (each task's datasets are
-   resampled independently, preserving the task structure).
-2. **Recompute the full hierarchy** — dataset scores, task means, language means, overall
-   mean — for every model.
-3. **Repeat** 100 times and take the 2.5th and 97.5th percentiles as the interval, with
-   the median as the point estimate.
-
-Because every model is scored on the same resampled datasets, the bootstrap correctly
-accounts for the correlation between models that share datasets, which makes near-ties
-visible (Robustness). Adding a model can only shift `pooled_std(d)` and the per-dataset
-leader locally, so its effect on other models is small and shrinks as more models are
-added (Minimal Change).
+The resampled dataset set is shared across models, but within-dataset model uncertainty
+is drawn independently as an approximation; it does not estimate fully paired
+within-dataset covariance. Models also need shared datasets to contribute to the paired
+tie calculation. Non-bootstrap inputs and unsupported uncertainty are point-only. Ties
+are assigned by the ranking algorithm's paired percentile test, not by whether displayed
+intervals overlap. As with other intervals, a nominal 95% interpretation is approximate.
+Existing orthogonal-task uncertainty propagation is independent of these rank-score
+bootstrap intervals.
 
 ### Orthogonal task score intervals
 

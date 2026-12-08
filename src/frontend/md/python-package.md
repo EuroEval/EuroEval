@@ -1193,10 +1193,12 @@ Here is an abbreviated example:
 ```
 
 !!! note
-    The `_se` values stored internally are 95 % confidence interval half-widths
-    (`1.96 × SE`).  They are exposed in the EEE output as a
-    `confidence_interval { lower, upper, confidence_level: 0.95 }`, which is the
-    correct EEE field for this statistic.
+    For bootstrap evaluations, the `_se` values stored internally are compatibility
+    fields containing the approximate normal 95 % interval half-width (`1.96 ×` the
+    sample standard deviation of bootstrap scores; not a standard error of the mean).
+    They are exposed in EEE as `confidence_interval { lower, upper,
+    confidence_level: 0.95 }`. Importing an existing EEE interval preserves its
+    supplied bounds and does not recalculate it.
 
 The EEE format can be read back into a `BenchmarkResult` object without any loss of
 information:

@@ -19,6 +19,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Corrected the Faroese named-entity-recognition prompts.
+- Corrected approximate normal bootstrap intervals to use the spread of bootstrap scores,
+  and preserved asymmetric percentile bounds for rank-score displays.
 - Preserve reliable per-sample logprob label predictions when other samples in the
   batch require text-based fallback.
 - Download only the configured pipeline file from Hugging Face, avoiding repository
