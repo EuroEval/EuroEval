@@ -1,27 +1,47 @@
 # ADR 0003: Candidate log-likelihood classification
 
-## Status
+- Status: Accepted
+- Date: 2026-12-09
 
-Accepted
+## Context
+
+The default classification protocol extracts a label from generated text and token
+log probabilities. That does not measure the probability of a complete label, which
+matters when labels share a token prefix or span different numbers of tokens. BPC
+answers a different question: it scores the gold answer as text and removes the
+options from multiple-choice prompts. Researchers need to compare full candidate
+continuations without making their scores interchangeable with official results.
+
+## Options considered
+
+- Extend generated-label extraction. This keeps one protocol, but generated text and
+  its alternatives do not provide the conditional probability of every complete label.
+- Reuse BPC or normalise by continuation length. Both change the research question:
+  the desired prediction is the most probable complete candidate, not the most
+  probable average token or the score of the gold answer.
+- Add an opt-in protocol using explicit token-ID prompts and native vLLM prompt
+  log probabilities. This scores each candidate without falling back to LiteLLM,
+  truncation, or a different tokenisation.
 
 ## Decision
 
-Candidate log-likelihood classification is an opt-in research scoring mode for base
-decoders on sequence and multiple-choice classification. It scores each complete
-candidate continuation with the raw sum of its natural-log token probabilities and
-selects the highest score. Candidate order breaks ties. No length normalisation,
-LiteLLM transport, or reuse of the BPC prompt formulation is permitted. The mode is
-mutually exclusive with BPC and leaves the separate default canary protocol unchanged.
-
-Scoring must preserve the exact tokenised prompt context, including BOS, transfer
-trailing prompt whitespace into the continuation, and fail closed on mismatched,
-missing, non-finite, positive, or overlength token scores. Results are not eligible for
-official storage or leaderboard aggregation because the official result identity does
-not include this scoring mode. Local research outputs remain usable.
+Offer candidate log-likelihood for base decoders on sequence and multiple-choice
+classification only, mutually exclusive with BPC. Use the plain base prompt with any
+few-shot demonstrations and the row's displayed options intact. Select the canonical
+label with the highest raw sum of natural-log continuation probabilities, breaking ties
+in candidate order. Transfer trailing prompt whitespace to the scored continuation
+and require the encoded context, including BOS when present, to be an exact prefix of
+the jointly encoded sequence. Discard vLLM's one required generated token. Missing
+probabilities outside the continuation, such as at the first prompt token, are normal;
+missing, mismatched, non-finite, or positive continuation probabilities, and requests
+that exceed the context budget, abort the result record.
 
 ## Consequences
 
-The mode needs separate caches and result identity dimensions so resumed work cannot
-reuse default-scored outputs. EEE metadata records the mode explicitly while legacy
-results default to false. Official admission and aggregation must reject or exclude this
-mode before deduplication.
+Research outputs have their own cache and local result identity. EEE records mark the
+research mode explicitly; absence denotes the default and preserves the existing
+canary protocol. The official store and volunteer protocol keep their four-dimensional
+identity. They reject candidate-scored inputs, and leaderboards exclude those records
+before deduplication, score aggregation, or metadata extraction. Strict token alignment
+can make individual tokenizer/prompt combinations unsupported rather than silently
+changing the prompt or scoring a partial evaluation.

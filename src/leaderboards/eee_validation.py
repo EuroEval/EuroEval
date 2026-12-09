@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 
+from euroeval.eee_utils import parse_candidate_mode
+
 from .constants import REQUIRED_METADATA_FIELDS
 
 logger = logging.getLogger(__name__)
@@ -59,6 +61,9 @@ def validate_eee_record(record: dict[str, object], context: str = "record") -> N
     if not is_eee_record(record=record):
         raise ValueError(f"{context} is not an EEE-format record.")
 
+    if not has_public_scoring_mode(record=record):
+        raise ValueError(f"{context} has an ineligible candidate log-likelihood mode.")
+
     additional: dict = record.get("model_info", {}).get("additional_details", {})
     missing = [field for field in REQUIRED_METADATA_FIELDS if field not in additional]
     if missing:
@@ -76,6 +81,29 @@ def validate_eee_record(record: dict[str, object], context: str = "record") -> N
             f"{context} has non-boolean precious metadata field(s): "
             + ", ".join(non_bool)
         )
+
+
+def has_public_scoring_mode(record: dict[str, object]) -> bool:
+    """Check that a record can use the four-dimensional canonical identity.
+
+    Args:
+        record: Result record in EEE or legacy format.
+
+    Returns:
+        Whether the record declares neither candidate scoring nor invalid mode metadata.
+    """
+    try:
+        if parse_candidate_mode(additional=record):
+            return False
+        library = record.get("eval_library")
+        details = (
+            library.get("additional_details", {}) if isinstance(library, dict) else {}
+        )
+        return isinstance(details, dict) and not parse_candidate_mode(
+            additional=details
+        )
+    except ValueError:
+        return False
 
 
 def is_eee_record(record: dict[str, object]) -> bool:

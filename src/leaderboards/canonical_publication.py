@@ -21,6 +21,7 @@ from tqdm.auto import tqdm
 from euroeval.numeric_model_metadata import positive_context_length, positive_integer
 
 from .contamination_canary import is_canary_record
+from .eee_validation import has_public_scoring_mode
 from .result_conflicts import (
     POLICY_VERSION,
     ConflictChoice,
@@ -137,6 +138,10 @@ def _validated_candidates(
         record = _decode_record(content, "candidate")
         if is_canary_record(record):
             raise PublicationError("Canary records cannot be published canonically")
+        if not has_public_scoring_mode(record=record):
+            raise PublicationError(
+                "Candidate log-likelihood results cannot be published canonically"
+            )
         details = _model_additional_details(record=record)
         for key, validator in (
             ("num_model_parameters", positive_integer),

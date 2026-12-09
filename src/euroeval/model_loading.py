@@ -15,6 +15,7 @@ from .benchmark_modules import (
     VLLMModel,
     ZeroShotClassifierModel,
 )
+from .candidate_loglikelihood import CANDIDATE_TASK_GROUPS
 from .enums import DataType, GenerativeType, InferenceBackend, ModelType
 from .exceptions import InvalidModel
 from .logging_utils import log_once
@@ -83,6 +84,25 @@ def validate_bits_per_character_generative_type(
         )
 
 
+def validate_candidate_model_config(model_config: "ModelConfig") -> None:
+    """Reject configurations that cannot run native base-decoder scoring.
+
+    Args:
+        model_config: Model configuration resolved without loading weights.
+
+    Raises:
+        InvalidModel: If the model or backend cannot score candidates.
+    """
+    if (
+        model_config.model_type != ModelType.GENERATIVE
+        or model_config.inference_backend != InferenceBackend.VLLM
+        or model_config.fresh
+    ):
+        raise InvalidModel(
+            "Candidate log-likelihood requires a native vLLM base decoder"
+        )
+
+
 if t.TYPE_CHECKING:
     from .benchmark_modules import BenchmarkModule
     from .data_models import BenchmarkConfig, DatasetConfig, ModelConfig
@@ -115,6 +135,13 @@ def load_model(
         InvalidModel:
             If the model is not a supported model type.
     """
+    if benchmark_config.use_candidate_loglikelihood:
+        validate_candidate_model_config(model_config=model_config)
+        if dataset_config.task.task_group not in CANDIDATE_TASK_GROUPS:
+            raise InvalidModel(
+                "Candidate log-likelihood requires a classification dataset"
+            )
+
     log_once(f"\nLoading the model {model_config.model_id}...", level=logging.INFO)
 
     # The order matters; the first model type that matches will be used. For this

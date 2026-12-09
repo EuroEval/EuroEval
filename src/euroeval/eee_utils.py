@@ -127,7 +127,9 @@ def benchmark_result_from_eee_dict(config: dict) -> "BenchmarkResult":
         use_bits_per_character=parse_optional_bool(
             eval_lib_additional.get("use_bits_per_character")
         ),
-        use_candidate_loglikelihood=_parse_candidate_mode(eval_lib_additional),
+        use_candidate_loglikelihood=parse_candidate_mode(
+            additional=eval_lib_additional
+        ),
         euroeval_version=parse_optional_str(
             None
             if eval_library.get("version") == "unknown"
@@ -157,18 +159,24 @@ def benchmark_result_from_eee_dict(config: dict) -> "BenchmarkResult":
     )
 
 
-def _parse_candidate_mode(additional: dict) -> bool:
-    value = additional.get("use_candidate_loglikelihood")
-    if value is None:
-        return False
-    parsed = parse_optional_bool(value)
-    if parsed is None:
-        raise ValueError("Invalid candidate log-likelihood metadata")
-    if isinstance(value, str) and value.lower() not in {"true", "false"}:
-        raise ValueError("Invalid candidate log-likelihood metadata")
-    if not isinstance(value, (str, bool)):
-        raise ValueError("Invalid candidate log-likelihood metadata")
-    return parsed
+def parse_candidate_mode(additional: dict) -> bool:
+    """Parse the EEE candidate scoring flag without coercing malformed values.
+
+    Args:
+        additional: EEE evaluation library additional details.
+
+    Returns:
+        The scoring mode, defaulting to false only when the field is absent.
+
+    Raises:
+        ValueError: If the flag is neither a boolean nor a boolean string.
+    """
+    value = additional.get("use_candidate_loglikelihood", False)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.lower() in {"true", "false"}:
+        return value.lower() == "true"
+    raise ValueError("Invalid candidate log-likelihood metadata")
 
 
 def parse_optional_bool(value: str | bool | None) -> bool | None:
@@ -356,7 +364,6 @@ def benchmark_result_to_eee_dict(result: "BenchmarkResult") -> dict:
         "use_bits_per_character": str(result.use_bits_per_character).lower()
         if result.use_bits_per_character is not None
         else None,
-        "use_candidate_loglikelihood": str(result.use_candidate_loglikelihood).lower(),
         "transformers_version": result.transformers_version or None,
         "torch_version": result.torch_version or None,
         "vllm_version": result.vllm_version or None,
@@ -365,6 +372,8 @@ def benchmark_result_to_eee_dict(result: "BenchmarkResult") -> dict:
         "laya_version": result.laya_version or None,
         "raw_results": json.dumps(raw_results, ensure_ascii=False),
     }
+    if result.use_candidate_loglikelihood:
+        eval_lib_additional_details["use_candidate_loglikelihood"] = "true"
     if result.contamination_canary_evidence is not None:
         eval_lib_additional_details["contamination_canary_evidence"] = json.dumps(
             result.contamination_canary_evidence,

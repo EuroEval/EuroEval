@@ -107,8 +107,9 @@ def validate_record(
         or not details["dataset"]
         or not isinstance(details.get("task"), str)
         or not details["task"]
+        or not has_public_scoring_mode(record=record, details=details)
     ):
-        _fail("record has no canonical dataset/task identity.")
+        _fail("record has no eligible canonical dataset/task identity.")
     dataset = t.cast(str, details["dataset"])
     if dataset == CANARY_RESULT_DATASET or dataset.startswith(
         CANARY_RESULT_DATASET + "-"
@@ -451,3 +452,22 @@ def _metric(result: object, dataset: str, warnings: list[str]) -> None:
             isinstance(x, float) and not math.isfinite(x) for x in uncertainty.values()
         ):
             _fail("evaluation uncertainty is invalid.")
+
+
+def has_public_scoring_mode(record: dict, details: dict) -> bool:
+    """Check scoring-mode eligibility using only the volunteer EEE envelope.
+
+    Args:
+        record: Submitted or stored result record.
+        details: The evaluation library's additional details.
+
+    Returns:
+        Whether both locations omit candidate mode or declare it false.
+    """
+    for mapping in (record, details):
+        mode = mapping.get("use_candidate_loglikelihood", False)
+        if mode is not False and not (
+            isinstance(mode, str) and mode.lower() == "false"
+        ):
+            return False
+    return True

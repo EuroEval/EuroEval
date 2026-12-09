@@ -13,6 +13,7 @@ from pathlib import Path
 from euroeval.data_models import BenchmarkResult
 
 from . import result_conflicts
+from .eee_validation import has_public_scoring_mode
 from .records import strip_anchor
 
 # Type alias for the identity tuple
@@ -61,7 +62,12 @@ def identity_from_benchmark_result(result: BenchmarkResult) -> ResultIdentity:
 
     Returns:
         Identity tuple ``(model_id, dataset, validation_split, few_shot)``.
+
+    Raises:
+        ValueError: If the result is ineligible for canonical storage.
     """
+    if result.use_candidate_loglikelihood:
+        raise ValueError("Candidate log-likelihood results are not canonical")
     return (result.model, result.dataset, result.validation_split, result.few_shot)
 
 
@@ -88,6 +94,8 @@ def identity_from_eee_record(record: dict) -> ResultIdentity:
         ValueError:
             If required fields are missing or invalid.
     """
+    if not has_public_scoring_mode(record=record):
+        raise ValueError("Candidate log-likelihood results are not canonical")
     model_info = record.get("model_info", {})
     model_id = model_info.get("id") or model_info.get("name")
     if not model_id:

@@ -9,6 +9,8 @@ from tqdm.auto import tqdm
 
 from euroeval.jsonl_io import parse_jsonl_lines
 
+from .eee_validation import has_public_scoring_mode
+
 
 def load_records_from_jsonl_files(
     paths: list[Path], *, progress_bar: bool = True
@@ -48,7 +50,7 @@ def load_records_from_result_tree(results_dir: Path) -> list[dict[str, object]]:
             result files.
 
     Returns:
-        Parsed records from all JSON files in the tree.
+        Parsed records from the tree, excluding ineligible scoring modes.
 
     Raises:
         json.JSONDecodeError:
@@ -71,6 +73,7 @@ def load_records_from_result_tree(results_dir: Path) -> list[dict[str, object]]:
         if not isinstance(record, dict):
             raise ValueError(f"Expected dict in {path}, got {type(record).__name__}")
 
-        records.append(record)
+        if has_public_scoring_mode(record=record):
+            records.append(record)
 
     return records

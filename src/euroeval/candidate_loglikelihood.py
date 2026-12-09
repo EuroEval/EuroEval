@@ -1,70 +1,176 @@
-"""Strict candidate-continuation scoring for classification experiments."""
+"""Strict log-likelihood scoring of complete candidate continuations."""
 
 import collections.abc as c
 import math
+import typing as t
+
+from .enums import TaskGroup
+
+CANDIDATE_TASK_GROUPS = frozenset(
+    {TaskGroup.SEQUENCE_CLASSIFICATION, TaskGroup.MULTIPLE_CHOICE_CLASSIFICATION}
+)
+
+
+class TokenEncoder(t.Protocol):
+    """Encode a string with the model's special-token policy."""
+
+    def __call__(self, text: str, /, *, add_special_tokens: bool) -> list[int]:
+        """Return the encoded token IDs.
+
+        Args:
+            text: Input text.
+            add_special_tokens: Whether to include the model's special tokens.
+
+        Returns:
+            Token IDs in order.
+        """
+        ...
 
 
 def score_candidates(
     *,
-    prompt: str,
-    candidates: c.Sequence[str],
-    tokenizer: object,
-    scorer: c.Callable[[list[int]], c.Sequence[tuple[int, float] | None]],
+    prompts: c.Sequence[str],
+    candidates: c.Sequence[c.Sequence[str]],
+    encode: TokenEncoder,
+    scorer: c.Callable[
+        [list[list[int]]], c.Iterable[c.Sequence[tuple[int, float] | None]]
+    ],
     max_length: int,
-) -> dict[str, float]:
-    """Score complete candidate continuations using native token log probabilities.
+) -> list[dict[str, float]]:
+    """Score complete continuations, retaining each row's candidate order.
 
-    Joint tokenisation is validated against the prompt tokenisation to prevent
-    boundary merges from silently changing the context. Trailing prompt whitespace
-    is transferred to each continuation before tokenisation.
+    Joint tokenisation must preserve the encoded context, including BOS. Trailing
+    prompt whitespace belongs to the scored continuation. Validate the entire batch
+    before requesting token probabilities.
 
     Args:
-        prompt: The complete prompt before a candidate label.
-        candidates: Distinct, nonempty continuations in tie-breaking order.
-        tokenizer: Tokeniser exposing ``encode(text, add_special_tokens=...)``.
-        scorer: Scores actual token IDs in a prompt, returning ID/logprob pairs.
-        max_length: Maximum permitted model context length.
+        prompts: One few-shot or zero-shot prompt per row.
+        candidates: Distinct, nonempty continuations for each prompt.
+        encode: The model tokenizer's encode method.
+        scorer: Scores explicit token sequences in order, returning aligned actual
+            token ID/logprob pairs, or None for positions without logprobs.
+        max_length: Maximum prompt length, excluding any throwaway generated token.
 
     Returns:
-        Raw sums of natural-log token probabilities, in candidate order.
+        Per-row raw sums of natural-log token probabilities, in candidate order.
 
     Raises:
-        ValueError: If candidates are ambiguous, tokenisation is not prefix-safe,
-            or scoring output is incomplete or invalid.
+        ValueError: If tokenisation or log probabilities cannot be aligned exactly.
     """
-    if not candidates or any(not candidate for candidate in candidates):
-        raise ValueError("Candidate continuations must be nonempty")
-    if len(set(candidates)) != len(candidates):
-        raise ValueError("Candidate continuations must be distinct")
-    whitespace = prompt[len(prompt.rstrip()) :]
-    context = prompt.rstrip()
-    context_ids = tokenizer.encode(context, add_special_tokens=True)
-    results: dict[str, float] = {}
-    for candidate in candidates:
-        full_ids = tokenizer.encode(
-            context + whitespace + candidate, add_special_tokens=True
-        )
-        if full_ids[: len(context_ids)] != context_ids:
-            raise ValueError(
-                "Prompt and continuation tokenisation are not prefix-compatible"
-            )
-        continuation_ids = full_ids[len(context_ids) :]
-        if not continuation_ids:
-            raise ValueError("Candidate continuation produced no tokens")
-        if len(full_ids) > max_length:
-            raise ValueError("Candidate exceeds model context length")
-        entries = scorer(full_ids)
-        if len(entries) != len(full_ids):
-            raise ValueError("Scorer returned an unexpected token count")
-        values: list[float] = []
-        for expected_id, entry in zip(full_ids, entries, strict=True):
-            if entry is None or entry[0] != expected_id:
-                raise ValueError("Scorer returned missing or mismatched token IDs")
-            value = entry[1]
-            if not math.isfinite(value) or value > 0:
+    token_ids: list[list[int]] = []
+    context_lengths: list[int] = []
+    for prompt, row in zip(prompts, candidates, strict=True):
+        if not row or any(not candidate.strip() for candidate in row):
+            raise ValueError("Candidate continuations must be nonempty")
+        if len(set(row)) != len(row):
+            raise ValueError("Candidate continuations must be distinct")
+        context_ids = encode(prompt.rstrip(), add_special_tokens=True)
+        if not context_ids:
+            raise ValueError("Candidate scoring requires a nonempty token context")
+        for candidate in row:
+            full_ids = encode(prompt + candidate, add_special_tokens=True)
+            if full_ids[: len(context_ids)] != context_ids:
                 raise ValueError(
-                    "Token log probabilities must be finite and nonpositive"
+                    "Prompt and continuation are not token-prefix compatible"
                 )
-            values.append(value)
-        results[candidate] = sum(values[-len(continuation_ids) :])
-    return results
+            if len(full_ids) == len(context_ids):
+                raise ValueError("Candidate continuation produced no tokens")
+            if len(full_ids) > max_length:
+                raise ValueError("Candidate exceeds model context length")
+            token_ids.append(full_ids)
+            context_lengths.append(len(context_ids))
+
+    sums = [
+        _sum_continuation(ids=ids, context_length=start, entries=entries)
+        for ids, start, entries in zip(
+            token_ids, context_lengths, scorer(token_ids), strict=True
+        )
+    ]
+    return _collect_scores(candidates=candidates, sums=sums)
+
+
+def _collect_scores(
+    candidates: c.Sequence[c.Sequence[str]], sums: list[float]
+) -> list[dict[str, float]]:
+    """Reassociate the flat scores with their original rows.
+
+    Args:
+        candidates: Ordered continuations per row.
+        sums: Scores in flattened candidate order.
+
+    Returns:
+        Candidate scores by row.
+    """
+    scores = iter(sums)
+    return [{candidate: next(scores) for candidate in row} for row in candidates]
+
+
+def _sum_continuation(
+    ids: list[int], context_length: int, entries: c.Sequence[tuple[int, float] | None]
+) -> float:
+    """Sum the actual-token logprobs of the continuation.
+
+    Args:
+        ids: Full joint token IDs.
+        context_length: Index of the first scored token.
+        entries: Scorer response aligned with the full prompt.
+
+    Returns:
+        The unnormalised continuation log-likelihood.
+
+    Raises:
+        ValueError: If the response does not score the full continuation exactly.
+    """
+    if len(entries) != len(ids):
+        raise ValueError("Scorer returned an unexpected token count")
+    total = 0.0
+    for index, (expected_id, entry) in enumerate(zip(ids, entries, strict=True)):
+        if entry is not None and entry[0] != expected_id:
+            raise ValueError("Scorer returned mismatched token IDs")
+        if index < context_length:
+            continue
+        if entry is None:
+            raise ValueError("Scorer returned missing continuation log probabilities")
+        value = entry[1]
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value > 0
+        ):
+            raise ValueError("Token log probabilities must be finite and nonpositive")
+        total += value
+    if not math.isfinite(total):
+        raise ValueError("Continuation score must be finite")
+    return total
+
+
+def select_candidate_label(labels: c.Sequence[str], scores: dict[str, float]) -> str:
+    """Select the highest-scoring canonical label with stable, ordered ties.
+
+    Args:
+        labels: Canonical labels in candidate order.
+        scores: Raw log-likelihood per canonical label.
+
+    Returns:
+        The winning canonical label, unchanged.
+
+    Raises:
+        ValueError: If the candidate labels or scores are incomplete or invalid.
+    """
+    if (
+        not labels
+        or any(not label for label in labels)
+        or len(set(labels)) != len(labels)
+        or not isinstance(scores, dict)
+        or set(labels) != scores.keys()
+        or any(
+            isinstance(score, bool)
+            or not isinstance(score, (int, float))
+            or not math.isfinite(score)
+            or score > 0
+            for score in scores.values()
+        )
+    ):
+        raise ValueError("Invalid candidate log-likelihood scores or labels")
+    return max(labels, key=scores.__getitem__)

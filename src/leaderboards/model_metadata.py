@@ -47,6 +47,7 @@ from .constants import (
     PERMISSIVE_LICENSES,
     RESULTS_DIR,
 )
+from .eee_validation import has_public_scoring_mode
 from .link_generation import ask_user_to_remove_model, generate_model_url
 from .record_fields import get_few_shot, get_task, get_version
 from .records import get_bool_field, get_model_name, plain_model_id
@@ -715,6 +716,9 @@ def record_is_valid(
     Returns:
         True if the record is valid, False otherwise.
     """
+    if not has_public_scoring_mode(record=record):
+        return False
+
     # Remove anchors from model ID, for logging purposes
     inner_anchor_match = re.search(pattern=r">(.+?)<", string=get_model_name(record))
     inner_model_id = (

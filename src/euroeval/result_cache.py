@@ -3,6 +3,7 @@
 import collections.abc as c
 import typing as t
 
+from .canary_evidence import CANARY_RESULT_TASK
 from .data_models import BenchmarkResult
 from .enums import ShotMode
 from .shot_modes import coerce_shot_mode
@@ -91,7 +92,10 @@ def get_record(
         same_dataset = record.dataset == dataset_config.name
         same_scoring_mode = (
             record.use_candidate_loglikelihood
-            == benchmark_config.use_candidate_loglikelihood
+            == (
+                benchmark_config.use_candidate_loglikelihood
+                and dataset_config.task.name != CANARY_RESULT_TASK
+            )
             and bool(record.use_bits_per_character)
             == benchmark_config.use_bits_per_character
         )
