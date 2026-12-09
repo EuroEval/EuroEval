@@ -302,7 +302,7 @@ def test_unknown_tokenizer_warns_at_startup_and_preserves_prompts(
             "euroeval.benchmark_modules.litellm.log_once",
             new=cache_arguments("message")(log),
         ),
-        caplog.at_level(logging.WARNING),
+        caplog.at_level(logging.WARNING, logger="euroeval"),
     ):
         model = LiteLLMModel(
             model_config=model_config,
