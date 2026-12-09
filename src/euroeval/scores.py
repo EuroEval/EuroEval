@@ -61,7 +61,7 @@ def log_scores(
         test_score, test_score_str = metric.postprocessing_fn(test_score)
         test_se, test_se_str = metric.postprocessing_fn(test_se)
         total_dict[f"test_{metric.name}"] = test_score
-        total_dict[f"test_{metric.name}_se"] = test_se
+        total_dict[f"test_{metric.name}_ci95_halfwidth"] = test_se
         log_str = (
             f"- {metric.pretty_name}: {test_score_str} ± {test_se_str}"
             if not np.isnan(test_se)

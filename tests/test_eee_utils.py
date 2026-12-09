@@ -145,9 +145,9 @@ class TestEeeUtils:
             results={
                 "total": {
                     "test_mcc": 42.5,
-                    "test_mcc_se": 1.2,
+                    "test_mcc_ci95_halfwidth": 1.2,
                     "test_macro_f1": 55.3,
-                    "test_macro_f1_se": 0.8,
+                    "test_macro_f1_ci95_halfwidth": 0.8,
                     "num_failed_instances": 3.0,
                 },
                 "raw": [
@@ -207,7 +207,7 @@ class TestEeeUtils:
         assert restored.results["total"]["test_mcc"] == 42.5  # ty: ignore[index]  # ty:ignore[ignore-comment-unknown-rule, invalid-argument-type]
         assert (
             abs(
-                restored.results["total"]["test_mcc_se"] - 1.2  # ty: ignore[index]  # ty:ignore[ignore-comment-unknown-rule, invalid-argument-type]
+                restored.results["total"]["test_mcc_ci95_halfwidth"] - 1.2  # ty: ignore[index]  # ty:ignore[ignore-comment-unknown-rule, invalid-argument-type]
             )
             < 1e-9
         )
@@ -215,6 +215,72 @@ class TestEeeUtils:
         assert len(restored.results["raw"]) == 2  # ty: ignore[index]  # ty:ignore[ignore-comment-unknown-rule]
 
         results_path.unlink(missing_ok=True)
+
+    def test_canonical_uncertainty_wins_over_legacy_even_when_nan(self) -> None:
+        """An explicit canonical halfwidth suppresses legacy fallback."""
+        result = BenchmarkResult(
+            dataset="dataset",
+            model="model",
+            task="sentiment-classification",
+            languages=["da"],
+            results={
+                "total": {
+                    "test_mcc": 42.0,
+                    "test_mcc_ci95_halfwidth": float("nan"),
+                    "test_mcc_se": 2.0,
+                },
+                "raw": [],
+            },
+            num_model_parameters=0,
+            max_sequence_length=0,
+            vocabulary_size=0,
+            merge=False,
+            generative=False,
+            generative_type=None,
+            few_shot=False,
+            validation_split=False,
+        )
+
+        eee = result.to_eee_dict()
+        evaluation_results = t.cast(list[dict], eee["evaluation_results"])
+        exported = evaluation_results[0]
+        assert "uncertainty" not in exported["score_details"]
+
+    def test_legacy_uncertainty_exports_without_becoming_a_metric(self) -> None:
+        """Legacy halfwidth fields remain readable and export as an EEE interval."""
+        result = BenchmarkResult(
+            dataset="dataset",
+            model="model",
+            task="sentiment-classification",
+            languages=["da"],
+            results={
+                "total": {
+                    "test_mcc": 42.0,
+                    "test_mcc_se": 2.0,
+                    "num_failed_instances": 0.0,
+                },
+                "raw": [],
+            },
+            num_model_parameters=0,
+            max_sequence_length=0,
+            vocabulary_size=0,
+            merge=False,
+            generative=False,
+            generative_type=None,
+            few_shot=False,
+            validation_split=False,
+        )
+
+        eee = result.to_eee_dict()
+        evaluation_results = t.cast(list[dict], eee["evaluation_results"])
+        assert [entry["evaluation_name"] for entry in evaluation_results] == [
+            "test_mcc"
+        ]
+        confidence_interval = evaluation_results[0]["score_details"]["uncertainty"][
+            "confidence_interval"
+        ]
+        assert confidence_interval["lower"] == 40.0
+        assert confidence_interval["upper"] == 44.0
 
     @pytest.mark.parametrize(
         ("metric_name", "score", "expected_config"),
@@ -309,7 +375,7 @@ class TestEeeUtils:
         restored = BenchmarkResult.from_dict(eee)
         total = t.cast(dict[str, float], restored.results["total"])
         assert total[metric_name] == score
-        assert total[f"{metric_name}_se"] == 1.5
+        assert total[f"{metric_name}_ci95_halfwidth"] == 1.5
         assert restored.results["raw"] == result.results["raw"]
 
     def test_older_eee_records_without_provenance_remain_readable(
@@ -362,7 +428,7 @@ class TestEeeUtils:
             results={
                 "total": {
                     "test_speed": 1500.0,
-                    "test_speed_se": 50.0,
+                    "test_speed_ci95_halfwidth": 50.0,
                     "num_failed_instances": 0.0,
                 },
                 "raw": [{"test_speed": 1450.0}, {"test_speed": 1550.0}],

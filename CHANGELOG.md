@@ -20,6 +20,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Write 95% confidence-interval halfwidths under `test_<metric>_ci95_halfwidth`, while
+  retaining legacy `_se` result compatibility.
 - Count every generation parser/extraction failure, including failures with correct
   fallback predictions.
 - Align dataset row metadata with fresh-then-cached prediction and reference order
