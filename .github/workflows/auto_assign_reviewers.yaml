@@ -1,17 +1,31 @@
-name: 'Auto Assign'
+name: Auto Assign
+
 on:
-  pull_request_target:
-    types:
-      - opened
-      - ready_for_review
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
 
 jobs:
   add-reviews:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request'
     permissions:
       contents: read
       pull-requests: write
     runs-on: ubuntu-latest
     steps:
-      - uses: kentaro-m/auto-assign-action@v2.0.1
+      - uses: actions/checkout@v5
         with:
-          configuration-path: .github/auto_assign.yaml
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm install --no-save @actions/github
+      - run: node --input-type=module -e "import('@actions/github').then(async ({getOctokit}) => { const {autoAssignReviewers} = await import('./src/scripts/auto-assign-reviewers.mjs'); await autoAssignReviewers({github: getOctokit(process.env.GITHUB_TOKEN), context: {payload: JSON.parse(process.env.EVENT), repo: {owner: process.env.OWNER, repo: process.env.REPO}}}); })"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT: ${{ toJSON(github.event) }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.event.repository.name }}
