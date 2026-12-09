@@ -463,6 +463,38 @@ class TestLoadRawResults:
         assert staging.exists()
 
 
+def test_candidate_records_cannot_shadow_public_results_or_consume_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ignore research files in the result tree and preserve rejected staged bytes.
+
+    Args:
+        tmp_path: Isolated canonical tree and staging file.
+        monkeypatch: Fixture to replace remote sync and backup with local operation.
+    """
+    results_dir = tmp_path / "results"
+    model_dir = results_dir / "test--model"
+    model_dir.mkdir(parents=True)
+    staging = tmp_path / "new_results.jsonl"
+    monkeypatch.setattr(result_loading, "RESULTS_DIR", results_dir)
+    monkeypatch.setattr(result_loading, "NEW_RESULTS_PATH", staging)
+    monkeypatch.setattr(result_loading, "download_missing_bucket_files", lambda: 0)
+    monkeypatch.setattr(result_loading, "backup_results", lambda **kwargs: None)
+    default = _make_eee_record()
+    research = _make_eee_record(score=0.3)
+    research["eval_library"]["additional_details"]["use_candidate_loglikelihood"] = (
+        "true"
+    )
+    (model_dir / "a-research.json").write_text(json.dumps(research))
+    (model_dir / "b-default.json").write_text(json.dumps(default))
+    assert load_raw_results(backup_offsite=False) == [default]
+    staged = "\n".join(json.dumps(record) for record in (default, research)) + "\n"
+    staging.write_text(staged)
+    with pytest.raises(ValueError):
+        load_raw_results(backup_offsite=False)
+    assert staging.read_text() == staged
+
+
 def test_storage_dedup_keeps_known_metadata_superset_in_both_orders() -> None:
     """Compatible metadata enrichment wins regardless of input order."""
     richer = _make_eee_record()

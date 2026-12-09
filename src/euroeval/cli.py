@@ -258,7 +258,13 @@ from .languages import get_all_languages
     help="Override for the number of parameters in the model. If not specified, the "
     "value will be inferred automatically from the model.",
 )
-@click.option("--use-candidate-loglikelihood", is_flag=True, default=False)
+@click.option(
+    "--use-candidate-loglikelihood",
+    is_flag=True,
+    help="Classify by raw candidate continuation log-likelihood (research only; "
+    "native vLLM base decoders, sequence or multiple-choice classification; "
+    "incompatible with --use-bits-per-character).",
+)
 def benchmark(
     model: tuple[str],
     dataset: tuple[str | DatasetConfig],

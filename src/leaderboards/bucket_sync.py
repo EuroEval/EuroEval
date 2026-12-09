@@ -22,7 +22,7 @@ from tqdm.auto import tqdm
 from .canonical_publication import BucketApi, CanonicalPublisher
 from .constants import HF_RESULTS_BUCKET, RESULTS_DIR
 from .contamination_canary import is_canary_record
-from .eee_validation import is_eee_record
+from .eee_validation import has_public_scoring_mode, is_eee_record
 from .evaluation_common import resolve_hf_token
 from .records import strip_anchor
 from .result_identity import (
@@ -72,6 +72,9 @@ def merge_results(results_file: Path) -> int:
 
     Returns:
         Number of unique results written.
+
+    Raises:
+        ValueError: If the input JSONL file contains an ineligible scoring mode.
     """
     existing: dict[ResultIdentity, dict] = {}
 
@@ -85,6 +88,18 @@ def merge_results(results_file: Path) -> int:
                     continue
                 try:
                     record = json.loads(line)
+                except json.JSONDecodeError as error:
+                    logger.debug(
+                        f"Skipping invalid JSONL line in {results_file}: {error}"
+                    )
+                    continue
+                if isinstance(record, dict) and not has_public_scoring_mode(
+                    record=record
+                ):
+                    raise ValueError(
+                        "Cannot merge candidate log-likelihood into canonical results"
+                    )
+                try:
                     identity = identity_from_eee_record(record)
                     if identity not in existing:
                         existing[identity] = record
@@ -519,6 +534,8 @@ def upload_results_to_bucket(results_file: Path) -> None:
     Raises:
         RuntimeError:
             If no Hugging Face token is available.
+        ValueError:
+            If the input JSONL file contains an ineligible scoring mode.
     """
     hf_token = resolve_hf_token()
     if not hf_token:
@@ -532,8 +549,6 @@ def upload_results_to_bucket(results_file: Path) -> None:
             f"Results file {results_file} does not exist. Nothing to upload."
         )
         return
-
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
     # PHASE 1: Parse ALL input records and build the COMPLETE path→identity map.
     # raise_on_collision is called for any distinct-identity path collision BEFORE
@@ -551,21 +566,17 @@ def upload_results_to_bucket(results_file: Path) -> None:
                 logger.debug(f"Skipping invalid JSON: {e}")
                 continue
 
-            if isinstance(record, dict) and is_canary_record(record):
-                logger.debug("Skipping private canary result")
+            if not isinstance(record, dict) or is_canary_record(record):
                 continue
+            if not has_public_scoring_mode(record=record):
+                raise ValueError(
+                    "Cannot admit candidate log-likelihood to canonical storage"
+                )
 
             try:
                 identity = identity_from_eee_record(record)
             except ValueError as e:
                 logger.debug(f"Skipping record with invalid identity: {e}")
-                continue
-
-            model_id, dataset, validation_split, few_shot = identity
-
-            # Skip records without valid model
-            if not model_id:
-                logger.debug("Skipping record without model_id")
                 continue
 
             record_path = RESULTS_DIR / identity_to_path(identity)

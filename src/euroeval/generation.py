@@ -1,6 +1,7 @@
 """Functions related to text generation of models."""
 
 import collections.abc as c
+import json
 import logging
 import sys
 import typing as t
@@ -9,6 +10,8 @@ from pathlib import Path
 from datasets import Dataset, concatenate_datasets
 from tqdm.auto import tqdm
 
+from .candidate_loglikelihood import select_candidate_label
+from .data_models import GenerativeModelOutput, SingleGenerativeModelOutput
 from .enums import BatchingPreference, TaskGroup
 from .exceptions import InvalidBenchmark, InvalidModel
 from .logging_utils import get_pbar, log, log_once
@@ -24,12 +27,7 @@ if t.TYPE_CHECKING:
     from datasets import DatasetDict
 
     from .benchmark_modules import BenchmarkModule
-    from .data_models import (
-        BenchmarkConfig,
-        DatasetConfig,
-        GenerativeModelOutput,
-        ModelConfig,
-    )
+    from .data_models import BenchmarkConfig, DatasetConfig, ModelConfig
     from .types import FailedInstance, IterationScores
 
 
@@ -93,6 +91,227 @@ def _compute_final_scores(
             benchmark_config=benchmark_config,
         )
         return {**metrics_scores, "failed_instances": failed_instances}
+
+
+def _evaluate_candidate_iteration(
+    dataset: Dataset,
+    model: "BenchmarkModule",
+    dataset_config: "DatasetConfig",
+    benchmark_config: "BenchmarkConfig",
+    cache: ModelCache,
+) -> "IterationScores":
+    """Score unique cache misses and evaluate every original row in place.
+
+    Args:
+        dataset: Prepared rows with prompts and candidate lists.
+        model: Model that scores candidate continuations.
+        dataset_config: Dataset configuration.
+        benchmark_config: Benchmark configuration.
+        cache: Candidate output cache for the dataset and model.
+
+    Returns:
+        Standard classification metrics from the canonical winning labels.
+
+    Raises:
+        InvalidBenchmark: If any row lacks complete candidate scores.
+    """
+    model_config = model.model_config
+    keys = []
+    missing: dict[str, int] = {}
+    try:
+        for index, row in enumerate(dataset):
+            key = json.dumps(
+                [
+                    model_config.model_id,
+                    model_config.revision,
+                    model_config.param,
+                    row["text"],
+                    list(
+                        zip(
+                            row["candidate_labels"],
+                            row["candidate_continuations"],
+                            strict=True,
+                        )
+                    ),
+                ],
+                ensure_ascii=False,
+            )
+            keys.append(key)
+            if key not in cache:
+                missing.setdefault(key, index)
+        if missing:
+            new_rows = dataset.select(list(missing.values()))
+            scoring_inputs = {
+                name: list(new_rows[name])
+                for name in ("text", "candidate_labels", "candidate_continuations")
+            }
+            output = model.score_candidates(inputs=scoring_inputs)
+            if output.candidate_scores is None or output.failed_instances:
+                raise InvalidBenchmark("Missing candidate log-likelihood scores")
+            for key, labels, continuations, scores in zip(
+                missing,
+                scoring_inputs["candidate_labels"],
+                scoring_inputs["candidate_continuations"],
+                output.candidate_scores,
+                strict=True,
+            ):
+                winner = select_candidate_label(labels=labels, scores=scores)
+                cache[key] = SingleGenerativeModelOutput(
+                    sequence=continuations[labels.index(winner)],
+                    predicted_label=winner,
+                    candidate_scores=scores,
+                )
+        predictions = []
+        stored_outputs = []
+        for key, labels in zip(keys, dataset["candidate_labels"], strict=True):
+            stored = cache[key]
+            if stored.candidate_scores is None:
+                raise InvalidBenchmark("Missing cached candidate scores")
+            predictions.append(
+                select_candidate_label(labels=labels, scores=stored.candidate_scores)
+            )
+            stored_outputs.append(stored)
+    except (ValueError, KeyError) as error:
+        raise InvalidBenchmark(
+            f"Candidate log-likelihood evaluation failed: {error}"
+        ) from error
+
+    if missing:
+        cache.save()
+    if benchmark_config.debug:
+        debug_log(
+            batch=dataset[:],
+            model_output=GenerativeModelOutput(
+                sequences=[stored.sequence for stored in stored_outputs],
+                predicted_labels=predictions,
+                candidate_scores=[
+                    stored.candidate_scores or {} for stored in stored_outputs
+                ],
+            ),
+            dataset_config=dataset_config,
+        )
+    references = list(dataset["label"])
+    return {
+        **model.compute_metrics(
+            model_outputs_and_labels=(predictions, references),
+            dataset=dataset,
+            benchmark_config=benchmark_config,
+        ),
+        "failed_instances": [],
+    }
+
+
+def debug_log(
+    batch: dict[str, t.Any],
+    model_output: "GenerativeModelOutput",
+    dataset_config: "DatasetConfig",
+) -> None:
+    """Log inputs and outputs for debugging purposes.
+
+    Args:
+        batch:
+            The batch of examples to evaluate on.
+        model_output:
+            The output of the model.
+        dataset_config:
+            The configuration of the dataset.
+
+    Raises:
+        InvalidBenchmark:
+            If the dataset is not passed to the metric.
+    """
+    assert model_output.predicted_labels is not None, (
+        "The predicted labels should not be None if the model output is not None."
+    )
+
+    match dataset_config.task.task_group:
+        case TaskGroup.TOKEN_CLASSIFICATION:
+            log_msgs = [""]
+            for tokens, predictions, labels in zip(
+                batch["tokens"],
+                t.cast(c.Sequence[str], model_output.predicted_labels),
+                batch["labels"],
+            ):
+                predictions = [tag.upper() for tag in predictions]
+                sample = list(zip(tokens, predictions, labels))
+                log_batches = [
+                    [("Tokens: ", "Predictions: ", "Labels: ")] + sample[i : i + 10]
+                    for i in range(0, len(sample), 10)
+                ]
+                for log_batch in log_batches:
+                    lengths = [len(max(triple, key=len)) for triple in log_batch]
+                    log_batch = [
+                        [f"{x:<{length}}" for x in triple]
+                        for triple, length in zip(log_batch, lengths)
+                    ]
+                    tokens = [triple[0] for triple in log_batch]
+                    predictions = [triple[1] for triple in log_batch]
+                    labels = [triple[2] for triple in log_batch]
+                    log_msgs.append(
+                        "\t".join(tokens)
+                        + "\n"
+                        + "\t".join(predictions)
+                        + "\n"
+                        + "\t".join(labels)
+                    )
+            log("\n\n".join(log_msgs), level=logging.DEBUG)
+            return
+
+        case (
+            TaskGroup.SEQUENCE_CLASSIFICATION | TaskGroup.MULTIPLE_CHOICE_CLASSIFICATION
+        ):
+            if "label" in batch:
+                labels = [
+                    dataset_config.prompt_label_mapping.get(label, label).lower()
+                    for label in batch["label"]
+                ]
+            else:
+                labels = [None] * len(model_output.predicted_labels)
+
+        case TaskGroup.QUESTION_ANSWERING:
+            model_output.predicted_labels = [
+                prediction["prediction_text"]  # ty: ignore[invalid-argument-type]
+                for prediction in model_output.predicted_labels
+                if isinstance(prediction, dict)
+            ]
+            labels = [label["answers"]["text"][0] for label in batch["label"]]
+
+        case TaskGroup.TEXT_TO_TEXT:
+            labels = batch["target_text"]
+
+        case _:
+            raise InvalidBenchmark(
+                f"The task group '{dataset_config.task.task_group}' is not supported."
+            )
+
+    if "messages" in batch:
+        input_texts = [messages[-1]["content"] for messages in batch["messages"]]
+    else:
+        input_texts = batch["text"]
+
+    metadata_keys: c.Sequence[str] = [
+        key
+        for key in batch.keys()
+        if key not in ["text", "messages", "label", "labels", "target_text"]
+    ]
+
+    for idx in range(len(input_texts)):
+        data_to_log: dict[str, t.Any] = {
+            "Input": input_texts[idx],
+            "Raw output": model_output.sequences[idx],
+            "Prediction": model_output.predicted_labels[idx],
+        }
+        if model_output.candidate_scores is not None:
+            data_to_log["Candidate log-likelihoods"] = model_output.candidate_scores[
+                idx
+            ]
+        if labels[idx]:
+            data_to_log["Label"] = labels[idx]
+        data_to_log |= {key.capitalize(): batch[key][idx] for key in metadata_keys}
+        log(
+            "\n".join(f"{key}: {value!r}" for key, value in data_to_log.items()),
+            level=logging.DEBUG,
+        )
 
 
 def _extract_ground_truth(
@@ -261,115 +480,6 @@ def _process_batch(
         cache.save()
 
 
-def debug_log(
-    batch: dict[str, t.Any],
-    model_output: "GenerativeModelOutput",
-    dataset_config: "DatasetConfig",
-) -> None:
-    """Log inputs and outputs for debugging purposes.
-
-    Args:
-        batch:
-            The batch of examples to evaluate on.
-        model_output:
-            The output of the model.
-        dataset_config:
-            The configuration of the dataset.
-
-    Raises:
-        InvalidBenchmark:
-            If the dataset is not passed to the metric.
-    """
-    assert model_output.predicted_labels is not None, (
-        "The predicted labels should not be None if the model output is not None."
-    )
-
-    match dataset_config.task.task_group:
-        case TaskGroup.TOKEN_CLASSIFICATION:
-            log_msgs = [""]
-            for tokens, predictions, labels in zip(
-                batch["tokens"],
-                t.cast(c.Sequence[str], model_output.predicted_labels),
-                batch["labels"],
-            ):
-                predictions = [tag.upper() for tag in predictions]
-                sample = list(zip(tokens, predictions, labels))
-                log_batches = [
-                    [("Tokens: ", "Predictions: ", "Labels: ")] + sample[i : i + 10]
-                    for i in range(0, len(sample), 10)
-                ]
-                for log_batch in log_batches:
-                    lengths = [len(max(triple, key=len)) for triple in log_batch]
-                    log_batch = [
-                        [f"{x:<{length}}" for x in triple]
-                        for triple, length in zip(log_batch, lengths)
-                    ]
-                    tokens = [triple[0] for triple in log_batch]
-                    predictions = [triple[1] for triple in log_batch]
-                    labels = [triple[2] for triple in log_batch]
-                    log_msgs.append(
-                        "\t".join(tokens)
-                        + "\n"
-                        + "\t".join(predictions)
-                        + "\n"
-                        + "\t".join(labels)
-                    )
-            log("\n\n".join(log_msgs), level=logging.DEBUG)
-            return
-
-        case (
-            TaskGroup.SEQUENCE_CLASSIFICATION | TaskGroup.MULTIPLE_CHOICE_CLASSIFICATION
-        ):
-            if "label" in batch:
-                labels = [
-                    dataset_config.prompt_label_mapping.get(label, label).lower()
-                    for label in batch["label"]
-                ]
-            else:
-                labels = [None] * len(model_output.predicted_labels)
-
-        case TaskGroup.QUESTION_ANSWERING:
-            model_output.predicted_labels = [
-                prediction["prediction_text"]  # ty: ignore[invalid-argument-type]
-                for prediction in model_output.predicted_labels
-                if isinstance(prediction, dict)
-            ]
-            labels = [label["answers"]["text"][0] for label in batch["label"]]
-
-        case TaskGroup.TEXT_TO_TEXT:
-            labels = batch["target_text"]
-
-        case _:
-            raise InvalidBenchmark(
-                f"The task group '{dataset_config.task.task_group}' is not supported."
-            )
-
-    if "messages" in batch:
-        input_texts = [messages[-1]["content"] for messages in batch["messages"]]
-    else:
-        input_texts = batch["text"]
-
-    metadata_keys: c.Sequence[str] = [
-        key
-        for key in batch.keys()
-        if key not in ["text", "messages", "label", "labels", "target_text"]
-    ]
-
-    for idx in range(len(input_texts)):
-        data_to_log: dict[str, t.Any] = {
-            "Input": input_texts[idx],
-            "Raw output": model_output.sequences[idx],
-            "Prediction": model_output.predicted_labels[idx],
-        }
-        if labels[idx]:
-            data_to_log["Label"] = labels[idx]
-        data_to_log |= {key.capitalize(): batch[key][idx] for key in metadata_keys}
-        log(
-            "\n".join(f"{key}: {value!r}" for key, value in data_to_log.items()),
-            level=logging.DEBUG,
-        )
-
-
 def generate(
     model: "BenchmarkModule",
     datasets: c.Sequence["DatasetDict"],
@@ -396,7 +506,7 @@ def generate(
 
     Raises:
         InvalidBenchmark:
-            If every attempted iteration fails.
+            If all generation iterations fail, or if any candidate scoring fails.
     """  # noqa: DOC502
     # Set up the name of the model output cache. If we are testing then we save the
     # model outputs to a different cache and ensure that that cache is deleted before
@@ -405,9 +515,11 @@ def generate(
         model_cache_dir = Path.cwd()
     else:
         model_cache_dir = Path(model_config.model_cache_dir)
-    # Namespace the cache by BPC flag so different scoring methods do not collide.
-    # MCF runs use the legacy unsuffixed cache path for backward compatibility.
-    cache_suffix = "-bpc" if benchmark_config.use_bits_per_character else ""
+    cache_suffix = ""
+    if benchmark_config.use_candidate_loglikelihood:
+        cache_suffix = "-cll"
+    elif benchmark_config.use_bits_per_character:
+        cache_suffix = "-bpc"
     if hasattr(sys, "_called_from_test"):
         cache_name = (
             f"{dataset_config.name.replace('::', '--')}{cache_suffix}"
@@ -456,6 +568,8 @@ def generate(
                 benchmark_config=benchmark_config,
             )
         except InvalidBenchmark as e:
+            if benchmark_config.use_candidate_loglikelihood:
+                raise
             log(
                 f"Iteration {idx} failed and will be skipped: {e}",
                 level=logging.WARNING,
@@ -513,6 +627,14 @@ def generate_single_iteration(
         parser or extraction failure. This does not affect task scores or BPC.
     """
     cache.load()
+    if benchmark_config.use_candidate_loglikelihood:
+        return _evaluate_candidate_iteration(
+            dataset=dataset,
+            model=model,
+            dataset_config=dataset_config,
+            benchmark_config=benchmark_config,
+            cache=cache,
+        )
 
     # Split dataset into cached and non-cached parts
     if dataset_config.bootstrap_samples:

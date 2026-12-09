@@ -251,12 +251,14 @@ class ModelCache:
             predicted_label = value_dict.pop("predicted_label", None)
             scores = value_dict.pop("scores", None)
             bpc_score = value_dict.pop("bpc_score", None)
+            candidate_scores = value_dict.pop("candidate_scores", None)
             cache[key] = SingleGenerativeModelOutput(
                 sequence=sequence,
                 predicted_label=predicted_label,
                 scores=scores,
                 metadata=HashableDict(value_dict),
                 bpc_score=bpc_score,
+                candidate_scores=candidate_scores,
             )
 
         self.cache = cache

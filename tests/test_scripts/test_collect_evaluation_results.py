@@ -387,6 +387,49 @@ def _ranked_collector_record(
     }
 
 
+def test_candidate_loglikelihood_rejects_mixed_staging_without_rewriting(
+    tmp_path: Path,
+) -> None:
+    """Preserve all staged lines if any incoming record uses candidate scoring.
+
+    Args:
+        tmp_path: Isolated staging directory.
+    """
+    stage = tmp_path / "new_results.jsonl"
+    standard = _collector_test_record(dataset="angry-tweets")
+    research = _collector_test_record(dataset="angry-tweets")
+    library = t.cast(dict, research["eval_library"])
+    library["additional_details"]["use_candidate_loglikelihood"] = "true"
+    content = json.dumps(standard) + "\n" + json.dumps(research) + "\n"
+    stage.write_text(content)
+    assert not collect_evaluation_results.upload_results_to_hf(new_results_path=stage)
+    assert stage.read_text() == content
+
+
+def _collector_test_record(dataset: str) -> dict[str, object]:
+    """Build a minimal result record for collection upload tests.
+
+    Args:
+        dataset:
+            Dataset name for the record.
+
+    Returns:
+        A minimally valid result record.
+    """
+    return {
+        "model_info": {"id": "foo/bar"},
+        "eval_library": {
+            "additional_details": {
+                "dataset": dataset,
+                "few_shot": False,
+                "validation_split": False,
+            },
+            "version": "1.0.0",
+        },
+        "retrieved_timestamp": 1704067200,
+    }
+
+
 def test_collector_abort_preserves_staging_and_local_results(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2229,30 +2272,6 @@ def test_upload_results_to_hf_excludes_local_canaries_from_publication(
     assert "ordinary" in published_datasets
     assert canary_dataset not in published_datasets
     assert canary_path.read_bytes() == private_bytes
-
-
-def _collector_test_record(dataset: str) -> dict[str, object]:
-    """Build a minimal result record for collection upload tests.
-
-    Args:
-        dataset:
-            Dataset name for the record.
-
-    Returns:
-        A minimally valid result record.
-    """
-    return {
-        "model_info": {"id": "foo/bar"},
-        "eval_library": {
-            "additional_details": {
-                "dataset": dataset,
-                "few_shot": False,
-                "validation_split": False,
-            },
-            "version": "1.0.0",
-        },
-        "retrieved_timestamp": 1704067200,
-    }
 
 
 def test_upload_results_to_hf_manual_alias_choice_beats_canonical_path(

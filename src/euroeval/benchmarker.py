@@ -54,7 +54,7 @@ from .generation import generate
 from .logging_utils import adjust_logging_level, get_pbar, log, log_once
 from .metrics.bpc import bpc_metric
 from .model_config import get_model_config
-from .model_loading import load_model
+from .model_loading import load_model, validate_candidate_model_config
 from .result_cache import filter_existing_benchmarks
 from .scores import log_scores
 from .shot_modes import (
@@ -146,7 +146,6 @@ class Benchmarker:
         | None = None,
         generative_type: GenerativeType | None = None,
         use_bits_per_character: bool = False,
-        use_candidate_loglikelihood: bool = False,
         custom_datasets_file: Path | str = Path("custom_datasets.py"),
         debug: bool = False,
         run_with_cli: bool = False,
@@ -156,6 +155,7 @@ class Benchmarker:
         vocabulary_size: int | None = None,
         num_parameters: int | None = None,
         served_model: str | None = None,
+        use_candidate_loglikelihood: bool = False,
     ) -> None:
         """Initialise the benchmarker.
 
@@ -231,7 +231,8 @@ class Benchmarker:
                 generative. If not specified, then the type will be inferred based on
                 the tags of the model. Defaults to None.
             use_candidate_loglikelihood (optional):
-                Whether to classify by scoring candidate continuations.
+                Classify by candidate continuation log-likelihood with native vLLM
+                base decoders. Incompatible with BPC. Defaults to False.
             use_bits_per_character (optional):
                 Whether to compute bits-per-character (BPC) on the ground-truth answer.
                 For multiple-choice tasks, treats benchmark as text-to-text with bare
@@ -358,7 +359,6 @@ class Benchmarker:
         gpu_memory_utilization: float | None = None,
         generative_type: GenerativeType | None = None,
         use_bits_per_character: bool | None = None,
-        use_candidate_loglikelihood: bool | None = None,
         attention_backend: t.Literal[
             *ATTENTION_BACKENDS  # ty: ignore[invalid-type-form]
         ]
@@ -374,6 +374,7 @@ class Benchmarker:
         completed_identities: c.Collection[ResultIdentity] | None = None,
         on_plan: c.Callable[[c.Sequence[ResultIdentity]], None] | None = None,
         on_result: c.Callable[[BenchmarkResult], None] | None = None,
+        use_candidate_loglikelihood: bool | None = None,
     ) -> c.Sequence[BenchmarkResult]:
         """Benchmarks models on datasets.
 
@@ -484,9 +485,9 @@ class Benchmarker:
                 The type of generative model to benchmark. Only relevant if the model is
                 generative. If not specified, then the type will be inferred based on
                 the tags of the model. Defaults to the value specified when initialising
+                the benchmarker.
             use_candidate_loglikelihood (optional):
                 Override candidate log-likelihood classification for this call.
-                the benchmarker.
             use_bits_per_character (optional):
                 Whether to compute bits-per-character (BPC) on the ground-truth answer.
                 For multiple-choice tasks, treats benchmark as text-to-text with bare
@@ -645,6 +646,17 @@ class Benchmarker:
         self._canary_evidence = []
 
         for model_config in model_configs:
+            if benchmark_config.use_candidate_loglikelihood and any(
+                not self._is_canary_dataset(config) for config in dataset_configs
+            ):
+                try:
+                    validate_candidate_model_config(model_config=model_config)
+                except InvalidModel as error:
+                    if benchmark_config.raise_errors:
+                        raise
+                    log(error.message, level=logging.ERROR)
+                    num_errored += 1
+                    continue
             datasets = model_mapping[model_config]
             if not datasets:
                 continue
@@ -705,7 +717,10 @@ class Benchmarker:
                         dataset=dataset_name,
                         validation_split=validation_split,
                         few_shot=few_shot_value,
-                        use_candidate_loglikelihood=benchmark_config.use_candidate_loglikelihood,
+                        use_candidate_loglikelihood=(
+                            benchmark_config.use_candidate_loglikelihood
+                            and not self._is_canary_dataset(config)
+                        ),
                     )
                 if on_plan is not None:
                     on_plan(
@@ -738,7 +753,13 @@ class Benchmarker:
                     pending_benchmarks
                 ):
                     mode_config = replace(
-                        model_benchmark_config, few_shot=shot_mode is ShotMode.FEW_SHOT
+                        model_benchmark_config,
+                        few_shot=shot_mode is ShotMode.FEW_SHOT,
+                        use_candidate_loglikelihood=(
+                            planned_identities[
+                                (shot_mode, dataset_config.name)
+                            ].use_candidate_loglikelihood
+                        ),
                     )
                     self._update_benchmark_config_for_dataset(
                         dataset_config=dataset_config, benchmark_config=mode_config
@@ -1544,6 +1565,10 @@ class Benchmarker:
                     "use_bits_per_character",
                     self.benchmark_config_default_params.use_bits_per_character,
                 ),
+                use_candidate_loglikelihood=_get_param(
+                    "use_candidate_loglikelihood",
+                    self.benchmark_config_default_params.use_candidate_loglikelihood,
+                ),
                 attention_backend=_get_param(
                     "attention_backend",
                     self.benchmark_config_default_params.attention_backend,
@@ -2060,7 +2085,20 @@ class Benchmarker:
             return None, pending_benchmarks, cached_results, None
 
         first_mode, first_dataset = (pending_benchmarks or benchmark_plan)[0]
-        if self._is_canary_dataset(first_dataset):
+        if (
+            self._is_canary_dataset(first_dataset)
+            and benchmark_config.use_candidate_loglikelihood
+        ):
+            first_mode, first_dataset = next(
+                (
+                    (mode, config)
+                    for mode, config in pending_benchmarks
+                    if not self._is_canary_dataset(config)
+                ),
+                (first_mode, first_dataset),
+            )
+        first_is_canary = self._is_canary_dataset(first_dataset)
+        if first_is_canary:
             first_dataset = self._canary_metadata_dataset(
                 benchmark_config=benchmark_config
             )
@@ -2069,7 +2107,12 @@ class Benchmarker:
                 model_config=model_config,
                 dataset_config=first_dataset,
                 benchmark_config=replace(
-                    benchmark_config, few_shot=first_mode is ShotMode.FEW_SHOT
+                    benchmark_config,
+                    few_shot=first_mode is ShotMode.FEW_SHOT,
+                    use_candidate_loglikelihood=(
+                        benchmark_config.use_candidate_loglikelihood
+                        and not first_is_canary
+                    ),
                 ),
             )
         except InvalidModel as error:

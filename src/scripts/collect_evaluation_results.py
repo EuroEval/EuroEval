@@ -77,6 +77,7 @@ from leaderboards.contamination_canary import (
     is_canary_record,
     process_contamination_canaries,
 )
+from leaderboards.eee_validation import has_public_scoring_mode
 from leaderboards.github_api import close_issue, comment_on_issue, gh_request
 from leaderboards.leaderboard_visibility import (
     count_ranked_entries,
@@ -1036,6 +1037,7 @@ def upload_results_to_hf(
         for identity in (accepted_results or {})
     }
     try:
+        incoming = _read_incoming_results(path=new_results_path, lines=pending_lines)
         stored, reviewed_contents = _read_stored_results(
             review_paths=set(review_paths.values())
         )
@@ -1050,7 +1052,6 @@ def upload_results_to_hf(
         logger.error("Result collection aborted: %s", error)
         return False
 
-    incoming = _read_incoming_results(path=new_results_path, lines=pending_lines)
     approved = {
         identity: line.encode("utf-8")
         for identity, line in (accepted_results or {}).items()
@@ -1183,26 +1184,44 @@ def _read_incoming_results(
     logger.info("Processing %s new result lines...", len(lines))
     incoming = []
     for line in lines:
-        if line.strip() and (parsed := _parse_public_record(content=line)) is not None:
+        if (
+            line.strip()
+            and (parsed := _parse_public_record(content=line, incoming=True))
+            is not None
+        ):
             incoming.append(parsed)
     return incoming
 
 
-def _parse_public_record(*, content: str | bytes) -> tuple[ResultIdentity, dict] | None:
+def _parse_public_record(
+    *, content: str | bytes, incoming: bool = False
+) -> tuple[ResultIdentity, dict] | None:
     """Parse an eligible public result, excluding malformed and private canary input.
 
     Args:
         content: A stored JSON payload or incoming JSONL line.
+        incoming: Whether this is staged input, which must be preserved on rejection.
 
     Returns:
         A valid public result identity and record, or None.
+
+    Raises:
+        ValueError: If a staged record has an ineligible scoring mode.
     """
     try:
         record = json.loads(content)
     except ValueError:
         logger.warning("Skipping invalid result JSON.")
         return None
-    if not isinstance(record, dict) or is_canary_record(record):
+    if not isinstance(record, dict):
+        return None
+    if not has_public_scoring_mode(record=record):
+        if incoming:
+            raise ValueError(
+                "Cannot admit candidate log-likelihood results to canonical storage"
+            )
+        return None
+    if is_canary_record(record):
         return None
     try:
         return identity_from_eee_record(record), record

@@ -16,6 +16,7 @@ from packaging.version import Version
 
 from . import markers
 from .dependencies import require_env
+from .eee import has_public_scoring_mode
 from .github import GitHub
 from .policy import TrustedScope
 
@@ -204,6 +205,8 @@ async def _lookup(
             or "few_shot" not in details
         ):
             raise ValueError
+        if not has_public_scoring_mode(record=record, details=details):
+            return False
         Version(version=library["version"])
         split, shot = (
             _bool_or_null(details["validation_split"]),
@@ -501,7 +504,8 @@ def _valid_staged_result(
     ]
     try:
         return (
-            model_id in aliases
+            has_public_scoring_mode(record=record, details=details)
+            and model_id in aliases
             and details.get("dataset", "").replace("/", "_")
             == identity[0].replace("/", "_")
             and (
