@@ -1,4 +1,4 @@
-# 0002: European Values conditional repeat-mean intervals
+# 0004: European Values conditional repeat-mean intervals
 
 - Status: Accepted
 - Date: 2026-12-08
@@ -8,7 +8,7 @@
 European Values evaluates repeated runs against a fixed loaded set of questions. These
 repeats can estimate run-to-run variation conditional on those questions, but not
 uncertainty from sampling a broader dataset. They are distinct from bootstrap statistics,
-whose interval contract remains in [ADR 0001](0001-bootstrap-confidence-intervals.md).
+whose interval contract remains in [ADR 0003](0003-bootstrap-confidence-intervals.md).
 
 ## Decision
 

@@ -12,6 +12,7 @@ import langdetect
 import nltk
 
 from ...exceptions import InvalidBenchmark
+from .word_counting import count_words
 
 logger = logging.getLogger(__name__)
 
@@ -1085,8 +1086,11 @@ def check_number_words(response: str, **constraint_kwargs) -> bool:
     num_words: int = constraint_kwargs["num_words"]
     relation: str = constraint_kwargs["relation"]
 
-    words = nltk.tokenize.word_tokenize(text=response)
-    actual = len(words)
+    actual = count_words(
+        response,
+        language=constraint_kwargs.get("word_count_language", "en"),
+        mode=constraint_kwargs.get("word_count_mode", "multilingual"),
+    )
     if relation in {"less than", "moins de"}:
         return actual < num_words
     return actual >= num_words

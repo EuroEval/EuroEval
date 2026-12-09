@@ -1,4 +1,4 @@
-# 0001: Bootstrap confidence interval contract
+# 0003: Bootstrap confidence interval contract
 
 - Status: Accepted
 - Date: 2026-12-08
@@ -42,5 +42,5 @@ estimate fully paired within-dataset covariance. Newly generated rank medians an
 may differ; historical result files and raw scores are not rewritten. Unsupported
 non-bootstrap evaluations remain point-only when their status is known. European Values
 repeat-mean intervals are a separate conditional exception documented in
-[ADR 0002](0002-european-values-intervals.md). Bootstrap uncertainty elsewhere retains
+[ADR 0004](0004-european-values-intervals.md). Bootstrap uncertainty elsewhere retains
 the normal 1.96 multiplier.

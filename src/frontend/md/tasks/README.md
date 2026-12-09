@@ -55,6 +55,7 @@ this category are:
 12. [Tool Calling](/tasks/tool-calling)
 13. [Translation](/tasks/translation)
 14. [Translation Preference](/tasks/translation-preference)
+15. [Pairwise Linguistic Acceptability](/tasks/pairwise-linguistic-acceptability)
 
 ### Other
 
