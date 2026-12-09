@@ -2137,6 +2137,43 @@ def test_standalone_canary_metadata_labels(
     assert load_model_mock.call_count == 1
 
 
+def test_tokenizer_reaches_benchmark_config_factory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The benchmark call preserves and overrides constructor tokenizer selection.
+
+    Args:
+        monkeypatch:
+            Pytest fixture for replacing model discovery with a deterministic stub.
+    """
+    configured_benchmarker = Benchmarker(tokenizer="claes-v1")
+    observed: list[str | None] = []
+
+    def capture_config(
+        model_ids: Sequence[str], benchmark_config: BenchmarkConfig
+    ) -> list[ModelConfig]:
+        """Capture the config supplied to model discovery.
+
+        Args:
+            model_ids:
+                The selected model identifiers.
+            benchmark_config:
+                The config produced by the public benchmark call.
+
+        Returns:
+            No model configs, preventing model or network access.
+        """
+        observed.append(benchmark_config.tokenizer)
+        return []
+
+    monkeypatch.setattr(configured_benchmarker, "_fetch_model_configs", capture_config)
+
+    configured_benchmarker.benchmark(model="dummy")
+    configured_benchmarker.benchmark(model="dummy", tokenizer="override-v1")
+
+    assert observed == ["claes-v1", "override-v1"]
+
+
 def test_zero_shot_canary_standalone_reuses_loaded_model_metadata(
     benchmarker: Benchmarker,
     benchmark_config: BenchmarkConfig,

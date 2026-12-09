@@ -155,6 +155,7 @@ class Benchmarker:
         vocabulary_size: int | None = None,
         num_parameters: int | None = None,
         served_model: str | None = None,
+        tokenizer: str | None = None,
     ) -> None:
         """Initialise the benchmarker.
 
@@ -260,6 +261,8 @@ class Benchmarker:
             served_model (optional):
                 Expected identity reported by a typed inference endpoint. Defaults to
                 None.
+            tokenizer (optional):
+                Hugging Face tokenizer ID or local path for base inference models.
 
         Raises:
             ValueError:
@@ -316,6 +319,7 @@ class Benchmarker:
             vocabulary_size=vocabulary_size,
             num_parameters=num_parameters,
             served_model=served_model,
+            tokenizer=tokenizer,
         )
 
         self.benchmark_config = build_benchmark_config(
@@ -366,6 +370,7 @@ class Benchmarker:
         vocabulary_size: int | None = None,
         num_parameters: int | None = None,
         served_model: str | None = None,
+        tokenizer: str | None = None,
         completed_identities: c.Collection[ResultIdentity] | None = None,
         on_plan: c.Callable[[c.Sequence[ResultIdentity]], None] | None = None,
         on_result: c.Callable[[BenchmarkResult], None] | None = None,
@@ -435,6 +440,8 @@ class Benchmarker:
                 inherits the initialiser's setting and is not an AUTO override.
             served_model (optional):
                 Expected served model ID for a typed decision endpoint.
+            tokenizer (optional):
+                Hugging Face tokenizer ID or local path for base inference models.
             completed_identities (optional):
                 Collection of ``ResultIdentity`` objects to skip because the caller
                 has already completed those evaluations. Match includes the model,
@@ -584,6 +591,7 @@ class Benchmarker:
             api_base=api_base,
             api_version=api_version,
             served_model=served_model,
+            tokenizer=tokenizer,
             trust_remote_code=trust_remote_code,
             clear_model_cache=clear_model_cache,
             evaluate_test_split=evaluate_test_split,
@@ -1496,6 +1504,9 @@ class Benchmarker:
                 ),
                 served_model=_get_param(
                     "served_model", self.benchmark_config_default_params.served_model
+                ),
+                tokenizer=_get_param(
+                    "tokenizer", self.benchmark_config_default_params.tokenizer
                 ),
                 trust_remote_code=_get_param(
                     "trust_remote_code",

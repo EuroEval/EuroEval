@@ -19,6 +19,7 @@
 
 # ---------- Dataset-creation scripts: each is a standalone recipe, not shared library code ----------
 
+6609369cd351
 3e79da8a89ef  # scripts/dataset_creation/create_foblimp_pairwise_linguistic_acceptability.py, scripts/dataset_creation/create_foblimp_translation_preferences.py; canonical union-find helper in standalone recipes
 897f0ed8b886  # scripts/dataset_creation/create_fquad.py, scripts/dataset_creation/create_squad.py
 d2ed204d79d0  # scripts/dataset_creation/create_hasoc.py, scripts/dataset_creation/create_sarcasm_humor.py
@@ -84,6 +85,7 @@ dfb7516dc775  # ltzGLUE mains configure build_split_dataset; loaders, splits and
 29a4b5a07f71  # euroeval/benchmark_modules/dummy.py, euroeval/benchmark_modules/litellm.py, euroeval/benchmark_modules/vllm.py
 6d59063d4e81  # euroeval/benchmark_modules/dummy.py, euroeval/benchmark_modules/litellm.py, euroeval/benchmark_modules/vllm.py, euroeval/benchmark_modules/zero_shot_classifier.py
 a52d4598fe08  # euroeval/task_group_utils/question_answering.py, euroeval/task_group_utils/sequence_classification.py
+cc81362e6f91
 
 
 # ---------- Dataclass property pairs: id2label and label2id are intentionally symmetric ----------
