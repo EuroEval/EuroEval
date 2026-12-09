@@ -121,6 +121,7 @@ if t.TYPE_CHECKING:
     from datasets import DatasetDict
     from transformers.configuration_utils import PretrainedConfig
     from transformers.trainer import Trainer
+    from vllm.outputs import RequestOutput
 
     from ..data_models import BenchmarkConfig, DatasetConfig, Task
 
@@ -132,6 +133,9 @@ _ARCHITECTURE_ALIASES: dict[str, str] = {
     "Gemma4TextForCausalLM": "Gemma4ForCausalLM",
     "BloomModel": "BloomForCausalLM",
 }
+
+
+_PROMPT_LOGPROB_GENERATION_TOKENS = 1
 
 
 class VLLMModel(HuggingFaceEncoderModel):
@@ -350,40 +354,70 @@ class VLLMModel(HuggingFaceEncoderModel):
 
     def _score_candidate_tokens(
         self, token_ids: list[list[int]]
-    ) -> c.Iterator[list[tuple[int, float] | None]]:
-        """Yield aligned actual-token probabilities without generation transforms.
+    ) -> c.Iterator["RequestOutput"]:
+        """Request native prompt logprobs without retokenising candidate inputs.
 
         Args:
             token_ids: Explicit joint prompt-plus-continuation token IDs.
 
+        Returns:
+            Raw prompt responses in token sequence order.
+        """
+        return self._request_outputs(
+            prompts=token_ids,
+            sampling_params=_prompt_logprob_params(detokenize=False),
+            batch_size=128,
+        )
+
+    def _request_outputs(
+        self,
+        prompts: list[str] | list[list[int]],
+        sampling_params: "SamplingParams",
+        *,
+        use_progress: bool = False,
+        batch_size: int | None = None,
+    ) -> c.Iterator["RequestOutput"]:
+        """Submit native requests in order using the loaded engine and adapter.
+
+        Args:
+            prompts: Text for engine tokenisation, or explicit prompt token IDs.
+            sampling_params: Parameters for each native request.
+            use_progress: Whether to show inference progress.
+            batch_size: Optional request cap. Chunked requests must return one
+                response per prompt within each chunk.
+
         Yields:
-            Token IDs and natural-log probabilities in request and token order.
+            Raw vLLM responses in request order.
 
         Raises:
-            ValueError: If vLLM did not return the exact requested prompts.
+            ValueError: If a chunk returns a different number of responses.
         """
-        sampling_params = SamplingParams(
-            max_tokens=1, prompt_logprobs=1, temperature=0.0, detokenize=False
+        batches = (
+            (
+                prompts[start : start + batch_size]
+                for start in range(0, len(prompts), batch_size)
+            )
+            if batch_size is not None
+            else (prompts,)
         )
         llm = t.cast("LLM", self._model)
-        for start in range(0, len(token_ids), 128):
-            chunk = token_ids[start : start + 128]
+        for batch in batches:
             outputs = llm.generate(
-                prompts=[TokensPrompt(prompt_token_ids=list(ids)) for ids in chunk],
+                prompts=[
+                    prompt
+                    if isinstance(prompt, str)
+                    else TokensPrompt(prompt_token_ids=list(prompt))
+                    for prompt in batch
+                ],
                 sampling_params=sampling_params,
-                use_tqdm=False,
+                use_tqdm=get_pbar if use_progress else False,
                 lora_request=self.buffer.get("lora_request"),
             )
-            for ids, output in zip(chunk, outputs, strict=True):
-                if output.prompt_token_ids != ids or output.prompt_logprobs is None:
-                    raise ValueError(
-                        "vLLM returned mismatched prompt IDs or no prompt logprobs"
-                    )
-                row = []
-                for token_id, entries in zip(ids, output.prompt_logprobs, strict=True):
-                    entry = entries.get(token_id) if entries is not None else None
-                    row.append((token_id, entry.logprob) if entry is not None else None)
-                yield row
+            if batch_size is not None and len(outputs) != len(batch):
+                raise ValueError(
+                    "vLLM returned an unexpected number of prompt responses"
+                )
+            yield from outputs
 
     def generate(self, inputs: dict) -> "GenerativeModelOutput":
         """Generate outputs from the model.
@@ -631,11 +665,12 @@ class VLLMModel(HuggingFaceEncoderModel):
             try:
                 bos = str(self._tokeniser.bos_token or "x")
                 prompts = [p if p.strip() else bos for p in prompts]
-                raw_outputs = self._model.generate(  # ty: ignore[call-non-callable]
-                    prompts=prompts,
-                    sampling_params=sampling_params,
-                    use_tqdm=False if input_is_test else get_pbar,
-                    lora_request=self.buffer.get("lora_request"),
+                raw_outputs = list(
+                    self._request_outputs(
+                        prompts=prompts,
+                        sampling_params=sampling_params,
+                        use_progress=not input_is_test,
+                    )
                 )
                 break
             except TypeError as e:
@@ -1457,19 +1492,7 @@ class VLLMModel(HuggingFaceEncoderModel):
         Returns:
             Model output with BPC scores.
         """
-        sampling_params = SamplingParams(
-            # BPC scoring only reads `prompt_logprobs`; no generation is needed, but
-            # vLLM requires `max_tokens >= 1`, so we generate a single throwaway token.
-            max_tokens=1,
-            prompt_logprobs=BPC_LOGPROBS,
-            logprobs=None,
-            temperature=GENERATION_KWARGS["temperature"],
-            top_p=GENERATION_KWARGS["top_p"],
-            top_k=int(GENERATION_KWARGS["top_k"]),
-            repetition_penalty=GENERATION_KWARGS["repetition_penalty"],
-            stop=[],  # Set in _run_vllm_core
-            structured_outputs=None,  # Set in _run_vllm_core
-        )
+        sampling_params = _prompt_logprob_params(detokenize=True)
         completions, raw_outputs = self._run_vllm_core(
             inputs, "bpc_prompt", sampling_params
         )
@@ -1509,7 +1532,7 @@ class VLLMModel(HuggingFaceEncoderModel):
                 encode=self._tokeniser.encode,
                 scorer=self._score_candidate_tokens,
                 max_length=min(self._tokeniser.model_max_length, MAX_CONTEXT_LENGTH)
-                - 1,
+                - _PROMPT_LOGPROB_GENERATION_TOKENS,
             )
             scores = []
             winners = []
@@ -1581,6 +1604,23 @@ class VLLMModel(HuggingFaceEncoderModel):
                 "FULL_LOG=1 to see what the error was. Skipping this evaluation."
             )
         return self
+
+
+def _prompt_logprob_params(*, detokenize: bool) -> "SamplingParams":
+    """Request native prompt probabilities with one throwaway token.
+
+    Args:
+        detokenize: Whether to enable vLLM's text stop handling for the token.
+
+    Returns:
+        Sampling parameters that request the actual token at each prompt position.
+    """
+    return SamplingParams(
+        max_tokens=_PROMPT_LOGPROB_GENERATION_TOKENS,
+        prompt_logprobs=BPC_LOGPROBS,
+        temperature=0.0,
+        detokenize=detokenize,
+    )
 
 
 def _safe_batch_decode(

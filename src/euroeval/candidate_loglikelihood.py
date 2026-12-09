@@ -4,7 +4,11 @@ import collections.abc as c
 import math
 import typing as t
 
+from .continuation_scoring import sum_continuation_logprobs
 from .enums import TaskGroup
+
+if t.TYPE_CHECKING:
+    from vllm.outputs import RequestOutput
 
 CANDIDATE_TASK_GROUPS = frozenset(
     {TaskGroup.SEQUENCE_CLASSIFICATION, TaskGroup.MULTIPLE_CHOICE_CLASSIFICATION}
@@ -32,9 +36,7 @@ def score_candidates(
     prompts: c.Sequence[str],
     candidates: c.Sequence[c.Sequence[str]],
     encode: TokenEncoder,
-    scorer: c.Callable[
-        [list[list[int]]], c.Iterable[c.Sequence[tuple[int, float] | None]]
-    ],
+    scorer: c.Callable[[list[list[int]]], c.Iterable["RequestOutput"]],
     max_length: int,
 ) -> list[dict[str, float]]:
     """Score complete continuations, retaining each row's candidate order.
@@ -47,8 +49,8 @@ def score_candidates(
         prompts: One few-shot or zero-shot prompt per row.
         candidates: Distinct, nonempty continuations for each prompt.
         encode: The model tokenizer's encode method.
-        scorer: Scores explicit token sequences in order, returning aligned actual
-            token ID/logprob pairs, or None for positions without logprobs.
+        scorer: Scores explicit token sequences in order, returning native prompt
+            IDs and per-position log probabilities.
         max_length: Maximum prompt length, excluding any throwaway generated token.
 
     Returns:
@@ -81,8 +83,8 @@ def score_candidates(
             context_lengths.append(len(context_ids))
 
     sums = [
-        _sum_continuation(ids=ids, context_length=start, entries=entries)
-        for ids, start, entries in zip(
+        sum_continuation_logprobs(output=output, start=start, expected_token_ids=ids)[0]
+        for ids, start, output in zip(
             token_ids, context_lengths, scorer(token_ids), strict=True
         )
     ]
@@ -103,46 +105,6 @@ def _collect_scores(
     """
     scores = iter(sums)
     return [{candidate: next(scores) for candidate in row} for row in candidates]
-
-
-def _sum_continuation(
-    ids: list[int], context_length: int, entries: c.Sequence[tuple[int, float] | None]
-) -> float:
-    """Sum the actual-token logprobs of the continuation.
-
-    Args:
-        ids: Full joint token IDs.
-        context_length: Index of the first scored token.
-        entries: Scorer response aligned with the full prompt.
-
-    Returns:
-        The unnormalised continuation log-likelihood.
-
-    Raises:
-        ValueError: If the response does not score the full continuation exactly.
-    """
-    if len(entries) != len(ids):
-        raise ValueError("Scorer returned an unexpected token count")
-    total = 0.0
-    for index, (expected_id, entry) in enumerate(zip(ids, entries, strict=True)):
-        if entry is not None and entry[0] != expected_id:
-            raise ValueError("Scorer returned mismatched token IDs")
-        if index < context_length:
-            continue
-        if entry is None:
-            raise ValueError("Scorer returned missing continuation log probabilities")
-        value = entry[1]
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or not math.isfinite(value)
-            or value > 0
-        ):
-            raise ValueError("Token log probabilities must be finite and nonpositive")
-        total += value
-    if not math.isfinite(total):
-        raise ValueError("Continuation score must be finite")
-    return total
 
 
 def select_candidate_label(labels: c.Sequence[str], scores: dict[str, float]) -> str:

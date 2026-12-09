@@ -11,7 +11,9 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 - Added `--use-candidate-loglikelihood` for research evaluations of native vLLM base
   decoders on sequence and multiple-choice classification. This opt-in mode scores full
-  label continuations and is excluded from official results and leaderboards.
+  label continuations and is excluded from official results and leaderboards. It
+  shares native vLLM prompt-logprob scoring with BPC while requiring exact candidate
+  alignment and complete continuation scores.
 
 - Added the unofficial Faroese datasets `foblimp-translation-preference`, `fobcomp`,
   and `foblimp-pairwise-linguistic-acceptability`.
