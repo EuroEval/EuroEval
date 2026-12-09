@@ -632,7 +632,7 @@ def _format_dataset_score(
 
 
 def _format_rank_score(entry: object) -> str:
-    """Render both percentile endpoints for a rank score, or "-".
+    """Render a point and conservative percentile margin, or "-".
 
     Args:
         entry:
@@ -654,7 +654,8 @@ def _format_rank_score(entry: object) -> str:
         and isinstance(ci_upper, int | float)
         and math.isfinite(ci_upper)
     ):
-        return f"{score:.2f} [{ci_lower:.2f}, {ci_upper:.2f}]"
+        margin = max(abs(score - ci_lower), abs(ci_upper - score))
+        return f"{score:.2f} ± {margin:.2f}"
     return f"{score:.2f}"
 
 

@@ -44,3 +44,7 @@ non-bootstrap evaluations remain point-only when their status is known. European
 repeat-mean intervals are a separate conditional exception documented in
 [ADR 0004](0004-european-values-intervals.md). Bootstrap uncertainty elsewhere retains
 the normal 1.96 multiplier.
+
+Subsequent decisions clarify the canonical stored uncertainty field in
+[ADR 0005](0005-confidence-halfwidth-field.md) and supersede only the rank-display
+notation in [ADR 0006](0006-rank-interval-display.md).

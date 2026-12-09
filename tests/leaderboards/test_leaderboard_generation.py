@@ -1530,11 +1530,9 @@ def test_generate_leaderboard_bootstrap_interval_uses_95_percent_standard_error(
     assert generated.loc[0, score_column] == "75.00 ± 3.92"
 
     rank_score = generated.loc[0, "Rank score"]
-    point, interval = rank_score.split(" [")
-    lower, upper = (float(value) for value in interval.rstrip("]").split(", "))
-    assert lower == 0.0
-    assert upper == 2.0
-    assert lower <= float(point) <= upper
+    point, margin = rank_score.split(" ± ")
+    assert float(point) == pytest.approx(0.0)
+    assert float(margin) == 2.0
 
     scores, _, languages = load_language_scores(
         models=(model_id,), languages=("da",), csv_dir=tmp_path

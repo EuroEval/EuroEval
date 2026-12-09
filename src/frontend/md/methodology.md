@@ -254,8 +254,9 @@ the hierarchy is recomputed using the existing fixed dataset normalizers. Each d
 contributes one draw from its empirical bootstrap-score distribution, centred on the
 stored point score. This approximates the distribution of the already bootstrapped
 statistics rather than resampling the iterations again. The 2.5th and 97.5th percentiles
-are shown as the bounds; the stored point estimate remains the ranking score and is used
-for sorting.
+define the interval. The table shows `point ± margin`, using the larger distance from
+the point to either percentile bound. This conservative display encloses both bounds but
+hides their asymmetry; the stored point estimate remains the ranking score used for sorting.
 
 The resampled dataset set is shared across models, but within-dataset model uncertainty
 is drawn independently as an approximation; it does not estimate fully paired
