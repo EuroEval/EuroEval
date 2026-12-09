@@ -1987,6 +1987,10 @@ class LiteLLMModel(BenchmarkModule):
     ) -> c.Sequence[c.Sequence[litellm.AllMessageValues] | str]:
         """Apply tokenizer-aware prompt trimming for base completions.
 
+        Args:
+            inputs:
+                Prepared prompts for the completion endpoint.
+
         Returns:
             Prompts trimmed only when the tokenizer requires it.
         """
