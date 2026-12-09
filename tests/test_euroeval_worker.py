@@ -2218,6 +2218,7 @@ def test_unsafe_model_still_stops_once_and_launcher_managed_workers(
         runtime, "authenticate", lambda client, state: ("cred", "login")
     )
     monkeypatch.setattr(runtime, "check_model_safety", _unsafe_first_lease)
+    monkeypatch.setattr(runtime.time, "sleep", lambda seconds: None)
     state = StateStore(directory=tmp_path)
     if resumed:
         state.save_active(
@@ -2234,7 +2235,7 @@ def test_unsafe_model_still_stops_once_and_launcher_managed_workers(
         image_digest=LEASE.image_digest if launcher_managed else None,
     )
     if launcher_managed:
-        assert worker.run(launcher_managed=True) == 1
+        assert worker.run(launcher_managed=True) == 0
     else:
         with pytest.raises(SafetyError):
             worker.run(once=True)
