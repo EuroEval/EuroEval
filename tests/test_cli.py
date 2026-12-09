@@ -41,6 +41,7 @@ def test_cli_param_names(cli_params: dict[str | None, ParamType]) -> None:
         "api_base",
         "api_version",
         "served_model",
+        "tokenizer",
         "gpu_memory_utilization",
         "attention_backend",
         "requires_safetensors",
@@ -176,3 +177,16 @@ def test_num_parameters_is_forwarded(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert result.exit_code == 0
     assert mock_benchmarker_cls.call_args.kwargs["num_parameters"] == 123_456
+
+
+def test_tokenizer_is_forwarded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The selected tokenizer reaches the public benchmarker configuration."""
+    mock_benchmarker_cls = MagicMock()
+    monkeypatch.setattr("euroeval.cli.Benchmarker", mock_benchmarker_cls)
+
+    result = CliRunner().invoke(
+        benchmark, ["--model", "dummy", "--tokenizer", "org/tokenizer"]
+    )
+
+    assert result.exit_code == 0
+    assert mock_benchmarker_cls.call_args.kwargs["tokenizer"] == "org/tokenizer"
