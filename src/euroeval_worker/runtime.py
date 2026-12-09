@@ -1176,7 +1176,7 @@ class Worker:
         """Move on after a model fails its safety preflight in continuous mode.
 
         The preflight has already released and archived the lease. Single-operation
-        and launcher-managed runs keep raising, so their exit status is unchanged.
+        runs keep raising; managed runs back off before handing off the container.
         Consecutive skips back off from 30 s up to 300 s, until a lease gets through.
 
         Args:
@@ -1186,7 +1186,7 @@ class Worker:
                 Whether the caller requested single-operation behaviour.
 
         """
-        if once or self._launcher_managed:
+        if once:
             raise error
         # A successful claim resets the shared recovery backoff, so count consecutive
         # skips separately: the broker may keep offering the same unrunnable work.
@@ -1318,7 +1318,7 @@ class Worker:
             return False
         except SafetyError as error:
             self._recover_safety_failure(error=error, once=once)
-            return False
+            return self._launcher_managed
         except (BrokerError, LeaseLost, OSError, TimeoutError) as error:
             if _lease_lost(error):
                 self.state.archive_active()
