@@ -22,6 +22,7 @@ from euroeval.generation_utils import apply_prompt
 from euroeval.languages import DANISH
 from euroeval.metrics.base import Metric
 from euroeval.model_loading import load_model
+from euroeval.task_group_utils.sequence_classification import compute_metrics
 from euroeval.tasks import KNOW, NER, SENT
 
 if t.TYPE_CHECKING:
@@ -307,6 +308,86 @@ def test_cache_reuses_only_exact_ordered_candidates_and_keeps_all_rows(
     assert evaluate(mixed) == 12 / 15
 
 
+@pytest.mark.parametrize(
+    ("labels", "expected"), [([], ["a", "b"]), (["A", "B"], ["A", "B"])]
+)
+def test_candidate_mcq_metrics_match_dynamic_or_canonical_labels(
+    benchmark_config: BenchmarkConfig,
+    model_config: ModelConfig,
+    labels: list[str],
+    expected: list[str],
+) -> None:
+    """Fold dynamic labels for scoring without changing canonical identities."""
+    config = DatasetConfig(
+        name="candidate-mcq",
+        task=replace(
+            KNOW,
+            metrics=[PositionWeightedAccuracy(name="accuracy", pretty_name="Accuracy")],
+        ),
+        languages=[DANISH],
+        labels=labels,
+    )
+    examples = {"text": ["Question?\nA. First\nB. Second"], "label": ["A"]}
+    output = apply_prompt(
+        examples=examples.copy(),
+        few_shot_examples=[],
+        model_config=model_config,
+        dataset_config=config,
+        generative_type=GenerativeType.BASE,
+        always_populate_text_field=True,
+        tokeniser=None,
+        use_candidate_loglikelihood=True,
+    )
+    (candidates,) = output["candidate_labels"]
+    assert candidates == expected
+    scores = compute_metrics(
+        model_outputs_and_labels=([candidates[0]], examples["label"]),
+        dataset_config=config,
+        benchmark_config=replace(benchmark_config, use_candidate_loglikelihood=True),
+        dataset=Dataset.from_dict(examples),
+    )
+    assert scores["accuracy"] == 1.0
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Question?\nChoices:\na. First\nA. Second", "Question?\na. First\nc. Third"],
+)
+def test_candidate_prompt_rejects_ambiguous_answer_options(
+    model_config: ModelConfig, text: str
+) -> None:
+    """Reject an ambiguous option block instead of guessing its candidates."""
+    with pytest.raises(InvalidBenchmark):
+        apply_prompt(
+            examples={"text": [text], "label": ["a"]},
+            few_shot_examples=[],
+            model_config=model_config,
+            dataset_config=DatasetConfig(name="mcq", task=KNOW, languages=[DANISH]),
+            generative_type=GenerativeType.BASE,
+            always_populate_text_field=True,
+            tokeniser=None,
+            use_candidate_loglikelihood=True,
+        )
+
+
+def test_candidate_prompt_rejects_nonterminal_label_slot(
+    cll_dataset: DatasetConfig, model_config: ModelConfig
+) -> None:
+    """Do not prepare a scoring context that puts the answer beyond its slot."""
+    cll_dataset.prompt_template = "{text}\nAnswer: [{label}]"
+    with pytest.raises(InvalidBenchmark, match=r"\{label\}"):
+        apply_prompt(
+            examples={"text": ["Question"], "label": ["Opý"]},
+            few_shot_examples=[{"text": "Demo", "label": "Opý"}],
+            model_config=model_config,
+            dataset_config=cll_dataset,
+            generative_type=GenerativeType.BASE,
+            always_populate_text_field=True,
+            tokeniser=None,
+            use_candidate_loglikelihood=True,
+        )
+
+
 def test_config_rejects_incompatible_scoring_modes(
     cll_dataset: DatasetConfig,
     benchmark_config: BenchmarkConfig,
@@ -471,10 +552,12 @@ def test_plain_mcq_prompt_keeps_demonstrations_and_row_choices(
     output = apply_prompt(
         examples={
             "text": [
-                "The question mentions c. in prose.\nChoices:\na. First\nb. Second",
+                "Passage:\nc. Discuss this.\na. Or that.\nQuestion?\n"
+                "Svarmuligheder:\na. First\nb. Second",
                 "Other?\nChoices:\nc. Blue\nb. Green",
+                "Passage:\nc. A passage label.\nQuestion?\na. One\nb. Two",
             ],
-            "label": ["c", "a"],
+            "label": ["c", "a", "b"],
         },
         few_shot_examples=[{"text": "Demo?\nChoices:\na. 1\nb. 2\nc. 3", "label": "c"}],
         model_config=model_config,
@@ -485,8 +568,8 @@ def test_plain_mcq_prompt_keeps_demonstrations_and_row_choices(
         classification_output_key="answer",
         use_candidate_loglikelihood=True,
     )
-    assert output["candidate_labels"] == [["a", "b"], ["c", "b"]]
-    assert output["candidate_continuations"] == [["Å", "Ø"], ["Ž", "Ø"]]
+    assert output["candidate_labels"] == [["a", "b"], ["c", "b"], ["a", "b"]]
+    assert output["candidate_continuations"] == [["Å", "Ø"], ["Ž", "Ø"], ["Å", "Ø"]]
     assert "c. 3\nAnswer: Ž" in output["text"][0]
     assert "a. First b. Second\nAnswer: " in output["text"][0]
     assert output["text"][0].endswith("Answer: ")
