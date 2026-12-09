@@ -127,6 +127,7 @@ def benchmark_result_from_eee_dict(config: dict) -> "BenchmarkResult":
         use_bits_per_character=parse_optional_bool(
             eval_lib_additional.get("use_bits_per_character")
         ),
+        use_candidate_loglikelihood=_parse_candidate_mode(eval_lib_additional),
         euroeval_version=parse_optional_str(
             None
             if eval_library.get("version") == "unknown"
@@ -154,6 +155,20 @@ def benchmark_result_from_eee_dict(config: dict) -> "BenchmarkResult":
         release_date=release_date,
         contamination_canary_evidence=canary_evidence,
     )
+
+
+def _parse_candidate_mode(additional: dict) -> bool:
+    value = additional.get("use_candidate_loglikelihood")
+    if value is None:
+        return False
+    parsed = parse_optional_bool(value)
+    if parsed is None:
+        raise ValueError("Invalid candidate log-likelihood metadata")
+    if isinstance(value, str) and value.lower() not in {"true", "false"}:
+        raise ValueError("Invalid candidate log-likelihood metadata")
+    if not isinstance(value, (str, bool)):
+        raise ValueError("Invalid candidate log-likelihood metadata")
+    return parsed
 
 
 def parse_optional_bool(value: str | bool | None) -> bool | None:
@@ -341,6 +356,7 @@ def benchmark_result_to_eee_dict(result: "BenchmarkResult") -> dict:
         "use_bits_per_character": str(result.use_bits_per_character).lower()
         if result.use_bits_per_character is not None
         else None,
+        "use_candidate_loglikelihood": str(result.use_candidate_loglikelihood).lower(),
         "transformers_version": result.transformers_version or None,
         "torch_version": result.torch_version or None,
         "vllm_version": result.vllm_version or None,

@@ -89,6 +89,12 @@ def get_record(
             and model_id_components.param == model_config.param
         )
         same_dataset = record.dataset == dataset_config.name
+        same_scoring_mode = (
+            record.use_candidate_loglikelihood
+            == benchmark_config.use_candidate_loglikelihood
+            and bool(record.use_bits_per_character)
+            == benchmark_config.use_bits_per_character
+        )
         same_split = record.validation_split != benchmark_config.evaluate_test_split
         same_shot_mode = (
             not record.generative
@@ -99,6 +105,12 @@ def get_record(
                 and record.few_shot in (False, None)
             )
         )
-        if same_model and same_dataset and same_split and same_shot_mode:
+        if (
+            same_model
+            and same_dataset
+            and same_split
+            and same_shot_mode
+            and same_scoring_mode
+        ):
             return record
     return None

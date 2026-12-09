@@ -258,6 +258,7 @@ from .languages import get_all_languages
     help="Override for the number of parameters in the model. If not specified, the "
     "value will be inferred automatically from the model.",
 )
+@click.option("--use-candidate-loglikelihood", is_flag=True, default=False)
 def benchmark(
     model: tuple[str],
     dataset: tuple[str | DatasetConfig],
@@ -285,6 +286,7 @@ def benchmark(
     requires_safetensors: bool,
     generative_type: str | None,
     use_bits_per_character: bool,
+    use_candidate_loglikelihood: bool,
     custom_datasets_file: Path,
     download_only: bool,
     debug: bool,
@@ -321,6 +323,7 @@ def benchmark(
         requires_safetensors: Whether safetensors weights are required.
         generative_type (optional): Generative model type.
         use_bits_per_character: Whether to calculate bits-per-character scores.
+        use_candidate_loglikelihood: Whether to classify by candidate log-likelihood.
         custom_datasets_file: Path to custom dataset definitions.
         download_only: Whether to download assets without evaluating.
         debug: Whether to enable debug output.
@@ -371,6 +374,7 @@ def benchmark(
         if generative_type
         else None,
         use_bits_per_character=use_bits_per_character,
+        use_candidate_loglikelihood=use_candidate_loglikelihood,
         custom_datasets_file=custom_datasets_file,
         debug=debug,
         run_with_cli=True,
