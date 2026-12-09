@@ -35,6 +35,20 @@ class TestBootstrapAggregation:
         assert language_scores["da"] == 3.0
         assert overall == 3.0
 
+    def test_bootstrap_ci_draws_existing_iteration_statistics(self) -> None:
+        """Rank bootstrap draws preserve iteration-level spread as repeats grow."""
+        configs = {"da": {"knowledge": ["dataset_a"]}}
+        model_results = {
+            "model_a": {"dataset_a": [([0.0, 2.0], 1.0, 1.0)]},
+            "model_b": {"dataset_a": [([0.0, 2.0], 1.0, 1.0)]},
+        }
+        result = bootstrap_rank_scores(
+            model_results=model_results, configs=configs, n_bootstraps=200, seed=42
+        )
+
+        draws = result["model_a"][LeaderboardCategory.ALL_MODELS]["da"]
+        assert np.std(draws) > 0.8
+
 
 class TestBootstrapDeterminism:
     """Tests for bootstrap determinism with seed."""

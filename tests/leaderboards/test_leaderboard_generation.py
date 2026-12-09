@@ -23,10 +23,12 @@ from euroeval.dataset_configs.danish import (
 )
 from euroeval.dataset_configs.norwegian import NOREC_CONFIG
 from euroeval.dataset_configs.swedish import SCALA_SV_CONFIG, SWEREC_CONFIG
+from scripts.create_language_spider_plot import load_language_scores
 from src.leaderboards import leaderboard_generation
 from src.leaderboards.enums import LeaderboardCategory
 from src.leaderboards.invalid_results import InvalidResult, load_invalid_results
 from src.leaderboards.leaderboard_generation import (
+    PreparedLeaderboardResults,
     _build_category_dataset_maps,
     _compute_eligible_models_and_ranks,
     _create_simplified_and_rename,
@@ -439,8 +441,8 @@ class TestInvalidResults:
         assert with_invalid[1] == without_entry[1]
         values_col = next(col for col in full.columns if "European Values" in col)
         values = full.set_index("Model")[values_col]
-        assert values["org/a"] == "35.00 ± 0.20 (invalid)"
-        assert values.drop(index="org/a").tolist() == ["35.00 ± 0.20"] * 2
+        assert values["org/a"] == "35.00 ± 1.27 (invalid)"
+        assert values.drop(index="org/a").tolist() == ["35.00 ± 1.27"] * 2
 
     @staticmethod
     def _invalid_result(model: str, dataset: str = DALA_CONFIG.name) -> InvalidResult:
@@ -508,8 +510,8 @@ class TestInvalidResults:
             )
             for config in (DALA_CONFIG, ANGRY_TWEETS_CONFIG)
         )
-        assert row[dala_col] == "72.00 ± 2.00 (invalid)"
-        assert row[angry_tweets_col] == "71.00 ± 1.00"
+        assert row[dala_col] == "72.00 ± 3.92 (invalid)"
+        assert row[angry_tweets_col] == "71.00 ± 1.96"
         assert row["Rank score"] == "-"
         other_rows = full.set_index("Model").drop(index="org/a")
         assert not other_rows[dala_col].str.contains("(invalid)", regex=False).any()
@@ -1121,7 +1123,7 @@ class TestOrthogonalDatasetsByCategory:
             category=category,
             category_to_orthogonal_datasets=orthogonal,
         )
-        assert collected["model-a"][hallucination_dataset] == (0.2, None)
+        assert collected["model-a"][hallucination_dataset] == (0.2, None, None)
         assert "model-b" not in collected
 
     def test_orthogonal_datasets_populated_for_chat_and_generative(self) -> None:
@@ -1289,6 +1291,97 @@ def test_generate_all_models_csv_preserves_classifier_icon(
     assert icons == {"org/laya": "🎯", "org/encoder": "🔍"}
 
 
+@pytest.mark.parametrize(
+    ("danish_scores", "swedish_scores", "expected"),
+    [
+        ([30.0, 40.0], None, "35.00 ± 63.53"),
+        ([30.0, 40.0], [40.0, 50.0, 60.0], "42.50 ± 12.44"),
+        ([30.0, 40.0], [50.0], "42.50"),
+        ([35.0, 35.0], [50.0, 50.0], "42.50 ± 0.00"),
+        (
+            [30.0, 40.0, math.nan, math.inf, -1.0, 101.0],
+            [40.0, 50.0, 60.0],
+            "42.50 ± 12.44",
+        ),
+    ],
+)
+def test_generate_european_values_repeat_mean_intervals(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    danish_scores: list[float],
+    swedish_scores: list[float] | None,
+    expected: str,
+) -> None:
+    """Generate conditional repeat intervals through real score extraction.
+
+    Args:
+        monkeypatch: Pytest fixture for isolating output and scope metadata.
+        tmp_path: Temporary CSV output directory.
+        danish_scores: Danish evaluation repeats, including invalid observations.
+        swedish_scores: Optional Swedish evaluation repeats.
+        expected: Independently calculated formatted task interval.
+    """
+    records = []
+    inputs = [("angry-tweets", "sentiment-classification", "mcc", [70.0, 80.0], 75.0)]
+    inputs.append(
+        ("valeu-da", "european-values", "european_values", danish_scores, 35.0)
+    )
+    if swedish_scores is not None:
+        inputs.append(
+            ("valeu-sv", "european-values", "european_values", swedish_scores, 50.0)
+        )
+    for dataset, task, metric, raw, point in inputs:
+        records.append(
+            {
+                "model_info": {
+                    "name": "org/model",
+                    "additional_details": {"generative_type": "instruction_tuned"},
+                },
+                "eval_library": {
+                    "version": "17.6.0",
+                    "additional_details": {
+                        "dataset": dataset,
+                        "task": task,
+                        "validation_split": False,
+                        "few_shot": False,
+                        "raw_results": [{f"test_{metric}": score} for score in raw],
+                    },
+                },
+                "evaluation_results": [
+                    {
+                        "evaluation_name": f"test_{metric}",
+                        "score_details": {"score": point},
+                    }
+                ],
+            }
+        )
+    prepared = leaderboard_generation.prepare_leaderboard_results(
+        results=records, excluded_models=()
+    )
+    languages = ["danish"] if swedish_scores is None else ["danish", "swedish"]
+    monkeypatch.setattr(leaderboard_generation, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(
+        leaderboard_generation,
+        "official_datasets_for_language",
+        lambda language: {
+            "sentiment-classification": ["angry-tweets"],
+            "european-values": ["valeu-da" if language == "danish" else "valeu-sv"],
+        },
+    )
+    leaderboard_generation.generate_leaderboard(
+        leaderboard_name="repeat-intervals",
+        language_names=languages,
+        categories=[LeaderboardCategory.GENERATIVE],
+        force=True,
+        prepared_results=prepared,
+    )
+    frame = pd.read_csv(
+        tmp_path / "repeat-intervals_generative.csv", skiprows=1, dtype=str
+    )
+    column = next(col for col in frame if "European Values" in col)
+    assert frame[column].tolist() == [expected]
+
+
 def test_generate_generative_csv_keeps_optional_orthogonal_scores_out_of_rank(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1378,8 +1471,74 @@ def test_generate_generative_csv_keeps_optional_orthogonal_scores_out_of_rank(
         "Hallucination Rate</a>"
     )
     assert hallucination_col in with_scores.columns
-    assert with_scores[values_col].tolist() == ["35.00 ± 0.20", "35.68"]
+    assert with_scores[values_col].tolist() == ["35.00 ± 1.27", "35.68"]
     assert with_scores[hallucination_col].tolist() == ["0.50 ± 0.00", "0.5"]
+
+
+def test_generate_leaderboard_bootstrap_interval_uses_95_percent_standard_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The public CSV reports the 95% margin from standard error.
+
+    Args:
+        monkeypatch: Pytest fixture for replacing external configuration.
+        tmp_path: Temporary directory for generated files.
+    """
+    dataset = ANGRY_TWEETS_CONFIG.name
+    model_id = "org/model"
+    metadata = {
+        model_id: {
+            "generative_type": "instruction_tuned",
+            "model_type": None,
+            "parameters": 100,
+            "vocabulary_size": math.nan,
+            "context": math.nan,
+            "release_date": None,
+            "open": True,
+            "commercial": False,
+            "merge": False,
+            "trained_from_scratch": False,
+        }
+    }
+    prepared = PreparedLeaderboardResults(
+        model_results={
+            model_id: {
+                dataset: [([75.0 - math.sqrt(2.0), 75.0 + math.sqrt(2.0)], 75.0, 2.0)]
+            }
+        },
+        metadata=metadata,
+        invalid_datasets={},
+    )
+    monkeypatch.setattr(leaderboard_generation, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(
+        leaderboard_generation,
+        "official_datasets_for_language",
+        lambda language: {ANGRY_TWEETS_CONFIG.task.name: [dataset]},
+    )
+    monkeypatch.setattr(leaderboard_generation, "NUM_BOOTSTRAPS", 20)
+
+    leaderboard_generation.generate_leaderboard(
+        leaderboard_name="danish",
+        language_names=["danish"],
+        categories=[LeaderboardCategory.GENERATIVE],
+        force=True,
+        prepared_results=prepared,
+    )
+
+    generated = pd.read_csv(tmp_path / "danish_generative.csv", skiprows=1)
+    score_column = next(column for column in generated if dataset in column)
+    assert generated.loc[0, score_column] == "75.00 ± 3.92"
+
+    rank_score = generated.loc[0, "Rank score"]
+    point, margin = rank_score.split(" ± ")
+    assert float(point) == pytest.approx(0.0)
+    assert float(margin) == 2.0
+
+    scores, _, languages = load_language_scores(
+        models=(model_id,), languages=("da",), csv_dir=tmp_path
+    )
+    assert scores == {model_id: {"da": float(point)}}
+    assert languages == ["da"]
 
 
 def test_generate_leaderboard_projects_orthogonal_scores_to_plain_model_variants(
@@ -1466,7 +1625,7 @@ def test_generate_leaderboard_projects_orthogonal_scores_to_plain_model_variants
         '<a href="https://euroeval.com/tasks/hallucination-detection">'
         "Hallucination Rate</a>"
     )
-    assert with_scores[values_col].tolist() == ["35.00 ± 0.20", "35.00 ± 0.20"]
+    assert with_scores[values_col].tolist() == ["35.00 ± 1.27", "35.00 ± 1.27"]
     assert with_scores[hallucination_col].tolist() == [0.5, 0.5]
 
 

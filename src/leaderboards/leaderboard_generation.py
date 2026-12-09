@@ -13,6 +13,7 @@ from itertools import chain
 
 import numpy as np
 import pandas as pd
+from scipy.stats import t as student_t
 
 from euroeval.constants import ORTHOGONAL_TASKS
 
@@ -423,7 +424,9 @@ def _build_model_row_data(
     leaderboard_configs: dict[str, dict[str, list[str]]],
     category_to_datasets: dict[str, list[str]],
     category_to_orthogonal_datasets: dict[str, dict[str, str]],
-    orthogonal_scores_by_plain: dict[str, dict[str, tuple[float, float | None]]],
+    orthogonal_scores_by_plain: dict[
+        str, dict[str, tuple[float, float | None, int | None]]
+    ],
     metadata_dict: dict[str, dict],
     invalid_datasets: set[str],
 ) -> dict[str, t.Any]:
@@ -498,13 +501,15 @@ def _build_model_row_data(
         for task in category_to_orthogonal_datasets[category].values()
     }
 
-    orthogonal_scores: dict[str, list[tuple[float, float | None]]] = defaultdict(list)
+    orthogonal_scores: dict[str, list[tuple[float, float | None, int | None]]] = (
+        defaultdict(list)
+    )
     invalid_orthogonal_tasks: set[str] = set()
-    for dataset, score_and_std_err in orthogonal_scores_by_plain.get(
+    for dataset, score_uncertainty_and_df in orthogonal_scores_by_plain.get(
         plain_model_id(model_id), {}
     ).items():
         orthogonal_task = category_to_orthogonal_datasets[category][dataset]
-        orthogonal_scores[orthogonal_task].append(score_and_std_err)
+        orthogonal_scores[orthogonal_task].append(score_uncertainty_and_df)
         if dataset in invalid_datasets:
             invalid_orthogonal_tasks.add(orthogonal_task)
 
@@ -524,8 +529,16 @@ def _build_model_row_data(
         main_score = scores[0][1]
         if not math.isnan(main_score):
             score_str = " / ".join(
-                f"{total_score:,.2f} ± {std_err:,.2f}"
-                for _, total_score, std_err in scores
+                _format_dataset_score(
+                    raw_scores=raw_scores,
+                    total_score=total_score,
+                    std_err=std_err,
+                    is_european_values=(
+                        category_to_orthogonal_datasets[category].get(dataset)
+                        == "european-values"
+                    ),
+                )
+                for raw_scores, total_score, std_err in scores
             )
         else:
             score_str = "-"
@@ -538,13 +551,12 @@ def _build_model_row_data(
         if not dataset_scores:
             orthogonal_task_scores[task] = float("nan")
             continue
-        point = np.mean([score for score, _ in dataset_scores]).item()
-        uncertainties = [std_err for _, std_err in dataset_scores]
+        point = np.mean([score for score, _, _ in dataset_scores]).item()
+        uncertainties = [std_err for _, std_err, _ in dataset_scores]
         if all(std_err is not None for std_err in uncertainties):
-            sum_squared_errors = sum(
-                std_err**2 for std_err in uncertainties if std_err is not None
+            halfwidth = _orthogonal_interval_halfwidth(
+                task=task, dataset_scores=dataset_scores
             )
-            halfwidth = 1.96 * math.sqrt(sum_squared_errors) / len(dataset_scores)
             orthogonal_task_scores[task] = f"{point:,.2f} ± {halfwidth:,.2f}"
         else:
             orthogonal_task_scores[task] = (
@@ -596,8 +608,30 @@ def _build_model_row_data(
     return model_values
 
 
+def _format_dataset_score(
+    *,
+    raw_scores: list[float],
+    total_score: float,
+    std_err: float,
+    is_european_values: bool,
+) -> str:
+    """Format a dataset score and its applicable confidence interval.
+
+    Returns:
+        The formatted score, with a confidence halfwidth when available.
+    """
+    if not math.isfinite(std_err):
+        return f"{total_score:,.2f}"
+    multiplier = (
+        float(student_t.ppf(0.975, len(raw_scores) - 1))
+        if is_european_values and len(raw_scores) >= 2
+        else 1.96
+    )
+    return f"{total_score:,.2f} ± {multiplier * std_err:,.2f}"
+
+
 def _format_rank_score(entry: object) -> str:
-    """Render a {"score", "ci_upper", ...} dict as "score +/- margin", or "-".
+    """Render a point and conservative percentile margin, or "-".
 
     Args:
         entry:
@@ -609,22 +643,54 @@ def _format_rank_score(entry: object) -> str:
     if not isinstance(entry, dict):
         return "-"
     score = entry.get("score", float("nan"))
+    ci_lower = entry.get("ci_lower", float("nan"))
     ci_upper = entry.get("ci_upper", float("nan"))
     if not (isinstance(score, (int, float)) and math.isfinite(score)):
         return "-"
-    margin = (
-        (ci_upper - score)
-        if isinstance(ci_upper, int | float) and math.isfinite(ci_upper)
-        else 0.0
+    if (
+        isinstance(ci_lower, int | float)
+        and math.isfinite(ci_lower)
+        and isinstance(ci_upper, int | float)
+        and math.isfinite(ci_upper)
+    ):
+        margin = max(abs(score - ci_lower), abs(ci_upper - score))
+        return f"{score:.2f} ± {margin:.2f}"
+    return f"{score:.2f}"
+
+
+def _orthogonal_interval_halfwidth(
+    *, task: str, dataset_scores: list[tuple[float, float | None, int | None]]
+) -> float:
+    """Calculate an aggregate halfwidth from available dataset standard errors.
+
+    Args:
+        task: Orthogonal task identifying the applicable uncertainty model.
+        dataset_scores: Points, valid standard errors and optional repeat degrees.
+
+    Returns:
+        Approximate 95% halfwidth under independent dataset errors.
+    """
+    sum_squared_errors = sum(
+        std_err**2 for _, std_err, _ in dataset_scores if std_err is not None
     )
-    return f"{score:.2f} \u00b1 {margin:.2f}"
+    aggregate_se = math.sqrt(sum_squared_errors) / len(dataset_scores)
+    if task != "european-values":
+        return 1.96 * aggregate_se
+    if sum_squared_errors == 0:
+        return 0.0
+    degrees_of_freedom = sum_squared_errors**2 / sum(
+        std_err**4 / df
+        for _, std_err, df in dataset_scores
+        if std_err is not None and df is not None
+    )
+    return float(student_t.ppf(0.975, degrees_of_freedom) * aggregate_se)
 
 
 def _collect_orthogonal_scores(
     model_results: dict[str, dict[str, list[tuple[list[float], float, float]]]],
     category: str,
     category_to_orthogonal_datasets: dict[str, dict[str, str]],
-) -> dict[str, dict[str, tuple[float, float | None]]]:
+) -> dict[str, dict[str, tuple[float, float | None, int | None]]]:
     """Collect orthogonal scores keyed by plain model id.
 
     Args:
@@ -638,9 +704,9 @@ def _collect_orthogonal_scores(
     Returns:
         Dictionary mapping model ids and datasets to scores and usable standard errors.
     """
-    orthogonal_scores_by_model: dict[str, dict[str, tuple[float, float | None]]] = (
-        defaultdict(dict)
-    )
+    orthogonal_scores_by_model: dict[
+        str, dict[str, tuple[float, float | None, int | None]]
+    ] = defaultdict(dict)
     for other_model_id, other_results in model_results.items():
         for dataset in category_to_orthogonal_datasets[category]:
             if dataset not in other_results:
@@ -655,9 +721,16 @@ def _collect_orthogonal_scores(
                 and std_err >= 0
                 else None
             )
+            orthogonal_task = category_to_orthogonal_datasets[category][dataset]
+            degrees_of_freedom = (
+                len([score for score in raw_scores if math.isfinite(score)]) - 1
+                if orthogonal_task == "european-values" and usable_std_err is not None
+                else None
+            )
             orthogonal_scores_by_model[plain_model_id(other_model_id)][dataset] = (
                 main_score,
                 usable_std_err,
+                degrees_of_freedom,
             )
     return orthogonal_scores_by_model
 

@@ -375,9 +375,10 @@ def _compute_rank_scores(
                     continue
                 if mid not in dataset_samples[ds]:
                     continue
-                raw, _ = dataset_samples[ds][mid]
-                resampled_raw = rng.choice(raw, size=len(raw), replace=True)
-                resampled_mean = float(np.mean(resampled_raw))
+                raw, stored_mean = dataset_samples[ds][mid]
+                raw_mean = float(np.mean(raw))
+                sampled_statistic = float(rng.choice(raw))
+                resampled_mean = stored_mean + sampled_statistic - raw_mean
                 diff = (best_mean - resampled_mean) / pooled_sd
                 score = 1.0 + diff
                 for cat in sorted(dataset_to_category.get(ds, set())):

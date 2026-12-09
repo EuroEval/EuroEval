@@ -349,11 +349,12 @@ def _bootstrap_single_dataset_ranks(
         pooled_sd = 1.0
 
     results: dict[str, dict[str, float]] = {}
-    for mid, (_, raw) in model_scores.items():
+    for mid, (stored_mean, raw) in model_scores.items():
         bootstrap_scores: list[float] = []
+        raw_mean = float(np.mean(raw))
         for _ in range(n_bootstraps):
-            resampled_raw = rng.choice(raw, size=len(raw), replace=True)
-            resampled_mean = float(np.mean(resampled_raw))
+            sampled_statistic = float(rng.choice(raw))
+            resampled_mean = stored_mean + sampled_statistic - raw_mean
             diff = float((mean_best - resampled_mean) / pooled_sd)
             bootstrap_scores.append(1.0 + diff)
 
