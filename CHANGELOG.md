@@ -20,6 +20,7 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Accept exact sentence counts in English-valued IFEval constraints.
 - Write 95% confidence-interval halfwidths under `test_<metric>_ci95_halfwidth`, while
   retaining legacy `_se` result compatibility.
 - Count every generation parser/extraction failure, including failures with correct
