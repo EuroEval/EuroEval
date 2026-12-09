@@ -13,7 +13,6 @@ from itertools import chain
 
 import numpy as np
 import pandas as pd
-from tqdm.auto import tqdm
 
 from euroeval.constants import ORTHOGONAL_TASKS
 
@@ -1163,11 +1162,7 @@ def generate_leaderboard(
         invalid_datasets=invalid_datasets,
     )
 
-    for category, df_pair in tqdm(
-        zip(categories, df_pairs),
-        total=len(categories),
-        desc=f"Generating {leaderboard_title} categories",
-    ):
+    for category, df_pair in zip(categories, df_pairs):
         df, df_simplified = df_pair
 
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)

@@ -173,9 +173,7 @@ def main(
 
     # Monolingual leaderboards are derived directly from the lib: one per
     # language that has at least one official leaderboard dataset.
-    for language in tqdm(
-        languages_with_official_datasets(), desc="Generating language leaderboards"
-    ):
+    for language in languages_with_official_datasets():
         generate_leaderboard(
             leaderboard_name=language,
             language_names=[language],

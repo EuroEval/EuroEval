@@ -14,7 +14,6 @@ from __future__ import annotations
 from collections import defaultdict
 
 import numpy as np
-from tqdm.auto import tqdm
 
 from euroeval.constants import ORTHOGONAL_TASKS
 
@@ -144,7 +143,7 @@ def bootstrap_rank_scores(
         for dataset in sorted(all_datasets)
     }
 
-    for _ in tqdm(range(n_bootstraps), desc="Bootstrapping ranks"):
+    for _ in range(n_bootstraps):
         iteration_scores = _bootstrap_single_iteration(
             task_datasets=task_datasets,
             dataset_models=dataset_models,
