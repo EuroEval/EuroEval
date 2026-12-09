@@ -36,6 +36,7 @@ from ..constants import (
     GENERATIVE_PIPELINE_TAGS,
     MAX_CONTEXT_LENGTH,
     MAX_VLLM_LOGPROBS,
+    PROMPT_LOGPROB_GENERATION_TOKENS,
     REASONING_MAX_TOKENS,
     REASONING_TOKENS,
     VLLM_BF16_MIN_CUDA_COMPUTE_CAPABILITY,
@@ -133,9 +134,6 @@ _ARCHITECTURE_ALIASES: dict[str, str] = {
     "Gemma4TextForCausalLM": "Gemma4ForCausalLM",
     "BloomModel": "BloomForCausalLM",
 }
-
-
-_PROMPT_LOGPROB_GENERATION_TOKENS = 1
 
 
 class VLLMModel(HuggingFaceEncoderModel):
@@ -1532,7 +1530,7 @@ class VLLMModel(HuggingFaceEncoderModel):
                 encode=self._tokeniser.encode,
                 scorer=self._score_candidate_tokens,
                 max_length=min(self._tokeniser.model_max_length, MAX_CONTEXT_LENGTH)
-                - _PROMPT_LOGPROB_GENERATION_TOKENS,
+                - PROMPT_LOGPROB_GENERATION_TOKENS,
             )
             scores = []
             winners = []
@@ -1616,7 +1614,7 @@ def _prompt_logprob_params(*, detokenize: bool) -> "SamplingParams":
         Sampling parameters that request the actual token at each prompt position.
     """
     return SamplingParams(
-        max_tokens=_PROMPT_LOGPROB_GENERATION_TOKENS,
+        max_tokens=PROMPT_LOGPROB_GENERATION_TOKENS,
         prompt_logprobs=BPC_LOGPROBS,
         temperature=0.0,
         detokenize=detokenize,
