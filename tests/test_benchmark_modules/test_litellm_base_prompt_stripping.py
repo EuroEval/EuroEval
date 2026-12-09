@@ -1,6 +1,7 @@
 """Tests that LiteLLMModel strips trailing whitespace on base prompts."""
 
 import dataclasses
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from litellm.types.utils import (
@@ -37,15 +38,29 @@ class TestBasePromptTrailingWhitespaceStripping:
         base_config = dataclasses.replace(
             benchmark_config, generative_type=GenerativeType.BASE
         )
-        model = object.__new__(LiteLLMModel)
-        model.model_config = model_config
-        model.dataset_config = dataset_config
-        model.benchmark_config = base_config
-        model.generation_kwargs = {"max_tokens": 16}
-        model.log_metadata = False
-        model.buffer = {"max_concurrent_calls": 4}
-        model._parameter_adjustments = set()
-        model._max_thinking_budget = None
+        base_config = dataclasses.replace(base_config, tokenizer="local-tokenizer")
+        with (
+            patch(
+                "euroeval.benchmark_modules.litellm.set_up_benchmark_config_for_model"
+            ),
+            patch(
+                "euroeval.benchmark_modules.litellm.load_tokeniser",
+                return_value=lambda text, **kwargs: SimpleNamespace(
+                    input_ids=[1] if text == ": " else [2]
+                ),
+            ),
+            patch(
+                "euroeval.benchmark_modules.litellm.get_first_label_token_mapping",
+                return_value={},
+            ),
+        ):
+            model = LiteLLMModel(
+                model_config=model_config,
+                dataset_config=dataset_config,
+                benchmark_config=base_config,
+                log_metadata=False,
+                max_tokens=16,
+            )
 
         seen_inputs: list[str] = []
 
@@ -92,7 +107,7 @@ class TestBasePromptTrailingWhitespaceStripping:
         with patch.object(model, "_generate_async", side_effect=fake_generate_async):
             output = model.generate(inputs)
 
-        assert seen_inputs == ["Text: X\nQuestion: Y?\nAnswer:", "   "]
+        assert seen_inputs == ["Text: X\nQuestion: Y?\nAnswer:", ""]
         # Original inputs list must remain unmodified so ModelCache keys align.
         assert inputs["text"] == original_prompts
         assert output.sequences == ["Tórshavn", "Tórshavn"]
@@ -116,15 +131,22 @@ class TestBasePromptTrailingWhitespaceStripping:
         chat_config = dataclasses.replace(
             benchmark_config, generative_type=GenerativeType.INSTRUCTION_TUNED
         )
-        model = object.__new__(LiteLLMModel)
-        model.model_config = model_config
-        model.dataset_config = dataset_config
-        model.benchmark_config = chat_config
-        model.generation_kwargs = {"max_completion_tokens": 16}
-        model.log_metadata = False
-        model.buffer = {"max_concurrent_calls": 4}
-        model._parameter_adjustments = set()
-        model._max_thinking_budget = None
+        with (
+            patch(
+                "euroeval.benchmark_modules.litellm.set_up_benchmark_config_for_model"
+            ),
+            patch(
+                "euroeval.benchmark_modules.litellm.get_first_label_token_mapping",
+                return_value={},
+            ),
+        ):
+            model = LiteLLMModel(
+                model_config=model_config,
+                dataset_config=dataset_config,
+                benchmark_config=chat_config,
+                log_metadata=False,
+                max_completion_tokens=16,
+            )
 
         seen_inputs: list[object] = []
 

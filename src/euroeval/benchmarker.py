@@ -591,6 +591,7 @@ class Benchmarker:
             api_base=api_base,
             api_version=api_version,
             served_model=served_model,
+            tokenizer=tokenizer,
             trust_remote_code=trust_remote_code,
             clear_model_cache=clear_model_cache,
             evaluate_test_split=evaluate_test_split,

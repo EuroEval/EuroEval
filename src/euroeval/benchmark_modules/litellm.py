@@ -510,7 +510,6 @@ class LiteLLMModel(BenchmarkModule):
         self._parameter_adjustments: set[ParameterAdjustment] = set()
         self._max_thinking_budget: int | None = None
         self._prompt_tokeniser = None
-        self._prompt_tokeniser_checked = True
         if self.generative_type == GenerativeType.BASE:
             if benchmark_config.tokenizer is not None:
                 self._prompt_tokeniser = load_tokeniser(
@@ -522,8 +521,10 @@ class LiteLLMModel(BenchmarkModule):
             else:
                 log_once(
                     "No tokenizer was selected for this base LiteLLM model; prompts "
-                    "will be preserved. Stop and rerun with a known tokenizer "
-                    "configuration using --tokenizer.",
+                    "will be preserved. Prompt-boundary tokenization affects base-"
+                    "model scores. "
+                    "Stop and rerun with --tokenizer and a known tokenizer "
+                    "configuration.",
                     level=logging.WARNING,
                 )
         self.buffer["first_label_token_mapping"] = get_first_label_token_mapping(
@@ -1989,7 +1990,7 @@ class LiteLLMModel(BenchmarkModule):
         Returns:
             Prompts trimmed only when the tokenizer requires it.
         """
-        tokeniser = getattr(self, "_prompt_tokeniser", None)
+        tokeniser = self._prompt_tokeniser
         if tokeniser is None:
             return list(inputs)
         labels = list(self.dataset_config.prompt_label_mapping.values()) or [
@@ -1999,10 +2000,7 @@ class LiteLLMModel(BenchmarkModule):
         if should_prompts_be_stripped(
             labels_to_be_generated=labels, tokeniser=tokeniser
         ):
-            return [
-                item.strip() if isinstance(item, str) and item.strip() else item
-                for item in inputs
-            ]
+            return [item.strip() if isinstance(item, str) else item for item in inputs]
         return list(inputs)
 
     def get_generation_kwargs(self, dataset_config: DatasetConfig) -> dict[str, t.Any]:
