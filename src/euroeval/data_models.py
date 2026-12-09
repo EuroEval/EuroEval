@@ -1299,6 +1299,7 @@ class BenchmarkConfig:
     num_parameters: int | None
     use_bits_per_character: bool = False
     served_model: str | None = None
+    tokenizer: str | None = None
 
     def __post_init__(self) -> None:
         """Post-initialisation checks."""
@@ -1361,6 +1362,7 @@ class BenchmarkConfigParams(pydantic.BaseModel):
     num_parameters: int | None
     use_bits_per_character: bool = False
     served_model: str | None = None
+    tokenizer: str | None = None
 
 
 class TranslationDatasetConfig(DatasetConfig):

@@ -510,7 +510,22 @@ class LiteLLMModel(BenchmarkModule):
         self._parameter_adjustments: set[ParameterAdjustment] = set()
         self._max_thinking_budget: int | None = None
         self._prompt_tokeniser = None
-        self._prompt_tokeniser_checked = False
+        self._prompt_tokeniser_checked = True
+        if self.generative_type == GenerativeType.BASE:
+            if benchmark_config.tokenizer is not None:
+                self._prompt_tokeniser = load_tokeniser(
+                    model=None,
+                    model_id=benchmark_config.tokenizer,
+                    trust_remote_code=benchmark_config.trust_remote_code,
+                    model_config=self.model_config,
+                )
+            else:
+                log_once(
+                    "No tokenizer was selected for this base LiteLLM model; prompts "
+                    "will be preserved. Stop and rerun with a known tokenizer "
+                    "configuration using --tokenizer.",
+                    level=logging.WARNING,
+                )
         self.buffer["first_label_token_mapping"] = get_first_label_token_mapping(
             dataset_config=self.dataset_config,
             model_config=self.model_config,
@@ -1974,34 +1989,18 @@ class LiteLLMModel(BenchmarkModule):
         Returns:
             Prompts trimmed only when the tokenizer requires it.
         """
-        if not self._prompt_tokeniser_checked:
-            self._prompt_tokeniser_checked = True
-            try:
-                self._prompt_tokeniser = load_tokeniser(
-                    model=None,
-                    model_id=self.model_config.model_id,
-                    trust_remote_code=self.benchmark_config.trust_remote_code,
-                    model_config=self.model_config,
-                )
-            except Exception:
-                log_once(
-                    "Could not load a tokenizer for this base LiteLLM model; "
-                    "prompts will be preserved. Stop and rerun with a known "
-                    "tokenizer configuration.",
-                    level=logging.WARNING,
-                )
-                self._prompt_tokeniser = None
-        if self._prompt_tokeniser is None:
+        tokeniser = getattr(self, "_prompt_tokeniser", None)
+        if tokeniser is None:
             return list(inputs)
         labels = list(self.dataset_config.prompt_label_mapping.values()) or [
             "negative",
             "positive",
         ]
         if should_prompts_be_stripped(
-            labels_to_be_generated=labels, tokeniser=self._prompt_tokeniser
+            labels_to_be_generated=labels, tokeniser=tokeniser
         ):
             return [
-                item.rstrip() if isinstance(item, str) and item.rstrip() else item
+                item.strip() if isinstance(item, str) and item.strip() else item
                 for item in inputs
             ]
         return list(inputs)

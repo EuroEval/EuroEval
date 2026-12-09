@@ -162,6 +162,11 @@ from .languages import get_all_languages
     "model on an inference API.",
 )
 @click.option(
+    "--tokenizer",
+    default=None,
+    help="Hugging Face tokenizer ID or local path for base inference models.",
+)
+@click.option(
     "--served-model",
     default=None,
     help="Expected model identity reported by a typed decision-model endpoint.",
@@ -279,6 +284,7 @@ def benchmark(
     num_iterations: int,
     api_base: str | None,
     served_model: str | None,
+    tokenizer: str | None,
     api_version: str | None,
     gpu_memory_utilization: float,
     attention_backend: str,
@@ -315,6 +321,7 @@ def benchmark(
         num_iterations: Number of evaluation iterations.
         api_base (optional): Inference API base URL.
         served_model (optional): Expected identity reported by typed endpoint.
+        tokenizer (optional): Hugging Face tokenizer ID or local path.
         api_version (optional): Inference API version.
         gpu_memory_utilization: Fraction of GPU memory available to vLLM.
         attention_backend (optional): vLLM attention backend.
@@ -379,6 +386,7 @@ def benchmark(
         max_context_length=max_context_length,
         vocabulary_size=vocabulary_size,
         num_parameters=num_parameters,
+        tokenizer=tokenizer,
     )
     try:
         benchmarker.benchmark(model=list(model), served_model=served_model)
