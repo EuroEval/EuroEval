@@ -63,6 +63,7 @@ class ResultIdentity(pydantic.BaseModel):
     dataset: str = pydantic.Field(min_length=1, strict=True)
     validation_split: bool | None = pydantic.Field(strict=True)
     few_shot: bool | None = pydantic.Field(strict=True)
+    use_candidate_loglikelihood: bool = pydantic.Field(default=False, strict=True)
 
     model_config = pydantic.ConfigDict(frozen=True, strict=True, extra="forbid")
 
@@ -144,6 +145,7 @@ class BenchmarkResult(pydantic.BaseModel):
     few_shot: bool | None
     validation_split: bool | None
     use_bits_per_character: bool | None = None
+    use_candidate_loglikelihood: bool = False
     euroeval_version: str | None = get_package_version("euroeval")
     transformers_version: str | None = get_package_version("transformers")
     torch_version: str | None = get_package_version("torch")
@@ -274,6 +276,8 @@ class BenchmarkResult(pydantic.BaseModel):
             config["validation_split"] = val_matches is not None
         if "use_bits_per_character" not in config:
             config["use_bits_per_character"] = False
+        if "use_candidate_loglikelihood" not in config:
+            config["use_candidate_loglikelihood"] = False
 
         # Backwards compatibility
         if "dataset_languages" in config:
@@ -339,6 +343,7 @@ class BenchmarkResult(pydantic.BaseModel):
             dataset=self.dataset,
             validation_split=self.validation_split,
             few_shot=self.few_shot,
+            use_candidate_loglikelihood=self.use_candidate_loglikelihood,
         )
 
     _normalise_release_date = pydantic.field_validator("release_date", mode="before")(
@@ -1298,6 +1303,7 @@ class BenchmarkConfig:
     vocabulary_size: int | None
     num_parameters: int | None
     use_bits_per_character: bool = False
+    use_candidate_loglikelihood: bool = False
     served_model: str | None = None
 
     def __post_init__(self) -> None:
@@ -1360,6 +1366,7 @@ class BenchmarkConfigParams(pydantic.BaseModel):
     vocabulary_size: int | None
     num_parameters: int | None
     use_bits_per_character: bool = False
+    use_candidate_loglikelihood: bool = False
     served_model: str | None = None
 
 

@@ -146,6 +146,7 @@ class Benchmarker:
         | None = None,
         generative_type: GenerativeType | None = None,
         use_bits_per_character: bool = False,
+        use_candidate_loglikelihood: bool = False,
         custom_datasets_file: Path | str = Path("custom_datasets.py"),
         debug: bool = False,
         run_with_cli: bool = False,
@@ -229,6 +230,8 @@ class Benchmarker:
                 The type of generative model to benchmark. Only relevant if the model is
                 generative. If not specified, then the type will be inferred based on
                 the tags of the model. Defaults to None.
+            use_candidate_loglikelihood (optional):
+                Whether to classify by scoring candidate continuations.
             use_bits_per_character (optional):
                 Whether to compute bits-per-character (BPC) on the ground-truth answer.
                 For multiple-choice tasks, treats benchmark as text-to-text with bare
@@ -307,6 +310,7 @@ class Benchmarker:
             attention_backend=attention_backend,
             generative_type=generative_type,
             use_bits_per_character=use_bits_per_character,
+            use_candidate_loglikelihood=use_candidate_loglikelihood,
             custom_datasets_file=Path(custom_datasets_file),
             verbose=verbose,
             force=force,
@@ -354,6 +358,7 @@ class Benchmarker:
         gpu_memory_utilization: float | None = None,
         generative_type: GenerativeType | None = None,
         use_bits_per_character: bool | None = None,
+        use_candidate_loglikelihood: bool | None = None,
         attention_backend: t.Literal[
             *ATTENTION_BACKENDS  # ty: ignore[invalid-type-form]
         ]
@@ -479,6 +484,8 @@ class Benchmarker:
                 The type of generative model to benchmark. Only relevant if the model is
                 generative. If not specified, then the type will be inferred based on
                 the tags of the model. Defaults to the value specified when initialising
+            use_candidate_loglikelihood (optional):
+                Override candidate log-likelihood classification for this call.
                 the benchmarker.
             use_bits_per_character (optional):
                 Whether to compute bits-per-character (BPC) on the ground-truth answer.
@@ -594,6 +601,7 @@ class Benchmarker:
             gpu_memory_utilization=gpu_memory_utilization,
             generative_type=generative_type,
             use_bits_per_character=use_bits_per_character,
+            use_candidate_loglikelihood=use_candidate_loglikelihood,
             attention_backend=attention_backend,
             custom_datasets_file=custom_datasets_file,
             force=force,
@@ -697,6 +705,7 @@ class Benchmarker:
                         dataset=dataset_name,
                         validation_split=validation_split,
                         few_shot=few_shot_value,
+                        use_candidate_loglikelihood=benchmark_config.use_candidate_loglikelihood,
                     )
                 if on_plan is not None:
                     on_plan(
@@ -1373,6 +1382,7 @@ class Benchmarker:
                     few_shot=few_shot,
                     validation_split=validation_split,
                     use_bits_per_character=benchmark_config.use_bits_per_character,
+                    use_candidate_loglikelihood=benchmark_config.use_candidate_loglikelihood,
                     release_date=model_config.release_date,
                     vllm_version=(
                         get_package_version("vllm")
