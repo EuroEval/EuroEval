@@ -186,7 +186,11 @@ class TestLogScores:
         """
         total_dict = logged_scores["total"]
         assert sorted(total_dict.keys()) == sorted(
-            [f"test_{metric.name}", f"test_{metric.name}_se", "num_failed_instances"]
+            [
+                f"test_{metric.name}",
+                f"test_{metric.name}_ci95_halfwidth",
+                "num_failed_instances",
+            ]
         )
 
     def test_total_scores_values_are_floats(self, logged_scores: ScoreDict) -> None:
