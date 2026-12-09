@@ -20,6 +20,7 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Accept exact sentence counts in English-valued IFEval constraints.
 - Count every generation parser/extraction failure, including failures with correct
   fallback predictions.
 - Align dataset row metadata with fresh-then-cached prediction and reference order
