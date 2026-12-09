@@ -27,17 +27,32 @@ def benchmark_result_from_eee_dict(config: dict) -> "BenchmarkResult":
 
     Returns:
         The reconstructed benchmark result.
+
+    Raises:
+        ValueError: If candidate scoring metadata is misplaced or malformed.
     """
     from .data_models import BenchmarkResult  # noqa: PLC0415
 
     model_info = config.get("model_info", {})
     eval_library = config.get("eval_library", {})
+    if not isinstance(eval_library, dict):
+        raise ValueError("Invalid EEE evaluation library metadata")
+    if any(
+        "use_candidate_loglikelihood" in section for section in (config, eval_library)
+    ):
+        raise ValueError(
+            "EEE candidate log-likelihood metadata belongs in "
+            "eval_library.additional_details"
+        )
+    eval_lib_additional = eval_library.get("additional_details", {})
+    if not isinstance(eval_lib_additional, dict):
+        raise ValueError("Invalid EEE evaluation library additional details")
+    use_candidate_loglikelihood = parse_candidate_mode(additional=eval_lib_additional)
     evaluation_results: c.Sequence[dict] = config.get("evaluation_results", [])
 
     model = model_info.get("name", "")
     model_additional = model_info.get("additional_details", {})
     inference_engine = model_info.get("inference_engine") or {}
-    eval_lib_additional = eval_library.get("additional_details", {})
 
     if evaluation_results:
         dataset = evaluation_results[0].get("source_data", {}).get("dataset_name", "")
@@ -127,9 +142,7 @@ def benchmark_result_from_eee_dict(config: dict) -> "BenchmarkResult":
         use_bits_per_character=parse_optional_bool(
             eval_lib_additional.get("use_bits_per_character")
         ),
-        use_candidate_loglikelihood=parse_candidate_mode(
-            additional=eval_lib_additional
-        ),
+        use_candidate_loglikelihood=use_candidate_loglikelihood,
         euroeval_version=parse_optional_str(
             None
             if eval_library.get("version") == "unknown"

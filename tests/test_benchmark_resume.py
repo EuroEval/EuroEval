@@ -21,6 +21,7 @@ from euroeval.data_models import (
     ResultIdentity,
 )
 from euroeval.enums import GenerativeType, InferenceBackend, ModelType, ShotMode
+from euroeval.result_cache import get_record
 from euroeval.tasks import CONTAMINATION_DETECTION
 
 
@@ -300,6 +301,50 @@ def test_canary_plan_matches_results_and_completed_identity_skips_it(
     assert resumed_results == []
 
 
+@pytest.mark.parametrize(("candidate", "bpc"), [(True, False), (False, True)])
+def test_canary_result_cache_is_independent_of_requested_scoring_mode(
+    model_config: ModelConfig,
+    benchmark_config: BenchmarkConfig,
+    candidate: bool,
+    bpc: bool,
+) -> None:
+    """Reuse a canary result with no scoring-mode metadata across research modes."""
+    dataset = DatasetConfig(
+        name="contamination-canary",
+        task=CONTAMINATION_DETECTION,
+        languages=model_config.languages,
+    )
+    result = BenchmarkResult(
+        dataset=dataset.name,
+        task=dataset.task.name,
+        languages=[language.code for language in dataset.languages],
+        model=f"{model_config.model_id}@{model_config.revision}",
+        results={"raw": [], "total": {"test_collection_success": 100.0}},
+        num_model_parameters=1,
+        max_sequence_length=512,
+        vocabulary_size=128,
+        merge=False,
+        generative=True,
+        generative_type=GenerativeType.BASE.value,
+        few_shot=None,
+        validation_split=None,
+    )
+    assert (
+        get_record(
+            model_config=model_config,
+            dataset_config=dataset,
+            benchmark_config=replace(
+                benchmark_config,
+                use_candidate_loglikelihood=candidate,
+                use_bits_per_character=bpc,
+            ),
+            benchmark_results=[result],
+            shot_mode=ShotMode.ZERO_SHOT,
+        )
+        == result
+    )
+
+
 def test_candidate_loglikelihood_cli_emits_research_record(
     benchmarker: tuple[Benchmarker, list[FakeModel]],
 ) -> None:
@@ -462,6 +507,20 @@ def test_completed_model_does_not_skip_other_models(
             ("model-b", False),
         ]
     }
+
+
+@pytest.mark.parametrize(
+    "nested_details", [{}, {"use_candidate_loglikelihood": "false"}]
+)
+def test_eee_import_rejects_misplaced_candidate_marker(nested_details: dict) -> None:
+    """A misplaced research marker cannot be silently imported as a default result."""
+    with pytest.raises(ValueError, match="candidate log-likelihood"):
+        BenchmarkResult.from_eee_dict(
+            {
+                "eval_library": {"additional_details": nested_details},
+                "use_candidate_loglikelihood": True,
+            }
+        )
 
 
 @pytest.mark.parametrize("hook", ["plan", "result"])

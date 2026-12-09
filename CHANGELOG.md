@@ -24,6 +24,10 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Restrict candidate log-likelihood scoring to actual answer options and terminal
+  label slots, and compare dynamic multiple-choice labels case-insensitively.
+- Reject misplaced candidate scoring metadata on EEE import and reuse cached
+  contamination canaries regardless of the requested scoring mode.
 - Count every generation parser/extraction failure, including failures with correct
   fallback predictions.
 - Align dataset row metadata with fresh-then-cached prediction and reference order

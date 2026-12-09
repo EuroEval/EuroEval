@@ -71,6 +71,15 @@ def compute_metrics(
     # empty.  Build a temporary mapping from the observed predictions and ground
     # truth so that the metrics can still be computed.
     if not label2id:
+        if (
+            benchmark_config.use_candidate_loglikelihood
+            and dataset_config.task.task_group
+            == TaskGroup.MULTIPLE_CHOICE_CLASSIFICATION
+        ):
+            predictions = [
+                v.casefold() if isinstance(v, str) else v for v in predictions
+            ]
+            labels = [v.casefold() if isinstance(v, str) else v for v in labels]
         all_observed = sorted(
             {
                 (v if benchmark_config.use_candidate_loglikelihood else v.lower())

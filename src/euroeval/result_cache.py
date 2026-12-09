@@ -90,12 +90,9 @@ def get_record(
             and model_id_components.param == model_config.param
         )
         same_dataset = record.dataset == dataset_config.name
-        same_scoring_mode = (
+        same_scoring_mode = dataset_config.task.name == CANARY_RESULT_TASK or (
             record.use_candidate_loglikelihood
-            == (
-                benchmark_config.use_candidate_loglikelihood
-                and dataset_config.task.name != CANARY_RESULT_TASK
-            )
+            == benchmark_config.use_candidate_loglikelihood
             and bool(record.use_bits_per_character)
             == benchmark_config.use_bits_per_character
         )

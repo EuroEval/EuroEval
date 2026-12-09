@@ -7,9 +7,11 @@ import logging
 import random
 import re
 import typing as t
+from string import Formatter
 
 from datasets import Dataset
 
+from .constants import CHOICES_MAPPING
 from .enums import GenerativeType, TaskGroup
 from .exceptions import InvalidBenchmark, InvalidModel
 from .logging_utils import log_once
@@ -94,6 +96,7 @@ def apply_prompt(
     if use_candidate_loglikelihood:
         if generative_type != GenerativeType.BASE or use_bits_per_character:
             raise ValueError("Candidate scoring requires base prompts without BPC")
+        _validate_candidate_template(template=dataset_config.prompt_template)
         classification_output_key = None
         candidate_labels = _candidate_labels(
             examples=examples, dataset_config=dataset_config
@@ -757,26 +760,24 @@ def _candidate_labels(
             "Candidate log-likelihood requires a classification dataset"
         )
     configured = {label.casefold(): label for label in dataset_config.labels}
+    if len(configured) != len(dataset_config.labels):
+        raise InvalidBenchmark("Multiple-choice canonical labels are ambiguous by case")
     markers = "|".join(
-        re.escape(label) for label in dict.fromkeys([*CHOICE_LETTERS, *configured])
+        re.escape(label)
+        for label in dict.fromkeys([*CHOICE_LETTERS, *dataset_config.labels])
     )
-    marker_pattern = re.compile(
-        rf"^[ \t]*({markers})\.[ \t]+\S", flags=re.MULTILINE | re.IGNORECASE
-    )
+    marker_pattern = re.compile(rf"^[ \t]*({markers})\.(?:[ \t]|$)", re.IGNORECASE)
+    headings = {f"{name.casefold()}:" for name in CHOICES_MAPPING.values()}
     rows = []
     for index, text in enumerate(examples["text"]):
         if "raw_choices" in examples:
             count = len(examples["raw_choices"][index])
-            if not 0 < count <= len(CHOICE_LETTERS):
+            if not 2 <= count <= len(CHOICE_LETTERS):
                 raise InvalidBenchmark("Invalid number of multiple-choice options")
             markers_in_row = list(CHOICE_LETTERS[:count])
         else:
-            markers_in_row = [
-                marker.casefold() for marker in marker_pattern.findall(text)
-            ]
-        if not markers_in_row or len(set(markers_in_row)) != len(markers_in_row):
-            raise InvalidBenchmark(
-                "Could not identify distinct row multiple-choice options"
+            markers_in_row = _displayed_choice_markers(
+                text=text, pattern=marker_pattern, headings=headings
             )
         if configured and not set(markers_in_row).issubset(configured):
             raise InvalidBenchmark(
@@ -784,6 +785,57 @@ def _candidate_labels(
             )
         rows.append([configured.get(marker, marker) for marker in markers_in_row])
     return rows
+
+
+def _displayed_choice_markers(
+    text: str, pattern: re.Pattern[str], headings: set[str]
+) -> list[str]:
+    """Read a headed option block or an unheaded terminal alphabetical list.
+
+    Args:
+        text: Preformatted multiple-choice row.
+        pattern: Pattern matching the marker at the beginning of an option line.
+        headings: Recognised casefolded choices headings, including the colon.
+
+    Returns:
+        The distinct casefolded markers in display order.
+
+    Raises:
+        InvalidBenchmark: If the answer-option block cannot be identified uniquely.
+    """
+    lines = text.rstrip().splitlines()
+    heading = next(
+        (
+            i
+            for i in reversed(range(len(lines)))
+            if lines[i].strip().casefold() in headings
+        ),
+        None,
+    )
+    if heading is None:
+        start = len(lines)
+        while start and pattern.match(lines[start - 1]):
+            start -= 1
+    else:
+        start = heading + 1
+        while start < len(lines) and not lines[start].strip():
+            start += 1
+
+    markers = []
+    for line in lines[start:]:
+        match = pattern.match(line)
+        if match is not None:
+            if not line[match.end() :].strip():
+                raise InvalidBenchmark("Multiple-choice option has no text")
+            markers.append(match[1].casefold())
+    if (
+        len(markers) < 2
+        or len(set(markers)) != len(markers)
+        or not pattern.match(lines[start])
+        or (heading is None and markers != list(CHOICE_LETTERS[: len(markers)]))
+    ):
+        raise InvalidBenchmark("Could not identify a distinct row answer-option block")
+    return markers
 
 
 def _create_prompt_creator(
@@ -1162,6 +1214,28 @@ def _build_token_classification_sections(
         for tokens in examples["tokens"]
     ]
     return few_shot_sections, new_sections
+
+
+def _validate_candidate_template(template: str) -> None:
+    """Require a single unmodified answer slot at the end of a base prompt.
+
+    Args:
+        template: Dataset template used for demonstrations and evaluated rows.
+
+    Raises:
+        InvalidBenchmark: If appending a candidate cannot fill the label slot.
+    """
+    error = "Candidate log-likelihood requires a single terminal {label} slot"
+    try:
+        parts = list(Formatter().parse(template))
+    except ValueError as exc:
+        raise InvalidBenchmark(error) from exc
+    if (
+        not parts
+        or parts[-1][1:] != ("label", "", None)
+        or sum(field == "label" for _, field, _, _ in parts) != 1
+    ):
+        raise InvalidBenchmark(error)
 
 
 def extract_few_shot_examples(
