@@ -21,7 +21,6 @@ from tqdm.auto import tqdm
 from euroeval.numeric_model_metadata import positive_context_length, positive_integer
 
 from .contamination_canary import is_canary_record
-from .progress import action_progress
 from .result_conflicts import (
     POLICY_VERSION,
     ConflictChoice,
@@ -864,25 +863,22 @@ class PublicationSession:
         try:
             fingerprints: dict[str, str] = {}
             batches = range(0, len(paths), _METADATA_BATCH_SIZE)
-            with action_progress(description="Comparing bucket metadata"):
-                for start in batches:
-                    entries = method(
-                        self.bucket,
-                        paths[start : start + _METADATA_BATCH_SIZE],
-                        token=self.publisher.token,
-                    )
-                    for entry in tqdm(
-                        entries, desc="Comparing bucket metadata", unit="file"
-                    ):
-                        path = getattr(entry, "path", None)
-                        fingerprint = getattr(entry, "xet_hash", None)
-                        if not isinstance(path, str) or path not in requested_paths:
-                            return None
-                        if not isinstance(fingerprint, str) or not fingerprint:
-                            return None
-                        if path in fingerprints:
-                            return None
-                        fingerprints[path] = fingerprint
+            for start in batches:
+                entries = method(
+                    self.bucket,
+                    paths[start : start + _METADATA_BATCH_SIZE],
+                    token=self.publisher.token,
+                )
+                for entry in entries:
+                    path = getattr(entry, "path", None)
+                    fingerprint = getattr(entry, "xet_hash", None)
+                    if not isinstance(path, str) or path not in requested_paths:
+                        return None
+                    if not isinstance(fingerprint, str) or not fingerprint:
+                        return None
+                    if path in fingerprints:
+                        return None
+                    fingerprints[path] = fingerprint
             return fingerprints
         except Exception:
             return None
