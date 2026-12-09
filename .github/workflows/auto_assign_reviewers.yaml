@@ -22,5 +22,7 @@ jobs:
       - uses: actions/github-script@v8
         with:
           script: |
-            const { autoAssignReviewers } = await import('./src/scripts/auto-assign-reviewers.mjs');
+            const { pathToFileURL } = require('node:url');
+            const moduleUrl = pathToFileURL(`${process.env.GITHUB_WORKSPACE}/src/scripts/auto-assign-reviewers.mjs`);
+            const { autoAssignReviewers } = await import(moduleUrl.href);
             await autoAssignReviewers({ github, context });
