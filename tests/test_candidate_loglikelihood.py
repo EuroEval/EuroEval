@@ -1,6 +1,7 @@
 """CPU tests of native candidate scoring and its evaluation protocol."""
 
 import collections.abc as c
+import math
 import sys
 import typing as t
 from dataclasses import replace
@@ -83,16 +84,20 @@ class PromptLogprobEngine:
 
     def __init__(self) -> None:
         """Create an available engine with no recorded inference effects."""
+        self.tokeniser = GreedyTokenizer()
         self.failure: str | None = None
         self.scored_prompts: list[list[int]] = []
 
     def generate(
-        self, prompts: list[dict], sampling_params: "SamplingParams", **kwargs: object
+        self,
+        prompts: list[str | dict],
+        sampling_params: "SamplingParams",
+        **kwargs: object,
     ) -> list[SimpleNamespace]:
-        """Serve explicit token prompts with one irrelevant completion each.
+        """Serve text or explicit token prompts with one irrelevant completion each.
 
         Args:
-            prompts: Token prompts in request order.
+            prompts: Native text or token prompts in request order.
             sampling_params: vLLM scoring request parameters.
             **kwargs: Optional engine settings unrelated to scoring.
 
@@ -108,15 +113,20 @@ class PromptLogprobEngine:
             sampling_params.prompt_logprobs != 1
             or sampling_params.max_tokens != 1
             or sampling_params.structured_outputs is not None
-            or sampling_params.stop
-            or sampling_params.temperature != 0
         ):
-            raise ValueError("Expected an unconstrained native prompt logprob request")
+            raise ValueError("Expected a native prompt logprob request")
         outputs = []
         for prompt in prompts:
-            ids = prompt["prompt_token_ids"]
+            if isinstance(prompt, str):
+                ids = self.tokeniser.encode(text=prompt, add_special_tokens=True)
+            else:
+                if sampling_params.stop or sampling_params.temperature != 0:
+                    raise ValueError("Expected unconstrained explicit-token scoring")
+                ids = prompt["prompt_token_ids"]
             if not isinstance(ids, list) or not ids or ids[0] != 1:
-                raise ValueError("Expected explicit token IDs including BOS")
+                raise ValueError("Expected token IDs including BOS")
+            if len(ids) + sampling_params.max_tokens > self.tokeniser.model_max_length:
+                raise ValueError("Prompt and generation token exceed context length")
             self.scored_prompts.append(ids)
             logprobs = [None]
             for token_id in ids[1:]:
@@ -141,8 +151,12 @@ class PromptLogprobEngine:
         if self.failure == "count":
             return outputs[:-1]
         last = outputs[-1]
-        if self.failure == "ids":
+        if self.failure == "unsupported":
+            last.prompt_logprobs = None
+        elif self.failure == "ids":
             last.prompt_token_ids[0] = 9
+        elif self.failure == "malformed-prefix":
+            last.prompt_logprobs[0] = {last.prompt_token_ids[0]: object()}
         elif self.failure == "length":
             last.prompt_logprobs.pop()
         elif self.failure == "missing":
@@ -162,8 +176,122 @@ def engine() -> PromptLogprobEngine:
     return PromptLogprobEngine()
 
 
+class GreedyTokenizer:
+    """Use a BOS and greedy joined pieces spanning spaces or punctuation."""
+
+    model_max_length = 96
+    bos_token = "<bos>"
+    pad_token_id = None
+    eos_token_id = None
+    truncation_side = "right"
+    _pieces = {2: ":Å", 3: " Å", 4: " Ø", 5: " Ž"}
+
+    def __call__(
+        self,
+        text: str | c.Sequence[str],
+        *,
+        add_special_tokens: bool = True,
+        truncation: bool = False,
+        max_length: int | None = None,
+    ) -> SimpleNamespace:
+        """Tokenise text or a batch, truncating only when requested.
+
+        Args:
+            text: Text or batch of texts to encode.
+            add_special_tokens: Whether to prepend BOS.
+            truncation: Whether to truncate the resulting tokens to budget.
+            max_length: Budget including special tokens.
+
+        Returns:
+            Token IDs with the same single or batched shape as the input.
+        """
+        encoded = []
+        for prompt in [text] if isinstance(text, str) else text:
+            ids = self.encode(text=prompt, add_special_tokens=False)
+            if truncation and max_length is not None:
+                budget = max(0, max_length - int(add_special_tokens))
+                ids = (
+                    ids[max(0, len(ids) - budget) :]
+                    if self.truncation_side == "left"
+                    else ids[:budget]
+                )
+            encoded.append([1, *ids] if add_special_tokens else ids)
+        return SimpleNamespace(
+            input_ids=encoded[0] if isinstance(text, str) else encoded
+        )
+
+    def encode(self, text: str, *, add_special_tokens: bool = True) -> list[int]:
+        """Tokenise text with a small greedy vocabulary and Unicode fallback.
+
+        Args:
+            text: Context or complete context-plus-continuation.
+            add_special_tokens: Whether to prepend the BOS ID.
+
+        Returns:
+            Token IDs, preserving the prefix where it ends on a token boundary.
+        """
+        tokens = [1] if add_special_tokens else []
+        while text:
+            for token_id, piece in self._pieces.items():
+                if text.startswith(piece):
+                    tokens.append(token_id)
+                    text = text[len(piece) :]
+                    break
+            else:
+                tokens.append(ord(text[0]) + 10)
+                text = text[1:]
+        return tokens
+
+    def batch_decode(
+        self, ids: list[list[int]], *, skip_special_tokens: bool
+    ) -> list[str]:
+        """Decode each prompt in a batch.
+
+        Args:
+            ids: Encoded prompts.
+            skip_special_tokens: Whether to omit BOS.
+
+        Returns:
+            Decoded prompts in input order.
+        """
+        return [
+            self.decode(ids=row, skip_special_tokens=skip_special_tokens) for row in ids
+        ]
+
+    def decode(self, ids: list[int] | int, *, skip_special_tokens: bool = False) -> str:
+        """Reconstruct text from the tokenizer's vocabulary.
+
+        Args:
+            ids: Encoded token or prompt.
+            skip_special_tokens: Whether to omit BOS.
+
+        Returns:
+            Text represented by the tokens.
+        """
+        return "".join(
+            ("" if skip_special_tokens else self.bos_token)
+            if token_id == 1
+            else self._pieces[token_id]
+            if token_id in self._pieces
+            else chr(token_id - 10)
+            for token_id in ([ids] if isinstance(ids, int) else ids)
+        )
+
+    def convert_ids_to_tokens(self, ids: int) -> str:
+        """Return the vocabulary piece for one token ID.
+
+        Args:
+            ids: Encoded token ID.
+
+        Returns:
+            The corresponding vocabulary piece.
+        """
+        return self.decode(ids=ids)
+
+
 @pytest.fixture
 def native_model(
+    request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     engine: PromptLogprobEngine,
@@ -171,9 +299,10 @@ def native_model(
     benchmark_config: BenchmarkConfig,
     model_config: ModelConfig,
 ) -> VLLMModel:
-    """Construct the real module with fake model storage, tokenizer and engine.
+    """Construct the real module with in-memory model storage, tokenizer and engine.
 
     Args:
+        request: Whether to opt into BPC instead of candidate log-likelihood.
         monkeypatch: Fixture for replacing backend dependencies.
         tmp_path: Isolated model cache.
         engine: In-memory vLLM transport.
@@ -194,13 +323,14 @@ def native_model(
         lambda **kwargs: SimpleNamespace(max_position_embeddings=96),
     )
     monkeypatch.setattr(
-        vllm_module, "load_tokeniser", lambda **kwargs: GreedyTokenizer()
+        vllm_module, "load_tokeniser", lambda **kwargs: engine.tokeniser
     )
     monkeypatch.setattr(vllm_module, "load_model", lambda **kwargs: engine)
     monkeypatch.setattr(
         vllm_module, "get_end_of_reasoning_token", lambda **kwargs: None
     )
     monkeypatch.setattr(vllm_module, "get_custom_stop_tokens", lambda **kwargs: [])
+    bpc = getattr(request, "param", None) == "bpc"
     return VLLMModel(
         model_config=replace(
             model_config,
@@ -214,39 +344,11 @@ def native_model(
         benchmark_config=replace(
             benchmark_config,
             generative_type=GenerativeType.BASE,
-            use_candidate_loglikelihood=True,
+            use_candidate_loglikelihood=not bpc,
+            use_bits_per_character=bpc,
         ),
         log_metadata=False,
     )
-
-
-class GreedyTokenizer:
-    """Use a BOS and greedy joined pieces spanning spaces or punctuation."""
-
-    model_max_length = 96
-    bos_token = "<bos>"
-
-    def encode(self, text: str, *, add_special_tokens: bool) -> list[int]:
-        """Tokenise text with a small greedy vocabulary and Unicode fallback.
-
-        Args:
-            text: Context or complete context-plus-continuation.
-            add_special_tokens: Whether to prepend the BOS ID.
-
-        Returns:
-            Token IDs, preserving the prefix where it ends on a token boundary.
-        """
-        tokens = [1] if add_special_tokens else []
-        while text:
-            for piece, token_id in ((":Å", 2), (" Å", 3), (" Ø", 4), (" Ž", 5)):
-                if text.startswith(piece):
-                    tokens.append(token_id)
-                    text = text[len(piece) :]
-                    break
-            else:
-                tokens.append(ord(text[0]) + 10)
-                text = text[1:]
-        return tokens
 
 
 def test_cache_reuses_only_exact_ordered_candidates_and_keeps_all_rows(
@@ -464,8 +566,66 @@ def test_failed_iteration_cannot_return_partial_scores(native_model: VLLMModel) 
         )
 
 
+@pytest.mark.parametrize("native_model", ["bpc"], indirect=True)
+def test_native_bpc_reports_unsupported_prompt_logprobs(
+    native_model: VLLMModel, engine: PromptLogprobEngine
+) -> None:
+    """Surface the BPC backend support error instead of returning a score.
+
+    Args:
+        native_model: Real model configured for BPC.
+        engine: In-memory vLLM transport.
+    """
+    engine.failure = "unsupported"
+    with pytest.raises(InvalidModel, match="requires per-token prompt logprobs"):
+        native_model.score(
+            inputs={
+                "bpc_prompt": ["Answer: Å"],
+                "bpc_answer_start": [len("Answer:")],
+                "bpc_answer_text": ["Å"],
+            }
+        )
+
+
+@pytest.mark.parametrize("native_model", ["bpc"], indirect=True)
+def test_native_bpc_scores_gold_suffix_after_left_truncation(
+    native_model: VLLMModel, engine: PromptLogprobEngine
+) -> None:
+    """Keep the gold suffix despite BOS, left truncation and missing positions.
+
+    Args:
+        native_model: Real model configured for BPC.
+        engine: In-memory vLLM transport.
+    """
+    engine.failure = "missing"
+    prefix = "Q" * 96 + ":"
+    output = native_model.score(
+        inputs={
+            "bpc_prompt": ["Answer: Åβ", prefix + " Žβ"],
+            "bpc_answer_start": [len("Answer:"), len(prefix)],
+            "bpc_answer_text": ["Åβ", "Žβ"],
+            "bpc_answer_char_count": [2, 1],
+        }
+    )
+    assert output.bpc_scores == pytest.approx(
+        [1.25 / (2 * math.log(2)), 0.5 / math.log(2)]
+    )
+    assert output.sequences == ["", ""]
+
+
 @pytest.mark.parametrize(
-    "failure", ["count", "ids", "length", "missing", "none", "nan", "positive"]
+    "failure",
+    [
+        "count",
+        "ids",
+        "length",
+        "malformed-prefix",
+        "missing",
+        "none",
+        "nan",
+        "positive",
+        "unsupported",
+    ],
 )
 def test_native_rejects_incomplete_or_invalid_continuation(
     native_model: VLLMModel, engine: PromptLogprobEngine, failure: str

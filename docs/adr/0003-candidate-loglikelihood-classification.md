@@ -22,6 +22,9 @@ continuations without making their scores interchangeable with official results.
 - Add an opt-in protocol using explicit token-ID prompts and native vLLM prompt
   log probabilities. This scores each candidate without falling back to LiteLLM,
   truncation, or a different tokenisation.
+- Send BPC as explicit token IDs too. This would require reproducing vLLM's text
+  tokenisation and special-token handling after BPC's existing truncation and on
+  context-length retries. Sharing that preparation would change the BPC protocol.
 
 ## Decision
 
@@ -35,6 +38,16 @@ the jointly encoded sequence. Discard vLLM's one required generated token. Missi
 probabilities outside the continuation, such as at the first prompt token, are normal;
 missing, mismatched, non-finite, or positive continuation probabilities, and requests
 that exceed the context budget, abort the result record.
+
+Share native prompt-logprob request execution and actual-token accumulation with
+BPC, but keep prompt preparation and score interpretation separate. Both modes
+reserve one throwaway token and use the loaded vLLM engine and LoRA adapter.
+Candidate scoring checks the returned IDs and lengths against the explicit request;
+BPC keeps text requests, its existing context truncation and retries, and anchors the
+answer to the suffix of the returned token IDs. BPC continues to allow individual
+missing positions when the backend supports prompt logprobs, then normalises the
+gold answer's sum by character count; candidate scoring requires the complete
+continuation and selects by the unnormalised sum.
 
 Require one unmodified, terminal `{label}` slot so the continuation fills the same
 slot as a demonstration label. Use structured choice metadata when available. For
