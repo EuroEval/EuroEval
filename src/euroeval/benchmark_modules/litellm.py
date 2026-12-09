@@ -74,7 +74,10 @@ from ..string_utils import (
     split_model_id,
 )
 from ..tasks import LOGIC
-from ..tokenisation_utils import get_first_label_token_mapping
+from ..tokenisation_utils import (
+    get_first_label_token_mapping,
+    should_prompts_be_stripped,
+)
 from ..types import ExtractLabelsFunction
 from .base import (
     BenchmarkModule,
@@ -506,6 +509,8 @@ class LiteLLMModel(BenchmarkModule):
         self.generation_kwargs = generation_kwargs
         self._parameter_adjustments: set[ParameterAdjustment] = set()
         self._max_thinking_budget: int | None = None
+        self._prompt_tokeniser = None
+        self._prompt_tokeniser_checked = False
         self.buffer["first_label_token_mapping"] = get_first_label_token_mapping(
             dataset_config=self.dataset_config,
             model_config=self.model_config,
@@ -1843,17 +1848,8 @@ class LiteLLMModel(BenchmarkModule):
             log_metadata=self.log_metadata,
         )
 
-        # Strip trailing whitespace on base-model completion prompts to match
-        # VLLMModel._strip_prompts_if_needed(). A dangling trailing space (e.g.
-        # "Answer: ") forces space-merging tokenisers (SentencePiece `▁` and
-        # byte-level BPE `Ġ`) to emit a standalone space token, suppressing
-        # normal space-prefixed word continuations. Keep `inputs["text"]`
-        # unmodified so cache keys stay aligned.
         if self.generative_type == GenerativeType.BASE:
-            model_inputs = [
-                inp.rstrip() if isinstance(inp, str) and inp.rstrip() else inp
-                for inp in model_inputs
-            ]
+            model_inputs = self._strip_base_prompts_if_needed(model_inputs)
 
         all_responses: dict[int, "ModelResponse"] = {}
         inputs_to_run: c.Sequence[
@@ -1969,6 +1965,46 @@ class LiteLLMModel(BenchmarkModule):
             )
 
         return model_output
+
+    def _strip_base_prompts_if_needed(
+        self, inputs: c.Sequence[c.Sequence[litellm.AllMessageValues] | str]
+    ) -> c.Sequence[c.Sequence[litellm.AllMessageValues] | str]:
+        """Apply tokenizer-aware prompt trimming for base completions.
+
+        Returns:
+            Prompts trimmed only when the tokenizer requires it.
+        """
+        if not self._prompt_tokeniser_checked:
+            self._prompt_tokeniser_checked = True
+            try:
+                self._prompt_tokeniser = load_tokeniser(
+                    model=None,
+                    model_id=self.model_config.model_id,
+                    trust_remote_code=self.benchmark_config.trust_remote_code,
+                    model_config=self.model_config,
+                )
+            except Exception:
+                log_once(
+                    "Could not load a tokenizer for this base LiteLLM model; "
+                    "prompts will be preserved. Stop and rerun with a known "
+                    "tokenizer configuration.",
+                    level=logging.WARNING,
+                )
+                self._prompt_tokeniser = None
+        if self._prompt_tokeniser is None:
+            return list(inputs)
+        labels = list(self.dataset_config.prompt_label_mapping.values()) or [
+            "negative",
+            "positive",
+        ]
+        if should_prompts_be_stripped(
+            labels_to_be_generated=labels, tokeniser=self._prompt_tokeniser
+        ):
+            return [
+                item.rstrip() if isinstance(item, str) and item.rstrip() else item
+                for item in inputs
+            ]
+        return list(inputs)
 
     def get_generation_kwargs(self, dataset_config: DatasetConfig) -> dict[str, t.Any]:
         """Get the generation arguments for the model.
