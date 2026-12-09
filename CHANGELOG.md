@@ -21,6 +21,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Accept exact sentence counts in English-valued IFEval constraints.
+- Write 95% confidence-interval halfwidths under `test_<metric>_ci95_halfwidth`, while
+  retaining legacy `_se` result compatibility.
 - Count every generation parser/extraction failure, including failures with correct
   fallback predictions.
 - Align dataset row metadata with fresh-then-cached prediction and reference order
@@ -33,6 +35,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - Match generated named entities only to complete, contiguous token spans.
 - Normalised boundary whitespace in predictions and references for text-to-text tasks.
 - Corrected the Faroese named-entity-recognition prompts.
+- Corrected approximate normal bootstrap intervals to use the spread of bootstrap scores,
+  and preserved asymmetric percentile bounds for rank-score displays.
 - Ask for answers in as few words as possible (answer only) across
   reading-comprehension languages instead of imposing a three-word limit.
 - Preserve reliable per-sample logprob label predictions when other samples in the

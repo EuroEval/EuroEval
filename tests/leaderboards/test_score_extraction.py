@@ -422,13 +422,82 @@ class TestGroupResultsByModel:
     """Tests for the `group_results_by_model` function."""
 
     @pytest.mark.parametrize(
+        ("dataset", "raw_scores", "expected_mean", "expected_std"),
+        [
+            ("angry-tweets", [60.0, 80.0], 70.0, 14.1421356237),
+            ("angry-tweets", [60.0], 70.0, math.nan),
+            ("valeu-da", [60.0, 80.0], 70.0, 10.0),
+            ("valeu-da", [60.0], 70.0, math.nan),
+            ("valeu-da", [70.0, 70.0], 70.0, 0.0),
+            ("speed", [60.0, 80.0], 70.0, math.nan),
+        ],
+    )
+    def test_bootstrap_interval_eligibility_and_sample_spread(
+        self,
+        dataset: str,
+        raw_scores: list[float],
+        expected_mean: float,
+        expected_std: float,
+    ) -> None:
+        """Use sample spread only for eligible replicate-backed datasets.
+
+        Args:
+            dataset: Dataset controlling bootstrap eligibility.
+            raw_scores: Per-iteration metric values.
+            expected_mean: Stored point estimate to preserve.
+            expected_std: Expected sample standard deviation or NaN.
+        """
+        task = {
+            "angry-tweets": "sentiment-classification",
+            "valeu-da": "european-values",
+            "speed": "speed",
+        }[dataset]
+        metric = task_metric_names(task)[0]
+        record = {
+            "model_info": {"name": "org/model"},
+            "eval_library": {
+                "version": "17.6.0",
+                "additional_details": {
+                    "dataset": dataset,
+                    "task": task,
+                    "validation_split": True,
+                    "few_shot": "false",
+                    "raw_results": [{f"test_{metric}": value} for value in raw_scores],
+                },
+            },
+            "evaluation_results": [
+                {
+                    "evaluation_name": f"test_{metric}",
+                    "score_details": {"score": expected_mean},
+                },
+                {
+                    "evaluation_name": f"test_{metric}_se",
+                    "score_details": {"score": 999.0},
+                },
+            ],
+        }
+
+        grouped = group_results_by_model(results=[record])
+        scores = next(
+            dataset_scores
+            for model_scores in grouped.values()
+            if (dataset_scores := model_scores.get(dataset))
+        )[0]
+
+        assert scores[1] == expected_mean
+        if math.isnan(expected_std):
+            assert math.isnan(scores[2])
+        else:
+            assert scores[2] == pytest.approx(expected_std)
+
+    @pytest.mark.parametrize(
         ("raw", "expected"),
         [
             ([-0.6, -0.8, float("nan"), float("inf"), -101, "bad"], [-60.0, -80.0]),
             ([-60, -80, 101, None], [-60.0, -80.0]),
         ],
     )
-    def test_negative_mcc_and_invalid_iterations(
+    def test_bootstrap_interval_negative_mcc_and_invalid_iterations(
         self, raw: list, expected: list[float]
     ) -> None:
         """Retain valid negative MCC without allowing invalid iterations through.
@@ -456,7 +525,7 @@ class TestGroupResultsByModel:
         scores = group_results_by_model(results=[record])["org/model"]["angry-tweets"]
         assert scores[0][0] == expected
         assert scores[0][1] == -70.0
-        assert scores[0][2] == 10.0
+        assert scores[0][2] == pytest.approx(14.1421356237)
 
     def test_non_mcc_rejects_negative_and_out_of_range_scores(self) -> None:
         """Unsigned percentage metrics reject negative and over-100 samples."""
@@ -613,16 +682,12 @@ class TestGroupResultsByModel:
         assert raw_scores == [60.0, 62.0]
         # Total score is already postprocessed (not scaled here)
         assert total_score == 61.86
-        # std_err should be computed from scaled raw scores:
-        # stdev([60.0, 62.0]) / sqrt(2) = 1.414... / 1.414... = 1.0
-        assert std_err == 1.0
+        assert std_err == pytest.approx(1.4142135623730951)
 
     def test_std_err_scaled_with_raw_scores(self) -> None:
-        """Regression test: std_err should be scaled when raw scores are scaled.
+        """Recompute bootstrap spread from raw scores in displayed units.
 
-        When raw scores are normalised to [0, 1] and scaled to [0, 100],
-        the std_err must also be scaled by 100 to match. Otherwise, cells
-        show values like "61.86 ± 0.01" instead of "61.86 ± 1.00".
+        A stored legacy interval halfwidth is not a bootstrap standard error.
         """
         # Build a minimal EEE-style record with raw scores in [0, 1] range
         record = {
@@ -652,8 +717,7 @@ class TestGroupResultsByModel:
         assert raw_scores == [60.0, 62.0]
         # Total score is already postprocessed (not scaled here)
         assert total_score == 61.86
-        # std_err should be scaled from 0.01 to 1.0
-        assert std_err == 1.0
+        assert std_err == pytest.approx(1.4142135623730951)
 
 
 class TestIsBetterMetadata:

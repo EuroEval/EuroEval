@@ -306,7 +306,7 @@ export function parseCell(
     const value = SCORE_NOTE_COLS.has(key.toLowerCase())
       ? splitScoreNote(text).value
       : text;
-    const interval = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*±/.exec(value);
+    const interval = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(?:±|\[)/.exec(value);
     const n = parseNumberSafe(interval?.[1] ?? value);
     sortKey = n !== null ? n : Number.POSITIVE_INFINITY;
   } else if (kind === "score") {
@@ -376,7 +376,7 @@ function inferKind(title: string, sampleValues: string[]): CellKind {
     const text = stripTags(splitDisplaySort(v).display);
     if (!text) continue;
     allEmpty = false;
-    if (/\d+(\.\d+)?\s*±/.test(text)) {
+    if (/\d+(\.\d+)?\s*(?:±|\[)/.test(text)) {
       scoreLike = true;
       numeric = false;
       break;

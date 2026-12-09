@@ -113,6 +113,175 @@ class TestEeeUtils:
 
         results_path.unlink(missing_ok=True)
 
+    def test_bootstrap_interval_eee_round_trip_with_scores(
+        self, results_path: Path
+    ) -> None:
+        """Test EEE round-trip fidelity with realistic metric scores and raw results.
+
+        Args:
+            results_path:
+                Results path supplied to the test.
+        """
+        results_path.unlink(missing_ok=True)
+        results_path.touch(exist_ok=True)
+
+        original = BenchmarkResult(
+            dataset="angry-tweets",
+            model="some-model",
+            generative=True,
+            generative_type="instruction_tuned",
+            few_shot=None,
+            validation_split=None,
+            num_model_parameters=8_000_000_000,
+            max_sequence_length=4096,
+            vocabulary_size=32000,
+            merge=False,
+            languages=["da"],
+            task="sentiment-classification",
+            release_date="2024-02-03",
+            model_type="zero_shot_classifier",
+            inference_engine="laya",
+            laya_version="1.2.3",
+            results={
+                "total": {
+                    "test_mcc": 42.5,
+                    "test_mcc_ci95_halfwidth": 1.2,
+                    "test_macro_f1": 55.3,
+                    "test_macro_f1_ci95_halfwidth": 0.8,
+                    "num_failed_instances": 3.0,
+                },
+                "raw": [
+                    {"test_mcc": 0.40, "test_macro_f1": 0.54},
+                    {"test_mcc": 0.45, "test_macro_f1": 0.57},
+                ],
+            },
+        )
+
+        original.append_to_results(results_path=results_path)
+        content = results_path.read_text().strip()
+        eee_dict = json.loads(content)
+        assert (
+            eee_dict["model_info"]["additional_details"]["release_date"] == "2024-02-03"
+        )
+        assert (
+            eee_dict["model_info"]["additional_details"]["model_type"]
+            == "zero_shot_classifier"
+        )
+        assert eee_dict["model_info"]["inference_engine"] == {
+            "name": "laya",
+            "version": "1.2.3",
+        }
+        assert eee_dict["eval_library"]["additional_details"]["few_shot"] is None
+        assert (
+            eee_dict["eval_library"]["additional_details"]["validation_split"] is None
+        )
+
+        # Verify confidence intervals are stored correctly for each metric
+        eval_results = {
+            er["evaluation_name"]: er for er in eee_dict["evaluation_results"]
+        }
+        assert "test_mcc" in eval_results
+        assert "test_macro_f1" in eval_results
+
+        mcc_result = eval_results["test_mcc"]
+        assert mcc_result["score_details"]["score"] == 42.5
+        ci = mcc_result["score_details"]["uncertainty"]["confidence_interval"]
+        assert abs(ci["lower"] - (42.5 - 1.2)) < 1e-9
+        assert abs(ci["upper"] - (42.5 + 1.2)) < 1e-9
+        assert ci["confidence_level"] == 0.95
+
+        # Verify metric_config for regular metrics
+        assert mcc_result["metric_config"]["lower_is_better"] is False
+        assert mcc_result["metric_config"]["score_type"] == "continuous"
+        assert mcc_result["metric_config"]["min_score"] == -100
+        assert mcc_result["metric_config"]["max_score"] == 100
+
+        # Verify round-trip restores results
+        restored = BenchmarkResult.from_dict(eee_dict)
+        assert restored.release_date == "2024-02-03"
+        assert restored.model_type == "zero_shot_classifier"
+        assert restored.inference_engine == "laya"
+        assert restored.laya_version == "1.2.3"
+        assert restored.few_shot is None
+        assert restored.validation_split is None
+        assert restored.results["total"]["test_mcc"] == 42.5  # ty: ignore[index]  # ty:ignore[ignore-comment-unknown-rule, invalid-argument-type]
+        assert (
+            abs(
+                restored.results["total"]["test_mcc_ci95_halfwidth"] - 1.2  # ty: ignore[index]  # ty:ignore[ignore-comment-unknown-rule, invalid-argument-type]
+            )
+            < 1e-9
+        )
+        assert restored.results["total"]["num_failed_instances"] == 3.0  # ty: ignore[index]  # ty:ignore[ignore-comment-unknown-rule, invalid-argument-type]
+        assert len(restored.results["raw"]) == 2  # ty: ignore[index]  # ty:ignore[ignore-comment-unknown-rule]
+
+        results_path.unlink(missing_ok=True)
+
+    def test_canonical_uncertainty_wins_over_legacy_even_when_nan(self) -> None:
+        """An explicit canonical halfwidth suppresses legacy fallback."""
+        result = BenchmarkResult(
+            dataset="dataset",
+            model="model",
+            task="sentiment-classification",
+            languages=["da"],
+            results={
+                "total": {
+                    "test_mcc": 42.0,
+                    "test_mcc_ci95_halfwidth": float("nan"),
+                    "test_mcc_se": 2.0,
+                },
+                "raw": [],
+            },
+            num_model_parameters=0,
+            max_sequence_length=0,
+            vocabulary_size=0,
+            merge=False,
+            generative=False,
+            generative_type=None,
+            few_shot=False,
+            validation_split=False,
+        )
+
+        eee = result.to_eee_dict()
+        evaluation_results = t.cast(list[dict], eee["evaluation_results"])
+        exported = evaluation_results[0]
+        assert "uncertainty" not in exported["score_details"]
+
+    def test_legacy_uncertainty_exports_without_becoming_a_metric(self) -> None:
+        """Legacy halfwidth fields remain readable and export as an EEE interval."""
+        result = BenchmarkResult(
+            dataset="dataset",
+            model="model",
+            task="sentiment-classification",
+            languages=["da"],
+            results={
+                "total": {
+                    "test_mcc": 42.0,
+                    "test_mcc_se": 2.0,
+                    "num_failed_instances": 0.0,
+                },
+                "raw": [],
+            },
+            num_model_parameters=0,
+            max_sequence_length=0,
+            vocabulary_size=0,
+            merge=False,
+            generative=False,
+            generative_type=None,
+            few_shot=False,
+            validation_split=False,
+        )
+
+        eee = result.to_eee_dict()
+        evaluation_results = t.cast(list[dict], eee["evaluation_results"])
+        assert [entry["evaluation_name"] for entry in evaluation_results] == [
+            "test_mcc"
+        ]
+        confidence_interval = evaluation_results[0]["score_details"]["uncertainty"][
+            "confidence_interval"
+        ]
+        assert confidence_interval["lower"] == 40.0
+        assert confidence_interval["upper"] == 44.0
+
     @pytest.mark.parametrize(
         ("metric_name", "score", "expected_config"),
         [
@@ -206,7 +375,7 @@ class TestEeeUtils:
         restored = BenchmarkResult.from_dict(eee)
         total = t.cast(dict[str, float], restored.results["total"])
         assert total[metric_name] == score
-        assert total[f"{metric_name}_se"] == 1.5
+        assert total[f"{metric_name}_ci95_halfwidth"] == 1.5
         assert restored.results["raw"] == result.results["raw"]
 
     def test_older_eee_records_without_provenance_remain_readable(
@@ -232,107 +401,6 @@ class TestEeeUtils:
         assert restored.inference_engine is None
         assert restored.few_shot is benchmark_result.few_shot
         assert restored.validation_split is benchmark_result.validation_split
-
-    def test_round_trip_with_scores(self, results_path: Path) -> None:
-        """Test EEE round-trip fidelity with realistic metric scores and raw results.
-
-        Args:
-            results_path:
-                Results path supplied to the test.
-        """
-        results_path.unlink(missing_ok=True)
-        results_path.touch(exist_ok=True)
-
-        original = BenchmarkResult(
-            dataset="angry-tweets",
-            model="some-model",
-            generative=True,
-            generative_type="instruction_tuned",
-            few_shot=None,
-            validation_split=None,
-            num_model_parameters=8_000_000_000,
-            max_sequence_length=4096,
-            vocabulary_size=32000,
-            merge=False,
-            languages=["da"],
-            task="sentiment-classification",
-            release_date="2024-02-03",
-            model_type="zero_shot_classifier",
-            inference_engine="laya",
-            laya_version="1.2.3",
-            results={
-                "total": {
-                    "test_mcc": 42.5,
-                    "test_mcc_se": 1.2,
-                    "test_macro_f1": 55.3,
-                    "test_macro_f1_se": 0.8,
-                    "num_failed_instances": 3.0,
-                },
-                "raw": [
-                    {"test_mcc": 0.40, "test_macro_f1": 0.54},
-                    {"test_mcc": 0.45, "test_macro_f1": 0.57},
-                ],
-            },
-        )
-
-        original.append_to_results(results_path=results_path)
-        content = results_path.read_text().strip()
-        eee_dict = json.loads(content)
-        assert (
-            eee_dict["model_info"]["additional_details"]["release_date"] == "2024-02-03"
-        )
-        assert (
-            eee_dict["model_info"]["additional_details"]["model_type"]
-            == "zero_shot_classifier"
-        )
-        assert eee_dict["model_info"]["inference_engine"] == {
-            "name": "laya",
-            "version": "1.2.3",
-        }
-        assert eee_dict["eval_library"]["additional_details"]["few_shot"] is None
-        assert (
-            eee_dict["eval_library"]["additional_details"]["validation_split"] is None
-        )
-
-        # Verify confidence intervals are stored correctly for each metric
-        eval_results = {
-            er["evaluation_name"]: er for er in eee_dict["evaluation_results"]
-        }
-        assert "test_mcc" in eval_results
-        assert "test_macro_f1" in eval_results
-
-        mcc_result = eval_results["test_mcc"]
-        assert mcc_result["score_details"]["score"] == 42.5
-        ci = mcc_result["score_details"]["uncertainty"]["confidence_interval"]
-        assert abs(ci["lower"] - (42.5 - 1.2)) < 1e-9
-        assert abs(ci["upper"] - (42.5 + 1.2)) < 1e-9
-        assert ci["confidence_level"] == 0.95
-
-        # Verify metric_config for regular metrics
-        assert mcc_result["metric_config"]["lower_is_better"] is False
-        assert mcc_result["metric_config"]["score_type"] == "continuous"
-        assert mcc_result["metric_config"]["min_score"] == -100
-        assert mcc_result["metric_config"]["max_score"] == 100
-
-        # Verify round-trip restores results
-        restored = BenchmarkResult.from_dict(eee_dict)
-        assert restored.release_date == "2024-02-03"
-        assert restored.model_type == "zero_shot_classifier"
-        assert restored.inference_engine == "laya"
-        assert restored.laya_version == "1.2.3"
-        assert restored.few_shot is None
-        assert restored.validation_split is None
-        assert restored.results["total"]["test_mcc"] == 42.5  # ty: ignore[index]  # ty:ignore[ignore-comment-unknown-rule, invalid-argument-type]
-        assert (
-            abs(
-                restored.results["total"]["test_mcc_se"] - 1.2  # ty: ignore[index]  # ty:ignore[ignore-comment-unknown-rule, invalid-argument-type]
-            )
-            < 1e-9
-        )
-        assert restored.results["total"]["num_failed_instances"] == 3.0  # ty: ignore[index]  # ty:ignore[ignore-comment-unknown-rule, invalid-argument-type]
-        assert len(restored.results["raw"]) == 2  # ty: ignore[index]  # ty:ignore[ignore-comment-unknown-rule]
-
-        results_path.unlink(missing_ok=True)
 
     def test_speed_metric_config(self, results_path: Path) -> None:
         """Test that speed metrics don't get a hardcoded 0-100 range in EEE output.
@@ -360,7 +428,7 @@ class TestEeeUtils:
             results={
                 "total": {
                     "test_speed": 1500.0,
-                    "test_speed_se": 50.0,
+                    "test_speed_ci95_halfwidth": 50.0,
                     "num_failed_instances": 0.0,
                 },
                 "raw": [{"test_speed": 1450.0}, {"test_speed": 1550.0}],

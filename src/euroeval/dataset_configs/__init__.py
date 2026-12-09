@@ -46,6 +46,19 @@ from .swedish import *  # noqa: F403
 from .ukrainian import *  # noqa: F403
 
 
+def dataset_bootstrap_eligibility() -> dict[str, bool]:
+    """Return sample-bootstrap support for built-in dataset configurations.
+
+    Returns:
+        Mapping from dataset name to whether sample bootstrap is configured.
+    """
+    return {
+        config.name: config.bootstrap_samples
+        for config in globals().values()
+        if isinstance(config, DatasetConfig) and config.task != SPEED
+    }
+
+
 def get_all_dataset_configs(
     custom_datasets_file: Path,
     dataset_ids: c.Sequence[str],

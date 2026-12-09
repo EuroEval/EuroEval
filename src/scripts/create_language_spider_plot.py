@@ -532,7 +532,9 @@ def load_language_scores(
                 ):
                     continue
                 score_text = (row["mean_rank_score"] or "").strip()
-                score_match = re.fullmatch(r"(\d+(?:\.\d+)?)(?:\s*±.*)?", score_text)
+                score_match = re.fullmatch(
+                    r"([+-]?\d+(?:\.\d+)?)(?:\s*(?:±.*|\[.*\]))?", score_text
+                )
                 if score_match is None:
                     raise ValueError(
                         f"Invalid mean_rank_score {score_text!r} in {path} "

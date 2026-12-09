@@ -8,6 +8,7 @@ import statistics
 import typing as t
 from collections import defaultdict
 
+from euroeval.dataset_configs import dataset_bootstrap_eligibility
 from euroeval.date_utils import normalise_release_date
 from euroeval.logging_utils import log_once
 
@@ -486,6 +487,7 @@ def group_results_by_model(
     # these datasets per model id and later mirror them onto the matching
     # validation-split variant row so it shows the score too.
     split_agnostic_datasets: dict[str, set[str]] = defaultdict(set)
+    bootstrap_eligibility = dataset_bootstrap_eligibility()
     for record in results:
         model_ids = extract_model_ids_from_record(record=record)
         dataset = get_dataset(record)
@@ -535,7 +537,6 @@ def group_results_by_model(
             # Total scores are keyed by evaluation name (e.g. "test_mcc"), but
             # fall back to the bare metric name when the prefix is absent.
             total_score_key = f"test_{metric}"
-            std_err_key = f"test_{metric}_se"
 
             total_score_val = total_scores.get(total_score_key)
             if total_score_val is None:
@@ -561,17 +562,16 @@ def group_results_by_model(
             )
             raw_scores = [score * scale_factor for score in raw_scores]
 
-            # EEE records don't carry a std err, so compute it from raw scores.
-            # Fallback computed after scaling so std_err matches the displayed scores.
-            std_err: float = total_scores.get(std_err_key, 0.0)
-
-            # Scale std_err to match the scaled raw scores
-            std_err = std_err * scale_factor
-            if std_err == 0.0 and len(raw_scores) > 1:
-                try:
-                    std_err = statistics.stdev(raw_scores) / (len(raw_scores) ** 0.5)
-                except statistics.StatisticsError:
-                    std_err = 0.0
+            if len(raw_scores) > 1 and metric not in {"speed", "speed_short"}:
+                sample_sd = statistics.stdev(raw_scores)
+                if bootstrap_eligibility.get(dataset, False):
+                    std_err = sample_sd
+                elif task == "european-values":
+                    std_err = sample_sd / math.sqrt(len(raw_scores))
+                else:
+                    std_err = float("nan")
+            else:
+                std_err = float("nan")
 
             for model_id in model_ids:
                 model_scores[model_id][dataset].append(

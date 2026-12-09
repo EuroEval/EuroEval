@@ -13,6 +13,38 @@ from euroeval.types import FailedInstance, ScoreDict
 class TestAggregateScores:
     """Tests for the `aggregate_scores` function."""
 
+    def test_bootstrap_ci_does_not_shrink_with_replicate_count(
+        self, metric: Metric
+    ) -> None:
+        """Use the raw bootstrap spread as the confidence interval scale.
+
+        Args:
+            metric:
+                Metric supplied to the test.
+        """
+        short = [{f"test_{metric.name}": value} for value in (0.0, 2.0)]
+        long = [{f"test_{metric.name}": value} for value in (0.0, 2.0) * 20]
+
+        assert aggregate_scores(scores=short, metric=metric)[1] == pytest.approx(
+            1.96 * np.sqrt(2)
+        )
+        assert aggregate_scores(scores=long, metric=metric)[1] > 1.9
+
+    def test_bootstrap_ci_is_unavailable_for_nonbootstrap_iterations(
+        self, metric: Metric
+    ) -> None:
+        """Non-bootstrap iteration spreads are not reported as bootstrap intervals.
+
+        Args:
+            metric:
+                Metric supplied to the test.
+        """
+        scores = [{f"test_{metric.name}": value} for value in (0.0, 1.0, 2.0)]
+
+        assert np.isnan(
+            aggregate_scores(scores=scores, metric=metric, bootstrap=False)[1]
+        )
+
     def test_no_scores(self, metric: Metric) -> None:
         """Test that `aggregate_scores` works when no scores are provided.
 
@@ -35,10 +67,9 @@ class TestAggregateScores:
         # Aggregate scores using the `agg_scores` function
         agg_scores = aggregate_scores(scores=scores, metric=metric)
 
-        # Manually compute the mean and standard error of the test scores
         test_scores = [dct[f"test_{metric.name}"] for dct in scores]
         test_mean = np.mean(test_scores)
-        test_se = 1.96 * np.std(test_scores, ddof=1) / np.sqrt(len(test_scores))
+        test_se = 1.96 * np.std(test_scores, ddof=1)
 
         # Assert that `aggregate_scores` computed the same
         assert agg_scores == (test_mean, test_se)
@@ -155,7 +186,11 @@ class TestLogScores:
         """
         total_dict = logged_scores["total"]
         assert sorted(total_dict.keys()) == sorted(
-            [f"test_{metric.name}", f"test_{metric.name}_se", "num_failed_instances"]
+            [
+                f"test_{metric.name}",
+                f"test_{metric.name}_ci95_halfwidth",
+                "num_failed_instances",
+            ]
         )
 
     def test_total_scores_values_are_floats(self, logged_scores: ScoreDict) -> None:
