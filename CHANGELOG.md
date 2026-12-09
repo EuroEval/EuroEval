@@ -27,6 +27,9 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   fallback predictions.
 - Align dataset row metadata with fresh-then-cached prediction and reference order
   during scoring on partial cache hits.
+- Strip trailing whitespace on non-empty base-model prompts in `LiteLLMModel` to
+  match `VLLMModel` completion prompting.
+
 - Exclude tokenizer-declared special tokens from hallucination-rate accounting.
 - Export hallucination rate and bits-per-character metadata with lower-is-better
   direction and correct score ranges.
