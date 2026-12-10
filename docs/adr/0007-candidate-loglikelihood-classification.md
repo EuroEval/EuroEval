@@ -1,4 +1,4 @@
-# ADR 0003: Candidate log-likelihood classification
+# ADR 0007: Candidate log-likelihood classification
 
 - Status: Accepted
 - Date: 2026-12-09

@@ -1,6 +1,6 @@
 """Tests for IFEval word-count constraints."""
 
-from copy import deepcopy
+from copy import copy
 from pathlib import Path
 from typing import cast
 from unittest.mock import patch
@@ -35,7 +35,7 @@ def test_english_mode_rejects_non_english_before_blank_or_download(
 ) -> None:
     """Explicit English mode rejects invalid datasets before provisioning NLTK."""
     metric = IFEvalInstructionAccuracy(word_count_mode="ifeval_en")
-    french_config = deepcopy(dataset_config)
+    french_config = copy(dataset_config)
     french_config.languages = [FRENCH]
     with patch(
         "euroeval.metrics.ifeval.metric.ensure_nltk_packages",
@@ -127,7 +127,8 @@ def test_metric_modes_have_distinct_scored_names_and_results(
     """The two word-count conventions produce distinguishable metric results."""
     multilingual = IFEvalInstructionAccuracy()
     canonical = IFEvalInstructionAccuracy(word_count_mode="ifeval_en")
-    config = deepcopy(dataset_config)
+    config = copy(dataset_config)
+    config.task = copy(dataset_config.task)
     config.languages = [ENGLISH]
     labels = [
         {

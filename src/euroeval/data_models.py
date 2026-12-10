@@ -1313,6 +1313,7 @@ class BenchmarkConfig:
     use_bits_per_character: bool = False
     served_model: str | None = None
     use_candidate_loglikelihood: bool = False
+    tokenizer: str | None = None
 
     def __post_init__(self) -> None:
         """Post-initialisation checks.
@@ -1391,6 +1392,7 @@ class BenchmarkConfigParams(pydantic.BaseModel):
     use_bits_per_character: bool = False
     use_candidate_loglikelihood: bool = pydantic.Field(default=False, strict=True)
     served_model: str | None = None
+    tokenizer: str | None = None
 
 
 class TranslationDatasetConfig(DatasetConfig):

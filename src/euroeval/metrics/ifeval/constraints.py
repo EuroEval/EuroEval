@@ -981,7 +981,7 @@ def check_number_placeholders(response: str, **constraint_kwargs) -> bool:
 @register(
     "length_constraints:number_sentences",
     num_sentences=int,
-    relation=t.Literal["less than", "at least"],
+    relation=t.Literal["less than", "at least", "exactly"],
 )
 @register(
     "fr:length_constraints:number_sentences",
@@ -991,12 +991,12 @@ def check_number_placeholders(response: str, **constraint_kwargs) -> bool:
 @register(
     "es:length_constraints:number_sentences",
     num_sentences=int,
-    relation=t.Literal["less than", "at least"],
+    relation=t.Literal["less than", "at least", "exactly"],
 )
 @register(
     "ca:length_constraints:number_sentences",
     num_sentences=int,
-    relation=t.Literal["less than", "at least"],
+    relation=t.Literal["less than", "at least", "exactly"],
 )
 def check_number_sentences(response: str, **constraint_kwargs) -> bool:
     """Check number of sentences (default sentence tokenizer).
@@ -1013,13 +1013,15 @@ def check_number_sentences(response: str, **constraint_kwargs) -> bool:
     actual = len(nltk.tokenize.sent_tokenize(text=response))
     if constraint_kwargs["relation"] in {"less than", "moins de", "færre enn"}:
         return actual < constraint_kwargs["num_sentences"]
+    if constraint_kwargs["relation"] == "exactly":
+        return actual == constraint_kwargs["num_sentences"]
     return actual >= constraint_kwargs["num_sentences"]
 
 
 @register(
     "length_constraints:number_sentences_with_language",
     num_sentences=int,
-    relation=t.Literal["less than", "at least"],
+    relation=t.Literal["less than", "at least", "exactly"],
     language=str,
 )
 def check_number_sentences_with_language(response: str, **constraint_kwargs) -> bool:
@@ -1048,6 +1050,8 @@ def check_number_sentences_with_language(response: str, **constraint_kwargs) -> 
     )
     if constraint_kwargs["relation"] == "less than":
         return actual < constraint_kwargs["num_sentences"]
+    if constraint_kwargs["relation"] == "exactly":
+        return actual == constraint_kwargs["num_sentences"]
     return actual >= constraint_kwargs["num_sentences"]
 
 

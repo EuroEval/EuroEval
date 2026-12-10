@@ -27,11 +27,13 @@ its raw score only.
 
 ## How are the confidence intervals (`± x.xx`) computed?
 
-Each model/dataset combination is evaluated for 10 iterations, which gives a small
-sample of scores. We compute the standard error of that sample, assume a normal
-distribution, and report the 95% confidence interval — i.e. roughly 1.96 × standard
-error around the mean. Two models are considered statistically tied on a dataset when
-their score distributions overlap in this sense.
+Each model/dataset combination is evaluated for 10 bootstrap iterations. The reported
+interval is an approximate normal 95% bootstrap interval: the stored point mean plus or
+minus 1.96 times the sample standard deviation of the iteration scores (not divided by
+the square root of the iteration count). With only 10 iterations this estimate is noisy
+and is not a guarantee of 95% coverage. Some non-bootstrap evaluations, including speed
+measurements, have no interval. Rank-score intervals are percentile intervals; ties are
+determined by the ranking algorithm, not by interval overlap.
 
 ## What is bits-per-character (BPC) scoring?
 

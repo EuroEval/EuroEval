@@ -75,7 +75,7 @@ def benchmark_result_from_eee_dict(config: dict) -> "BenchmarkResult":
         ci_info = uncertainty.get("confidence_interval", {})
         if "lower" in ci_info and "upper" in ci_info:
             ci_half_width = (ci_info["upper"] - ci_info["lower"]) / 2
-            total_dict[f"{metric_name}_se"] = ci_half_width
+            total_dict[f"{metric_name}_ci95_halfwidth"] = ci_half_width
 
         details = score_details.get("details", {})
         if (
@@ -244,8 +244,9 @@ def benchmark_result_to_eee_dict(result: "BenchmarkResult") -> dict:
       context (languages, task, shot config, library versions, raw per-iteration
       scores) in `additional_details`.
     * `evaluation_results`: one entry per metric. The 95 % confidence interval
-      half-width stored in the `_se` keys is exposed as a `confidence_interval`
-      with `confidence_level: 0.95`. Speed metrics do not include `score_type`,
+      half-width stored in the `_ci95_halfwidth` or legacy `_se` keys is exposed as a
+      `confidence_interval` with `confidence_level: 0.95`. Speed metrics do not include
+      `score_type`,
       `min_score`, or `max_score` because tokens-per-second has no fixed upper
       bound.
     * `hallucination_rate` uses a 0–100 continuous range and is lower-is-better;
@@ -279,7 +280,7 @@ def benchmark_result_to_eee_dict(result: "BenchmarkResult") -> dict:
     metric_names = [
         k
         for k in total_results
-        if not k.endswith("_se") and k != "num_failed_instances"
+        if not k.endswith(("_se", "_ci95_halfwidth")) and k != "num_failed_instances"
     ]
 
     num_failed = total_results.get("num_failed_instances", 0.0)
@@ -287,7 +288,11 @@ def benchmark_result_to_eee_dict(result: "BenchmarkResult") -> dict:
     evaluation_results = []
     for metric_name in metric_names:
         score = total_results[metric_name]
-        ci_half_width = total_results.get(f"{metric_name}_se", float("nan"))
+        ci_key = f"{metric_name}_ci95_halfwidth"
+        if ci_key in total_results:
+            ci_half_width = total_results[ci_key]
+        else:
+            ci_half_width = total_results.get(f"{metric_name}_se", float("nan"))
 
         score_details: dict = {
             "score": score,

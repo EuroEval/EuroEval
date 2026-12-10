@@ -15,6 +15,17 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   shares native vLLM prompt-logprob scoring with BPC while requiring exact candidate
   alignment and complete continuation scores.
 
+### Fixed
+
+- Restrict candidate log-likelihood scoring to actual answer options and terminal
+  label slots, and compare dynamic multiple-choice labels case-insensitively.
+- Reject misplaced candidate scoring metadata on EEE import and reuse cached
+  contamination canaries regardless of the requested scoring mode.
+
+## [v18.6.0] - 2026-12-10
+
+### Added
+
 - Added the unofficial Faroese datasets `foblimp-translation-preference`, `fobcomp`,
   and `foblimp-pairwise-linguistic-acceptability`.
 - Refreshed LiteLLM metadata for Gemini 4, Claude Mythos 5.2, DeepSeek V4-Pro,
@@ -26,14 +37,15 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- Restrict candidate log-likelihood scoring to actual answer options and terminal
-  label slots, and compare dynamic multiple-choice labels case-insensitively.
-- Reject misplaced candidate scoring metadata on EEE import and reuse cached
-  contamination canaries regardless of the requested scoring mode.
+- Accept exact sentence counts in English-valued IFEval constraints.
+- Write 95% confidence-interval halfwidths under `test_<metric>_ci95_halfwidth`, while
+  retaining legacy `_se` result compatibility.
 - Count every generation parser/extraction failure, including failures with correct
   fallback predictions.
 - Align dataset row metadata with fresh-then-cached prediction and reference order
   during scoring on partial cache hits.
+- Support selecting a Hugging Face tokenizer for base LiteLLM endpoints, matching
+  vLLM prompt-stripping behaviour; preserve prompts and warn when none is selected.
 - Exclude tokenizer-declared special tokens from hallucination-rate accounting.
 - Export hallucination rate and bits-per-character metadata with lower-is-better
   direction and correct score ranges.
@@ -42,6 +54,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - Match generated named entities only to complete, contiguous token spans.
 - Normalised boundary whitespace in predictions and references for text-to-text tasks.
 - Corrected the Faroese named-entity-recognition prompts.
+- Corrected approximate normal bootstrap intervals to use the spread of bootstrap scores,
+  and preserved asymmetric percentile bounds for rank-score displays.
 - Ask for answers in as few words as possible (answer only) across
   reading-comprehension languages instead of imposing a three-word limit.
 - Preserve reliable per-sample logprob label predictions when other samples in the
