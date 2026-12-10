@@ -7,6 +7,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v18.6.0] - 2026-12-10
+
 ### Added
 
 - Added the unofficial Faroese datasets `foblimp-translation-preference`, `fobcomp`,
