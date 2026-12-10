@@ -1,34 +1,23 @@
 """Submitted-record identity, score and failure accounting outcomes."""
 
+from typing import cast
+
 import pytest
 from fastapi import HTTPException
 
 from euroeval_api.eee import validate_record
 
 
-@pytest.mark.parametrize(
-    "changes",
-    [
-        {"failed": 0},
-        {"failed": "[1]"},
-        {"language": "en"},
-        {"score": True},
-        {"lower": 0.91},
-    ],
-)
-def test_invalid_records_are_rejected(changes: dict[str, object]) -> None:
-    """Reject inconsistent accounting, foreign language and invalid score evidence.
+@pytest.mark.parametrize("mode", [True, "true", None, "no"])
+def test_candidate_likelihood_is_not_a_volunteer_result(mode: object) -> None:
+    """Reject research and malformed scoring modes in a valid submission envelope.
 
     Args:
-        changes:
-            One materially invalid record field.
+        mode: Explicit candidate mode from evaluation details.
     """
-    payload = record(
-        failed=changes.get("failed", 1.0),
-        language=str(changes.get("language", "da")),
-        score=changes.get("score", 0.9),
-        lower=float(str(changes.get("lower", 0.8))),
-    )
+    payload = record()
+    details = cast(dict, cast(dict, payload["eval_library"])["additional_details"])
+    details["use_candidate_loglikelihood"] = mode
     with pytest.raises(HTTPException) as failure:
         validate_record(
             record=payload,
@@ -97,6 +86,40 @@ def record(
             }
         ],
     }
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"failed": 0},
+        {"failed": "[1]"},
+        {"language": "en"},
+        {"score": True},
+        {"lower": 0.91},
+    ],
+)
+def test_invalid_records_are_rejected(changes: dict[str, object]) -> None:
+    """Reject inconsistent accounting, foreign language and invalid score evidence.
+
+    Args:
+        changes:
+            One materially invalid record field.
+    """
+    payload = record(
+        failed=changes.get("failed", 1.0),
+        language=str(changes.get("language", "da")),
+        score=changes.get("score", 0.9),
+        lower=float(str(changes.get("lower", 0.8))),
+    )
+    with pytest.raises(HTTPException) as failure:
+        validate_record(
+            record=payload,
+            model_id="org/model",
+            revision="revision",
+            language="da",
+            euroeval_version="18.4.1",
+        )
+    assert failure.value.status_code == 422
 
 
 def test_record_identity_and_failure_accounting() -> None:

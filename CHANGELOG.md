@@ -7,6 +7,21 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Added `--use-candidate-loglikelihood` for research evaluations of native vLLM base
+  decoders on sequence and multiple-choice classification. This opt-in mode scores full
+  label continuations and is excluded from official results and leaderboards. It
+  shares native vLLM prompt-logprob scoring with BPC while requiring exact candidate
+  alignment and complete continuation scores.
+
+### Fixed
+
+- Restrict candidate log-likelihood scoring to actual answer options and terminal
+  label slots, and compare dynamic multiple-choice labels case-insensitively.
+- Reject misplaced candidate scoring metadata on EEE import and reuse cached
+  contamination canaries regardless of the requested scoring mode.
+
 ## [v18.6.0] - 2026-12-10
 
 ### Added

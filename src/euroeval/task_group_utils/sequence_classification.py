@@ -71,9 +71,20 @@ def compute_metrics(
     # empty.  Build a temporary mapping from the observed predictions and ground
     # truth so that the metrics can still be computed.
     if not label2id:
+        if (
+            benchmark_config.use_candidate_loglikelihood
+            and dataset_config.task.task_group
+            == TaskGroup.MULTIPLE_CHOICE_CLASSIFICATION
+        ):
+            predictions = [
+                v.casefold() if isinstance(v, str) else v for v in predictions
+            ]
+            labels = [v.casefold() if isinstance(v, str) else v for v in labels]
         all_observed = sorted(
             {
-                v.lower() if isinstance(v, str) else str(v)
+                (v if benchmark_config.use_candidate_loglikelihood else v.lower())
+                if isinstance(v, str)
+                else str(v)
                 for v in list(predictions) + list(labels)
             }
         )
@@ -82,7 +93,11 @@ def compute_metrics(
 
     predictions = [
         (
-            label2id[prompt_label_to_label_mapping[pred.lower()]]
+            label2id[
+                pred
+                if benchmark_config.use_candidate_loglikelihood
+                else prompt_label_to_label_mapping[pred.lower()]
+            ]
             if isinstance(pred, str)
             else pred
         )
@@ -90,7 +105,14 @@ def compute_metrics(
     ]
 
     label_ids = [
-        label2id[label.lower()] if isinstance(label, str) else label for label in labels
+        label2id[
+            label
+            if benchmark_config.use_candidate_loglikelihood and label in label2id
+            else label.lower()
+        ]
+        if isinstance(label, str)
+        else label
+        for label in labels
     ]
 
     return compute_simple_metrics(

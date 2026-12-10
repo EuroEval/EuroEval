@@ -1,22 +1,27 @@
 """Public-interface tests for resuming benchmark evaluations."""
 
 from collections.abc import Callable, Generator, Sequence
-from copy import copy
+from copy import copy, deepcopy
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
 import pytest
+from click.testing import CliRunner
+from huggingface_hub import HfApi
 
 import euroeval.benchmarker as benchmarker_module
 from euroeval.benchmarker import Benchmarker
+from euroeval.cli import benchmark
 from euroeval.data_models import (
+    BenchmarkConfig,
     BenchmarkResult,
     DatasetConfig,
     ModelConfig,
     ResultIdentity,
 )
-from euroeval.enums import GenerativeType, ModelType, ShotMode
+from euroeval.enums import GenerativeType, InferenceBackend, ModelType, ShotMode
+from euroeval.result_cache import get_record
 from euroeval.tasks import CONTAMINATION_DETECTION
 
 
@@ -29,8 +34,13 @@ class FakeModel:
     vocab_size = 128
     benchmark_config: object | None = None
 
-    def __init__(self) -> None:
-        """Initialise model resource state."""
+    def __init__(self, generative_type: GenerativeType) -> None:
+        """Initialise model resource state.
+
+        Args:
+            generative_type: Generative type determined at model load time.
+        """
+        self.generative_type = generative_type
         self.closed = False
 
     def close(self) -> None:
@@ -102,6 +112,7 @@ def benchmarker(
             revision=revision_name if revision_separator else "main",
             param=param if separator else None,
             model_type=ModelType.GENERATIVE,
+            inference_backend=InferenceBackend.VLLM,
             task="text-generation",
             fresh=False,
         )
@@ -116,10 +127,14 @@ def benchmarker(
         Returns:
             A newly created fake model.
         """
-        model = FakeModel()
+        config = cast(BenchmarkConfig, kwargs["benchmark_config"])
+        model = FakeModel(
+            generative_type=config.generative_type or GenerativeType.INSTRUCTION_TUNED
+        )
         models.append(model)
         return model
 
+    monkeypatch.setattr(HfApi, "repo_exists", lambda *args, **kwargs: False)
     monkeypatch.setattr(benchmarker_module, "get_model_config", resolve_model)
     monkeypatch.setattr(benchmarker_module, "load_model", load_fake_model)
     monkeypatch.setattr(benchmarker_module, "load_data", lambda **kwargs: [])
@@ -286,6 +301,173 @@ def test_canary_plan_matches_results_and_completed_identity_skips_it(
     assert resumed_results == []
 
 
+@pytest.mark.parametrize(("candidate", "bpc"), [(True, False), (False, True)])
+def test_canary_result_cache_is_independent_of_requested_scoring_mode(
+    model_config: ModelConfig,
+    benchmark_config: BenchmarkConfig,
+    candidate: bool,
+    bpc: bool,
+) -> None:
+    """Reuse a canary result with no scoring-mode metadata across research modes."""
+    dataset = DatasetConfig(
+        name="contamination-canary",
+        task=CONTAMINATION_DETECTION,
+        languages=model_config.languages,
+    )
+    result = BenchmarkResult(
+        dataset=dataset.name,
+        task=dataset.task.name,
+        languages=[language.code for language in dataset.languages],
+        model=f"{model_config.model_id}@{model_config.revision}",
+        results={"raw": [], "total": {"test_collection_success": 100.0}},
+        num_model_parameters=1,
+        max_sequence_length=512,
+        vocabulary_size=128,
+        merge=False,
+        generative=True,
+        generative_type=GenerativeType.BASE.value,
+        few_shot=None,
+        validation_split=None,
+    )
+    assert (
+        get_record(
+            model_config=model_config,
+            dataset_config=dataset,
+            benchmark_config=replace(
+                benchmark_config,
+                use_candidate_loglikelihood=candidate,
+                use_bits_per_character=bpc,
+            ),
+            benchmark_results=[result],
+            shot_mode=ShotMode.ZERO_SHOT,
+        )
+        == result
+    )
+
+
+def test_candidate_loglikelihood_cli_emits_research_record(
+    benchmarker: tuple[Benchmarker, list[FakeModel]],
+) -> None:
+    """Use the CLI flag to opt into a research result for a known dataset.
+
+    Args:
+        benchmarker: Runner fixture providing offline model and metric adapters.
+    """
+    cli = CliRunner()
+    response = cli.invoke(
+        benchmark,
+        [
+            "--model",
+            "model-a",
+            "--dataset",
+            "angry-tweets",
+            "--generative-type",
+            "base",
+            "--use-candidate-loglikelihood",
+        ],
+    )
+    assert response.exit_code == 0, response.exception
+    (record,) = benchmarker[0].benchmark_results
+    assert record.dataset == "angry-tweets"
+    assert record.use_candidate_loglikelihood
+
+
+def test_candidate_mode_plan_resume_and_local_serialisation(
+    benchmarker: tuple[Benchmarker, list[FakeModel]],
+    dataset_config: DatasetConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep default, candidate and BPC records distinct and keep canary default.
+
+    Args:
+        benchmarker: Runner with local model and evaluation dependencies.
+        dataset_config: An ordinary classification dataset configuration.
+        monkeypatch: Fixture for simulating an unavailable private canary corpus.
+    """
+
+    def missing_corpus(**kwargs: object) -> None:
+        """Represent the absent private corpus without a network request.
+
+        Args:
+            **kwargs: Canary corpus settings.
+
+        Raises:
+            FileNotFoundError: The fixture does not have a private corpus.
+        """
+        raise FileNotFoundError("No fixture corpus")
+
+    monkeypatch.setattr(benchmarker_module, "load_canary_prompts", missing_corpus)
+    runner = Benchmarker(
+        dataset=dataset_config,
+        save_results=True,
+        progress_bar=False,
+        use_candidate_loglikelihood=True,
+        generative_type=GenerativeType.BASE,
+        few_shot=True,
+    )
+    (default,) = runner.benchmark(model="model-a", use_candidate_loglikelihood=False)
+    (bpc,) = runner.benchmark(
+        model="model-a", use_candidate_loglikelihood=False, use_bits_per_character=True
+    )
+    assert default.use_bits_per_character is False
+    assert bpc.use_bits_per_character is True
+    canary = DatasetConfig(
+        name="test-canary",
+        task=CONTAMINATION_DETECTION,
+        languages=dataset_config.languages,
+    )
+    plan: list[ResultIdentity] = []
+    emitted: list[BenchmarkResult] = []
+    results = runner.benchmark(
+        model="model-a",
+        dataset=[dataset_config, canary],
+        language="da",
+        completed_identities=[default.identity],
+        on_plan=plan.extend,
+        on_result=emitted.append,
+    )
+    assert plan == [record.identity for record in emitted]
+    assert len(results) == 2
+    candidate = next(
+        record for record in results if record.dataset == dataset_config.name
+    )
+    auxiliary = next(record for record in results if record is not candidate)
+    assert candidate.identity != default.identity
+    assert candidate.identity.use_candidate_loglikelihood
+    assert not auxiliary.identity.use_candidate_loglikelihood
+    assert auxiliary.identity.few_shot is None
+    assert auxiliary.identity.validation_split is None
+    assert any(
+        record.identity == candidate.identity for record in runner.benchmark_results
+    )
+    assert (
+        BenchmarkResult.from_eee_dict(candidate.to_eee_dict()).identity
+        == candidate.identity
+    )
+    assert not BenchmarkResult.from_eee_dict(
+        default.to_eee_dict()
+    ).use_candidate_loglikelihood
+    for malformed in (None, 1, "yes"):
+        invalid = deepcopy(candidate.to_eee_dict())
+        details = cast(dict, cast(dict, invalid["eval_library"])["additional_details"])
+        details["use_candidate_loglikelihood"] = malformed
+        with pytest.raises(ValueError):
+            BenchmarkResult.from_eee_dict(invalid)
+
+    assert (
+        runner.benchmark(
+            model="model-a", force=True, completed_identities=[candidate.identity]
+        )
+        == []
+    )
+    cached: list[BenchmarkResult] = []
+    assert [
+        record.identity
+        for record in runner.benchmark(model="model-a", on_result=cached.append)
+    ] == [candidate.identity]
+    assert cached == []
+
+
 def test_completed_model_does_not_skip_other_models(
     benchmarker: tuple[Benchmarker, list[FakeModel]], dataset_config: DatasetConfig
 ) -> None:
@@ -325,6 +507,20 @@ def test_completed_model_does_not_skip_other_models(
             ("model-b", False),
         ]
     }
+
+
+@pytest.mark.parametrize(
+    "nested_details", [{}, {"use_candidate_loglikelihood": "false"}]
+)
+def test_eee_import_rejects_misplaced_candidate_marker(nested_details: dict) -> None:
+    """A misplaced research marker cannot be silently imported as a default result."""
+    with pytest.raises(ValueError, match="candidate log-likelihood"):
+        BenchmarkResult.from_eee_dict(
+            {
+                "eval_library": {"additional_details": nested_details},
+                "use_candidate_loglikelihood": True,
+            }
+        )
 
 
 @pytest.mark.parametrize("hook", ["plan", "result"])

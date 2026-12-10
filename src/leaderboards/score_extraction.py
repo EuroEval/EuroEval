@@ -12,6 +12,7 @@ from euroeval.dataset_configs import dataset_bootstrap_eligibility
 from euroeval.date_utils import normalise_release_date
 from euroeval.logging_utils import log_once
 
+from .eee_validation import has_public_scoring_mode
 from .link_generation import generate_model_url
 from .record_fields import (
     deduplicate_records,
@@ -53,6 +54,8 @@ def extract_model_metadata(
     model_url_explicit: dict[str, bool] = {}
 
     for record in results:
+        if not has_public_scoring_mode(record=record):
+            continue
         model_ids = extract_model_ids_from_record(record=record)
         (
             extracted,

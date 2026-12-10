@@ -498,20 +498,6 @@ def test_bulk_sleep_adapter_comparison(
     )
 
 
-def test_canary_is_rejected_before_any_write(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Private canary evidence cannot enter the public object store."""
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    publisher, api = _publisher(tmp_path)
-    canary = json.loads(_record())
-    canary["eval_library"]["additional_details"]["dataset"] = "contamination-canary"
-    with publisher.session() as session:
-        with pytest.raises(PublicationError, match="Canary"):
-            session.publish(records=[json.dumps(canary).encode()])
-    assert api.objects == {}
-
-
 def test_checkpoint_filters_unrelated_sources_and_is_private(tmp_path: Path) -> None:
     """Only candidate-bound evidence is stored in private checkpoint files."""
     checkpoint = tmp_path / "private" / "publication.sqlite3"
@@ -798,6 +784,30 @@ def test_failed_archive_blocks_canonical_overwrite(
     finally:
         api.fail_name = None
     assert api.objects[path] == original
+
+
+@pytest.mark.parametrize("research", [False, True])
+def test_ineligible_scoring_cannot_enter_canonical_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, research: bool
+) -> None:
+    """Neither private canaries nor research scores can enter official storage.
+
+    Args:
+        tmp_path: Isolated local publisher state.
+        monkeypatch: Fixture for redirecting the publisher state directory.
+        research: Whether to submit candidate scoring instead of a private canary.
+    """
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    publisher, api = _publisher(tmp_path)
+    record = json.loads(_record())
+    details = record["eval_library"]["additional_details"]
+    if research:
+        details["use_candidate_loglikelihood"] = "true"
+    else:
+        details["dataset"] = "contamination-canary"
+    with publisher.session() as session, pytest.raises(PublicationError):
+        session.publish(records=[json.dumps(record).encode()])
+    assert api.objects == {}
 
 
 def test_interrupt_after_partial_mutation_preserves_written_bytes(

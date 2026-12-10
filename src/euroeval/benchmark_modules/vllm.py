@@ -23,6 +23,11 @@ from transformers.models.auto.image_processing_auto import AutoImageProcessor
 from transformers.models.auto.tokenization_auto import AutoTokenizer
 from urllib3.exceptions import RequestError
 
+from ..candidate_loglikelihood import (
+    CANDIDATE_TASK_GROUPS,
+    score_candidates,
+    select_candidate_label,
+)
 from ..constants import (
     BPC_LOGPROBS,
     CLASSIFICATION_OUTPUT_KEY,
@@ -31,6 +36,7 @@ from ..constants import (
     GENERATIVE_PIPELINE_TAGS,
     MAX_CONTEXT_LENGTH,
     MAX_VLLM_LOGPROBS,
+    PROMPT_LOGPROB_GENERATION_TOKENS,
     REASONING_MAX_TOKENS,
     REASONING_TOKENS,
     VLLM_BF16_MIN_CUDA_COMPUTE_CAPABILITY,
@@ -100,7 +106,7 @@ if t.TYPE_CHECKING or importlib.util.find_spec("vllm") is not None:
     if hasattr(vllm.config, "attention"):
         from vllm.config.attention import AttentionConfig
 
-    from vllm import LLM, SamplingParams
+    from vllm import LLM, SamplingParams, TokensPrompt
     from vllm.distributed.parallel_state import (
         destroy_distributed_environment,
         destroy_model_parallel,
@@ -116,6 +122,7 @@ if t.TYPE_CHECKING:
     from datasets import DatasetDict
     from transformers.configuration_utils import PretrainedConfig
     from transformers.trainer import Trainer
+    from vllm.outputs import RequestOutput
 
     from ..data_models import BenchmarkConfig, DatasetConfig, Task
 
@@ -240,6 +247,11 @@ class VLLMModel(HuggingFaceEncoderModel):
         self._tokeniser: Tokeniser = tokeniser
 
         generative_type = self.generative_type
+        if (
+            benchmark_config.use_candidate_loglikelihood
+            and generative_type != GenerativeType.BASE
+        ):
+            raise InvalidModel("Candidate log-likelihood requires a base decoder")
         if generative_type is None:
             raise InvalidModel(
                 f"Generative type for model {model_config.model_id!r} was None during "
@@ -271,6 +283,12 @@ class VLLMModel(HuggingFaceEncoderModel):
         self.end_of_reasoning_token = get_end_of_reasoning_token(
             model=self._model, tokeniser=self._tokeniser, model_config=model_config
         )
+        if (
+            benchmark_config.use_candidate_loglikelihood
+            and self.generative_type != GenerativeType.BASE
+        ):
+            self.close()
+            raise InvalidModel("Candidate log-likelihood requires a base decoder")
         self.end_of_chat_token_ids = get_end_of_chat_token_ids(
             tokeniser=self._tokeniser, generative_type=self.generative_type
         )
@@ -281,15 +299,16 @@ class VLLMModel(HuggingFaceEncoderModel):
             generative_type=self.generative_type,
         )
 
-        self.buffer |= dict(
-            first_label_token_mapping=get_first_label_token_mapping(
-                dataset_config=self.dataset_config,
-                model_config=self.model_config,
-                tokeniser=self._tokeniser,
-                generative_type=self.generative_type,
-                log_metadata=self.log_metadata,
+        if not benchmark_config.use_candidate_loglikelihood:
+            self.buffer |= dict(
+                first_label_token_mapping=get_first_label_token_mapping(
+                    dataset_config=self.dataset_config,
+                    model_config=self.model_config,
+                    tokeniser=self._tokeniser,
+                    generative_type=self.generative_type,
+                    log_metadata=self.log_metadata,
+                )
             )
-        )
         if self.model_config.adapter_base_model_id is not None:
             if Path(self.model_config.model_id).exists():
                 adapter_path = self.model_config.model_id
@@ -302,11 +321,6 @@ class VLLMModel(HuggingFaceEncoderModel):
             self.buffer["lora_request"] = LoRARequest(
                 lora_name="adapter", lora_int_id=1, lora_path=adapter_path
             )
-
-    def __del__(self) -> None:
-        """Release remaining owned resources during garbage collection."""
-        with contextlib.suppress(Exception):
-            self.close()
 
     def close(self) -> None:
         """Shut down this model's executor without touching unrelated engines.
@@ -331,34 +345,265 @@ class VLLMModel(HuggingFaceEncoderModel):
         if model is not None:
             clear_memory()
 
-    def collect_canary_completions(self, prompts: c.Sequence[str]) -> list[str]:
-        """Generate deterministic raw continuations using the loaded vLLM engine.
+    def __del__(self) -> None:
+        """Release remaining owned resources during garbage collection."""
+        with contextlib.suppress(Exception):
+            self.close()
+
+    def _score_candidate_tokens(
+        self, token_ids: list[list[int]]
+    ) -> c.Iterator["RequestOutput"]:
+        """Request native prompt logprobs without retokenising candidate inputs.
 
         Args:
-            prompts:
-                Frozen canary prompts in corpus order.
+            token_ids: Explicit joint prompt-plus-continuation token IDs.
 
         Returns:
-            One raw continuation per prompt.
+            Raw prompt responses in token sequence order.
         """
+        return self._request_outputs(
+            prompts=token_ids,
+            sampling_params=_prompt_logprob_params(detokenize=False),
+            batch_size=128,
+        )
+
+    def _request_outputs(
+        self,
+        prompts: list[str] | list[list[int]],
+        sampling_params: "SamplingParams",
+        *,
+        use_progress: bool = False,
+        batch_size: int | None = None,
+    ) -> c.Iterator["RequestOutput"]:
+        """Submit native requests in order using the loaded engine and adapter.
+
+        Args:
+            prompts: Text for engine tokenisation, or explicit prompt token IDs.
+            sampling_params: Parameters for each native request.
+            use_progress: Whether to show inference progress.
+            batch_size: Optional request cap. Chunked requests must return one
+                response per prompt within each chunk.
+
+        Yields:
+            Raw vLLM responses in request order.
+
+        Raises:
+            ValueError: If a chunk returns a different number of responses.
+        """
+        batches = (
+            (
+                prompts[start : start + batch_size]
+                for start in range(0, len(prompts), batch_size)
+            )
+            if batch_size is not None
+            else (prompts,)
+        )
+        llm = t.cast("LLM", self._model)
+        for batch in batches:
+            outputs = llm.generate(
+                prompts=[
+                    prompt
+                    if isinstance(prompt, str)
+                    else TokensPrompt(prompt_token_ids=list(prompt))
+                    for prompt in batch
+                ],
+                sampling_params=sampling_params,
+                use_tqdm=get_pbar if use_progress else False,
+                lora_request=self.buffer.get("lora_request"),
+            )
+            if batch_size is not None and len(outputs) != len(batch):
+                raise ValueError(
+                    "vLLM returned an unexpected number of prompt responses"
+                )
+            yield from outputs
+
+    def generate(self, inputs: dict) -> "GenerativeModelOutput":
+        """Generate outputs from the model.
+
+        Args:
+            inputs:
+                A batch of inputs to pass through the model.
+
+        Returns:
+            The generated model outputs.
+        """
+        # Compute max_tokens based on model type
+        max_tokens: int = (
+            REASONING_MAX_TOKENS
+            if self.generative_type == GenerativeType.REASONING
+            else self.dataset_config.max_generated_tokens
+        )
         sampling_params = SamplingParams(
-            max_tokens=6,
+            max_tokens=max_tokens,
             prompt_logprobs=None,
-            logprobs=None,
-            temperature=0.0,
-            top_p=1.0,
-            top_k=-1,
-            repetition_penalty=1.0,
-            stop=[],
-            structured_outputs=None,
+            logprobs=None,  # Set in _run_vllm_core from first_label_token_mapping
+            temperature=GENERATION_KWARGS["temperature"],
+            top_p=GENERATION_KWARGS["top_p"],
+            top_k=int(GENERATION_KWARGS["top_k"]),
+            repetition_penalty=GENERATION_KWARGS["repetition_penalty"],
+            stop=[],  # Set in _run_vllm_core
+            structured_outputs=None,  # Set in _run_vllm_core
         )
+        completions, raw_outputs = self._run_vllm_core(inputs, "text", sampling_params)
+
+        # Extract logprobs scores if available
+        if self.buffer["first_label_token_mapping"] and sampling_params.logprobs:
+            scores: c.Sequence[c.Sequence[c.Sequence[tuple[str, float]]]] = [
+                [
+                    [
+                        (obj.decoded_token or "", obj.logprob)
+                        for obj in token_logprobs_dict.values()
+                    ]
+                    for token_logprobs_dict in raw_output.outputs[0].logprobs or list()
+                ]
+                for raw_output in raw_outputs
+            ]
+            if isinstance(self.buffer["first_label_token_mapping"], dict):
+                trimmed_scores = []
+                for completion, sample_scores, raw_output in zip(
+                    completions, scores, raw_outputs
+                ):
+                    output = raw_output.outputs[0]
+                    selected_tokens = [
+                        token_scores[token_id].decoded_token
+                        if token_scores and token_id in token_scores
+                        else None
+                        for token_id, token_scores in zip(
+                            output.token_ids, output.logprobs or list()
+                        )
+                    ]
+                    emitted_tokens = [
+                        token for token in selected_tokens if isinstance(token, str)
+                    ]
+                    generated_tokens = (
+                        emitted_tokens
+                        if len(emitted_tokens) == len(sample_scores)
+                        else None
+                    )
+                    value = extract_classification_label(completion)
+                    value_start = (
+                        find_label_logprob_start(
+                            logprobs_list=sample_scores,
+                            value=value,
+                            generated_tokens=generated_tokens,
+                        )
+                        if value is not None
+                        else None
+                    )
+                    trimmed_scores.append(
+                        sample_scores[value_start:]
+                        if value_start is not None
+                        else sample_scores
+                    )
+                scores = trimmed_scores
+            return GenerativeModelOutput(sequences=completions, scores=scores)
+        return GenerativeModelOutput(sequences=completions)
+
+    def _run_vllm_core(
+        self, inputs: dict, prompt_key: str, sampling_params: "SamplingParams"
+    ) -> tuple[list[str], list]:
+        """Run vLLM generation with given parameters.
+
+        Shared implementation used by both generate() and score().
+
+        Args:
+            inputs:
+                A batch of inputs to pass through the model.
+            prompt_key:
+                Key to extract prompts from inputs ("text" or "bpc_prompt").
+            sampling_params:
+                Sampling parameters for vLLM generation.
+
+        Returns:
+            Tuple of (completions, raw_outputs).
+
+        Raises:
+            InvalidBenchmark:
+                If generation fails or prompts are too long.
+        """
+        # Set up label token mapping first (required for most tasks)
+        self.buffer["first_label_token_mapping"] = get_first_label_token_mapping(
+            dataset_config=self.dataset_config,
+            model_config=self.model_config,
+            tokeniser=self._tokeniser,
+            generative_type=self.generative_type,
+            log_metadata=self.log_metadata,
+        )
+        if (
+            not self.buffer["first_label_token_mapping"]
+            and self.dataset_config.task.requires_logprobs
+        ):
+            raise InvalidBenchmark(
+                "The dataset requires logprobs, but we encountered an error when "
+                "trying to get the first token of each label in the dataset. You can "
+                "try running this benchmark with the --verbose flag or setting "
+                "FULL_LOG=1 to see what the error was. Skipping this evaluation."
+            )
+
+        # Set up structured outputs
+        structured_outputs = self._setup_structured_outputs(inputs)
+
+        # Set up generation kwargs and sampling params
+        generation_kwargs = self._setup_generation_kwargs()
+        stop_tokens = self._setup_stop_tokens()
+        sampling_params.stop = [t for t in stop_tokens if t]
+        sampling_params.structured_outputs = structured_outputs
+        sampling_params.temperature = generation_kwargs["temperature"]
+        sampling_params.top_p = generation_kwargs["top_p"]
+        sampling_params.top_k = int(generation_kwargs["top_k"])
+        sampling_params.repetition_penalty = generation_kwargs["repetition_penalty"]
+
+        # Set up logprobs if needed
+        if sampling_params.prompt_logprobs is None:
+            sampling_params.logprobs = (
+                MAX_VLLM_LOGPROBS if self.buffer["first_label_token_mapping"] else None
+            )
+
+        # Compute token budget and prepare prompts
         max_context_length = min(self._tokeniser.model_max_length, MAX_CONTEXT_LENGTH)
-        completions, _ = self._generate_with_retries(
-            prompts=list(prompts),
-            sampling_params=sampling_params,
-            max_context_length=max_context_length,
+        max_tokens_per_prompt = self._apply_token_budget(
+            sampling_params, max_context_length
         )
-        return completions
+        prompts = self._prepare_prompts(
+            inputs, prompt_key, max_tokens_per_prompt, sampling_params
+        )
+
+        # Generate and parse outputs
+        return self._generate_with_retries(prompts, sampling_params, max_context_length)
+
+    def _apply_token_budget(
+        self, sampling_params: "SamplingParams", max_context_length: int
+    ) -> int:
+        """Apply token budget and return max tokens per prompt.
+
+        Args:
+            sampling_params:
+                The sampling parameters.
+            max_context_length:
+                The maximum context length.
+
+        Returns:
+            The maximum number of tokens per prompt.
+        """
+        if sampling_params.prompt_logprobs is not None:
+            return max_context_length - sampling_params.max_tokens
+        generation_budget, max_tokens_per_prompt = compute_token_budget(
+            model_max_length=self._tokeniser.model_max_length,
+            max_generated_tokens=self.dataset_config.max_generated_tokens,
+        )
+        if generation_budget < self.dataset_config.max_generated_tokens:
+            log_once(
+                f"The model {self.model_config.model_id!r} has a context length of "
+                f"{max_context_length:,} tokens, which is too small to fit both "
+                "the prompt and the dataset's full generation budget of "
+                f"{self.dataset_config.max_generated_tokens:,} tokens. Reserving "
+                f"{generation_budget:,} tokens for generation when budgeting "
+                "prompt lengths instead.",
+                level=logging.WARNING,
+            )
+            if self.generative_type != GenerativeType.REASONING:
+                sampling_params.max_tokens = generation_budget
+        return max_tokens_per_prompt
 
     def _generate_with_retries(
         self,
@@ -418,11 +663,12 @@ class VLLMModel(HuggingFaceEncoderModel):
             try:
                 bos = str(self._tokeniser.bos_token or "x")
                 prompts = [p if p.strip() else bos for p in prompts]
-                raw_outputs = self._model.generate(  # ty: ignore[call-non-callable]
-                    prompts=prompts,
-                    sampling_params=sampling_params,
-                    use_tqdm=False if input_is_test else get_pbar,
-                    lora_request=self.buffer.get("lora_request"),
+                raw_outputs = list(
+                    self._request_outputs(
+                        prompts=prompts,
+                        sampling_params=sampling_params,
+                        use_progress=not input_is_test,
+                    )
                 )
                 break
             except TypeError as e:
@@ -638,194 +884,6 @@ class VLLMModel(HuggingFaceEncoderModel):
             if end_of_chat_token:
                 stop_tokens.append(end_of_chat_token)
         return stop_tokens
-
-    def generate(self, inputs: dict) -> "GenerativeModelOutput":
-        """Generate outputs from the model.
-
-        Args:
-            inputs:
-                A batch of inputs to pass through the model.
-
-        Returns:
-            The generated model outputs.
-        """
-        # Compute max_tokens based on model type
-        max_tokens: int = (
-            REASONING_MAX_TOKENS
-            if self.generative_type == GenerativeType.REASONING
-            else self.dataset_config.max_generated_tokens
-        )
-        sampling_params = SamplingParams(
-            max_tokens=max_tokens,
-            prompt_logprobs=None,
-            logprobs=None,  # Set in _run_vllm_core from first_label_token_mapping
-            temperature=GENERATION_KWARGS["temperature"],
-            top_p=GENERATION_KWARGS["top_p"],
-            top_k=int(GENERATION_KWARGS["top_k"]),
-            repetition_penalty=GENERATION_KWARGS["repetition_penalty"],
-            stop=[],  # Set in _run_vllm_core
-            structured_outputs=None,  # Set in _run_vllm_core
-        )
-        completions, raw_outputs = self._run_vllm_core(inputs, "text", sampling_params)
-
-        # Extract logprobs scores if available
-        if self.buffer["first_label_token_mapping"] and sampling_params.logprobs:
-            scores: c.Sequence[c.Sequence[c.Sequence[tuple[str, float]]]] = [
-                [
-                    [
-                        (obj.decoded_token or "", obj.logprob)
-                        for obj in token_logprobs_dict.values()
-                    ]
-                    for token_logprobs_dict in raw_output.outputs[0].logprobs or list()
-                ]
-                for raw_output in raw_outputs
-            ]
-            if isinstance(self.buffer["first_label_token_mapping"], dict):
-                trimmed_scores = []
-                for completion, sample_scores, raw_output in zip(
-                    completions, scores, raw_outputs
-                ):
-                    output = raw_output.outputs[0]
-                    selected_tokens = [
-                        token_scores[token_id].decoded_token
-                        if token_scores and token_id in token_scores
-                        else None
-                        for token_id, token_scores in zip(
-                            output.token_ids, output.logprobs or list()
-                        )
-                    ]
-                    emitted_tokens = [
-                        token for token in selected_tokens if isinstance(token, str)
-                    ]
-                    generated_tokens = (
-                        emitted_tokens
-                        if len(emitted_tokens) == len(sample_scores)
-                        else None
-                    )
-                    value = extract_classification_label(completion)
-                    value_start = (
-                        find_label_logprob_start(
-                            logprobs_list=sample_scores,
-                            value=value,
-                            generated_tokens=generated_tokens,
-                        )
-                        if value is not None
-                        else None
-                    )
-                    trimmed_scores.append(
-                        sample_scores[value_start:]
-                        if value_start is not None
-                        else sample_scores
-                    )
-                scores = trimmed_scores
-            return GenerativeModelOutput(sequences=completions, scores=scores)
-        return GenerativeModelOutput(sequences=completions)
-
-    def _run_vllm_core(
-        self, inputs: dict, prompt_key: str, sampling_params: "SamplingParams"
-    ) -> tuple[list[str], list]:
-        """Run vLLM generation with given parameters.
-
-        Shared implementation used by both generate() and score().
-
-        Args:
-            inputs:
-                A batch of inputs to pass through the model.
-            prompt_key:
-                Key to extract prompts from inputs ("text" or "bpc_prompt").
-            sampling_params:
-                Sampling parameters for vLLM generation.
-
-        Returns:
-            Tuple of (completions, raw_outputs).
-
-        Raises:
-            InvalidBenchmark:
-                If generation fails or prompts are too long.
-        """
-        # Set up label token mapping first (required for most tasks)
-        self.buffer["first_label_token_mapping"] = get_first_label_token_mapping(
-            dataset_config=self.dataset_config,
-            model_config=self.model_config,
-            tokeniser=self._tokeniser,
-            generative_type=self.generative_type,
-            log_metadata=self.log_metadata,
-        )
-        if (
-            not self.buffer["first_label_token_mapping"]
-            and self.dataset_config.task.requires_logprobs
-        ):
-            raise InvalidBenchmark(
-                "The dataset requires logprobs, but we encountered an error when "
-                "trying to get the first token of each label in the dataset. You can "
-                "try running this benchmark with the --verbose flag or setting "
-                "FULL_LOG=1 to see what the error was. Skipping this evaluation."
-            )
-
-        # Set up structured outputs
-        structured_outputs = self._setup_structured_outputs(inputs)
-
-        # Set up generation kwargs and sampling params
-        generation_kwargs = self._setup_generation_kwargs()
-        stop_tokens = self._setup_stop_tokens()
-        sampling_params.stop = [t for t in stop_tokens if t]
-        sampling_params.structured_outputs = structured_outputs
-        sampling_params.temperature = generation_kwargs["temperature"]
-        sampling_params.top_p = generation_kwargs["top_p"]
-        sampling_params.top_k = int(generation_kwargs["top_k"])
-        sampling_params.repetition_penalty = generation_kwargs["repetition_penalty"]
-
-        # Set up logprobs if needed
-        if sampling_params.prompt_logprobs is None:
-            sampling_params.logprobs = (
-                MAX_VLLM_LOGPROBS if self.buffer["first_label_token_mapping"] else None
-            )
-
-        # Compute token budget and prepare prompts
-        max_context_length = min(self._tokeniser.model_max_length, MAX_CONTEXT_LENGTH)
-        max_tokens_per_prompt = self._apply_token_budget(
-            sampling_params, max_context_length
-        )
-        prompts = self._prepare_prompts(
-            inputs, prompt_key, max_tokens_per_prompt, sampling_params
-        )
-
-        # Generate and parse outputs
-        return self._generate_with_retries(prompts, sampling_params, max_context_length)
-
-    def _apply_token_budget(
-        self, sampling_params: "SamplingParams", max_context_length: int
-    ) -> int:
-        """Apply token budget and return max tokens per prompt.
-
-        Args:
-            sampling_params:
-                The sampling parameters.
-            max_context_length:
-                The maximum context length.
-
-        Returns:
-            The maximum number of tokens per prompt.
-        """
-        if sampling_params.prompt_logprobs is not None:
-            return max_context_length - sampling_params.max_tokens
-        generation_budget, max_tokens_per_prompt = compute_token_budget(
-            model_max_length=self._tokeniser.model_max_length,
-            max_generated_tokens=self.dataset_config.max_generated_tokens,
-        )
-        if generation_budget < self.dataset_config.max_generated_tokens:
-            log_once(
-                f"The model {self.model_config.model_id!r} has a context length of "
-                f"{max_context_length:,} tokens, which is too small to fit both "
-                "the prompt and the dataset's full generation budget of "
-                f"{self.dataset_config.max_generated_tokens:,} tokens. Reserving "
-                f"{generation_budget:,} tokens for generation when budgeting "
-                "prompt lengths instead.",
-                level=logging.WARNING,
-            )
-            if self.generative_type != GenerativeType.REASONING:
-                sampling_params.max_tokens = generation_budget
-        return max_tokens_per_prompt
 
     def _prepare_prompts(
         self,
@@ -1204,6 +1262,35 @@ class VLLMModel(HuggingFaceEncoderModel):
         )
         return StructuredOutputsParams(json=schema)
 
+    def collect_canary_completions(self, prompts: c.Sequence[str]) -> list[str]:
+        """Generate deterministic raw continuations using the loaded vLLM engine.
+
+        Args:
+            prompts:
+                Frozen canary prompts in corpus order.
+
+        Returns:
+            One raw continuation per prompt.
+        """
+        sampling_params = SamplingParams(
+            max_tokens=6,
+            prompt_logprobs=None,
+            logprobs=None,
+            temperature=0.0,
+            top_p=1.0,
+            top_k=-1,
+            repetition_penalty=1.0,
+            stop=[],
+            structured_outputs=None,
+        )
+        max_context_length = min(self._tokeniser.model_max_length, MAX_CONTEXT_LENGTH)
+        completions, _ = self._generate_with_retries(
+            prompts=list(prompts),
+            sampling_params=sampling_params,
+            max_context_length=max_context_length,
+        )
+        return completions
+
     @property
     def data_collator(self) -> c.Callable[[list[dict[str, t.Any]]], dict[str, t.Any]]:
         """The data collator used to prepare samples during finetuning.
@@ -1403,19 +1490,7 @@ class VLLMModel(HuggingFaceEncoderModel):
         Returns:
             Model output with BPC scores.
         """
-        sampling_params = SamplingParams(
-            # BPC scoring only reads `prompt_logprobs`; no generation is needed, but
-            # vLLM requires `max_tokens >= 1`, so we generate a single throwaway token.
-            max_tokens=1,
-            prompt_logprobs=BPC_LOGPROBS,
-            logprobs=None,
-            temperature=GENERATION_KWARGS["temperature"],
-            top_p=GENERATION_KWARGS["top_p"],
-            top_k=int(GENERATION_KWARGS["top_k"]),
-            repetition_penalty=GENERATION_KWARGS["repetition_penalty"],
-            stop=[],  # Set in _run_vllm_core
-            structured_outputs=None,  # Set in _run_vllm_core
-        )
+        sampling_params = _prompt_logprob_params(detokenize=True)
         completions, raw_outputs = self._run_vllm_core(
             inputs, "bpc_prompt", sampling_params
         )
@@ -1428,6 +1503,53 @@ class VLLMModel(HuggingFaceEncoderModel):
         if bpc_scores is not None:
             output.bpc_scores = bpc_scores
         return output
+
+    def score_candidates(self, inputs: dict) -> GenerativeModelOutput:
+        """Score explicit candidate token sequences with native prompt logprobs.
+
+        Args:
+            inputs: Batch with text, candidate labels, and candidate continuations.
+
+        Returns:
+            Raw scores keyed by canonical label, canonical winners, and their text.
+
+        Raises:
+            InvalidBenchmark: If any row cannot be scored exactly.
+        """
+        if (
+            self.generative_type != GenerativeType.BASE
+            or self.dataset_config.task.task_group not in CANDIDATE_TASK_GROUPS
+        ):
+            raise InvalidBenchmark(
+                "Candidate scoring requires a base decoder and classification dataset"
+            )
+        try:
+            continuation_scores = score_candidates(
+                prompts=inputs["text"],
+                candidates=inputs["candidate_continuations"],
+                encode=self._tokeniser.encode,
+                scorer=self._score_candidate_tokens,
+                max_length=min(self._tokeniser.model_max_length, MAX_CONTEXT_LENGTH)
+                - PROMPT_LOGPROB_GENERATION_TOKENS,
+            )
+            scores = []
+            winners = []
+            sequences = []
+            for labels, row_scores in zip(
+                inputs["candidate_labels"], continuation_scores, strict=True
+            ):
+                label_scores = dict(zip(labels, row_scores.values(), strict=True))
+                winner = select_candidate_label(labels=labels, scores=label_scores)
+                scores.append(label_scores)
+                winners.append(winner)
+                sequences.append(list(row_scores)[labels.index(winner)])
+        except (ValueError, RuntimeError, TypeError, AttributeError, KeyError) as error:
+            raise InvalidBenchmark(
+                f"Candidate log-likelihood scoring failed: {error}"
+            ) from error
+        return GenerativeModelOutput(
+            sequences=sequences, predicted_labels=winners, candidate_scores=scores
+        )
 
     @property
     def trainer_class(self) -> t.Type["Trainer"]:
@@ -1460,6 +1582,8 @@ class VLLMModel(HuggingFaceEncoderModel):
                 first label token mapping.
         """
         self.dataset_config = dataset_config
+        if self.benchmark_config.use_candidate_loglikelihood:
+            return self
         self.buffer["first_label_token_mapping"] = get_first_label_token_mapping(
             dataset_config=self.dataset_config,
             model_config=self.model_config,
@@ -1478,6 +1602,23 @@ class VLLMModel(HuggingFaceEncoderModel):
                 "FULL_LOG=1 to see what the error was. Skipping this evaluation."
             )
         return self
+
+
+def _prompt_logprob_params(*, detokenize: bool) -> "SamplingParams":
+    """Request native prompt probabilities with one throwaway token.
+
+    Args:
+        detokenize: Whether to enable vLLM's text stop handling for the token.
+
+    Returns:
+        Sampling parameters that request the actual token at each prompt position.
+    """
+    return SamplingParams(
+        max_tokens=PROMPT_LOGPROB_GENERATION_TOKENS,
+        prompt_logprobs=BPC_LOGPROBS,
+        temperature=0.0,
+        detokenize=detokenize,
+    )
 
 
 def _safe_batch_decode(

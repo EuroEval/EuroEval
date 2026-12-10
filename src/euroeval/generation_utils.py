@@ -7,13 +7,15 @@ import logging
 import random
 import re
 import typing as t
+from string import Formatter
 
 from datasets import Dataset
 
+from .constants import CHOICES_MAPPING
 from .enums import GenerativeType, TaskGroup
 from .exceptions import InvalidBenchmark, InvalidModel
 from .logging_utils import log_once
-from .string_utils import extract_multiple_choice_labels
+from .string_utils import CHOICE_LETTERS, extract_multiple_choice_labels
 from .task_group_utils.cloze import (
     letter_to_choice_text,
     parse_bare_question_and_choices,
@@ -41,6 +43,7 @@ def apply_prompt(
     tokeniser: "PreTrainedTokenizer | None",
     use_bits_per_character: bool = False,
     classification_output_key: str | None = None,
+    use_candidate_loglikelihood: bool = False,
 ) -> dict[str, t.Any]:
     """Apply prompt template to an example, potentially with few-shot examples.
 
@@ -67,6 +70,8 @@ def apply_prompt(
         classification_output_key (optional):
             Optional JSON key to request for label-based classification outputs.
             Defaults to None.
+        use_candidate_loglikelihood (optional):
+            Attach ordered canonical labels and their plain-text continuations.
 
     Returns:
         The example with the few-shot examples applied.
@@ -86,6 +91,21 @@ def apply_prompt(
             "The `tokeniser` argument must be provided when the model is instruction "
             "tuned and when we are not just returning the raw messages."
         )
+
+    candidate_labels = None
+    if use_candidate_loglikelihood:
+        if generative_type != GenerativeType.BASE or use_bits_per_character:
+            raise ValueError("Candidate scoring requires base prompts without BPC")
+        _validate_candidate_template(template=dataset_config.prompt_template)
+        classification_output_key = None
+        candidate_labels = _candidate_labels(
+            examples=examples, dataset_config=dataset_config
+        )
+        examples["candidate_labels"] = candidate_labels
+        examples["candidate_continuations"] = [
+            [dataset_config.prompt_label_mapping.get(label, label) for label in row]
+            for row in candidate_labels
+        ]
 
     structured_output_key = (
         classification_output_key
@@ -113,6 +133,7 @@ def apply_prompt(
         task_group=dataset_config.task.task_group,
         dataset_config=dataset_config,
         use_bits_per_character=use_bits_per_character,
+        candidate_labels=candidate_labels,
     )
     few_shot_sections, new_sections = sections_builder(
         list(few_shot_examples), examples, create_prompt
@@ -717,6 +738,106 @@ def _get_json_labels_str(
     return labels_str
 
 
+def _candidate_labels(
+    examples: dict[str, t.Any], dataset_config: "DatasetConfig"
+) -> list[list[str]]:
+    """Find canonical labels from dataset metadata or the row's displayed options.
+
+    Args:
+        examples: Original rows, before adding few-shot demonstrations.
+        dataset_config: Configuration of the classification dataset.
+
+    Returns:
+        Ordered candidate labels per row, independent of the gold labels.
+
+    Raises:
+        InvalidBenchmark: If the row does not define a supported choice set.
+    """
+    if dataset_config.task.task_group == TaskGroup.SEQUENCE_CLASSIFICATION:
+        return [list(dataset_config.labels) for _ in examples["text"]]
+    if dataset_config.task.task_group != TaskGroup.MULTIPLE_CHOICE_CLASSIFICATION:
+        raise InvalidBenchmark(
+            "Candidate log-likelihood requires a classification dataset"
+        )
+    configured = {label.casefold(): label for label in dataset_config.labels}
+    if len(configured) != len(dataset_config.labels):
+        raise InvalidBenchmark("Multiple-choice canonical labels are ambiguous by case")
+    markers = "|".join(
+        re.escape(label)
+        for label in dict.fromkeys([*CHOICE_LETTERS, *dataset_config.labels])
+    )
+    marker_pattern = re.compile(rf"^[ \t]*({markers})\.(?:[ \t]|$)", re.IGNORECASE)
+    headings = {f"{name.casefold()}:" for name in CHOICES_MAPPING.values()}
+    rows = []
+    for index, text in enumerate(examples["text"]):
+        if "raw_choices" in examples:
+            count = len(examples["raw_choices"][index])
+            if not 2 <= count <= len(CHOICE_LETTERS):
+                raise InvalidBenchmark("Invalid number of multiple-choice options")
+            markers_in_row = list(CHOICE_LETTERS[:count])
+        else:
+            markers_in_row = _displayed_choice_markers(
+                text=text, pattern=marker_pattern, headings=headings
+            )
+        if configured and not set(markers_in_row).issubset(configured):
+            raise InvalidBenchmark(
+                "Row choices do not match the dataset's canonical labels"
+            )
+        rows.append([configured.get(marker, marker) for marker in markers_in_row])
+    return rows
+
+
+def _displayed_choice_markers(
+    text: str, pattern: re.Pattern[str], headings: set[str]
+) -> list[str]:
+    """Read a headed option block or an unheaded terminal alphabetical list.
+
+    Args:
+        text: Preformatted multiple-choice row.
+        pattern: Pattern matching the marker at the beginning of an option line.
+        headings: Recognised casefolded choices headings, including the colon.
+
+    Returns:
+        The distinct casefolded markers in display order.
+
+    Raises:
+        InvalidBenchmark: If the answer-option block cannot be identified uniquely.
+    """
+    lines = text.rstrip().splitlines()
+    heading = next(
+        (
+            i
+            for i in reversed(range(len(lines)))
+            if lines[i].strip().casefold() in headings
+        ),
+        None,
+    )
+    if heading is None:
+        start = len(lines)
+        while start and pattern.match(lines[start - 1]):
+            start -= 1
+    else:
+        start = heading + 1
+        while start < len(lines) and not lines[start].strip():
+            start += 1
+
+    markers = []
+    for line in lines[start:]:
+        match = pattern.match(line)
+        if match is not None:
+            if not line[match.end() :].strip():
+                raise InvalidBenchmark("Multiple-choice option has no text")
+            markers.append(match[1].casefold())
+    if (
+        len(markers) < 2
+        or len(set(markers)) != len(markers)
+        or not pattern.match(lines[start])
+        or (heading is None and markers != list(CHOICE_LETTERS[: len(markers)]))
+    ):
+        raise InvalidBenchmark("Could not identify a distinct row answer-option block")
+    return markers
+
+
 def _create_prompt_creator(
     dataset_config: "DatasetConfig",
     generative_type: GenerativeType | None,
@@ -789,7 +910,10 @@ def _create_prompt_creator(
 
 
 def _get_sections_builder(
-    task_group: TaskGroup, dataset_config: "DatasetConfig", use_bits_per_character: bool
+    task_group: TaskGroup,
+    dataset_config: "DatasetConfig",
+    use_bits_per_character: bool,
+    candidate_labels: list[list[str]] | None,
 ) -> c.Callable[
     [list[dict[str, t.Any]], dict[str, t.Any], c.Callable],
     tuple[list[tuple[str, str]], list[tuple[str, str]]],
@@ -803,6 +927,8 @@ def _get_sections_builder(
             The dataset configuration.
         use_bits_per_character:
             Whether to use bits-per-character scoring.
+        candidate_labels:
+            Explicit ordered answer labels per evaluated row in candidate scoring mode.
 
     Returns:
         A function that takes few_shot_examples, examples, and create_prompt,
@@ -828,6 +954,7 @@ def _get_sections_builder(
             create_prompt=create_prompt,
             dataset_config=dataset_config,
             use_bits_per_character=use_bits_per_character,
+            candidate_labels=candidate_labels,
         )
     elif task_group == TaskGroup.TEXT_TO_TEXT:
         return lambda few_shot_examples, examples, create_prompt: (
@@ -864,6 +991,7 @@ def _build_mcq_sections(
     create_prompt: c.Callable,
     dataset_config: "DatasetConfig",
     use_bits_per_character: bool,
+    candidate_labels: list[list[str]] | None,
 ) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """Build sections for multiple choice classification tasks.
 
@@ -878,6 +1006,8 @@ def _build_mcq_sections(
             The dataset configuration.
         use_bits_per_character:
             Whether to use bits-per-character scoring.
+        candidate_labels:
+            Explicit ordered answer labels per evaluated row in candidate scoring mode.
 
     Returns:
         A tuple of (few-shot sections, new sections).
@@ -919,12 +1049,16 @@ def _build_mcq_sections(
                 text=text.replace("\n", " ").strip(),
                 label="",
                 labels_str=dataset_config.get_labels_str(
-                    labels=extract_multiple_choice_labels(
-                        prompt=text, candidate_labels=dataset_config.labels
+                    labels=(
+                        candidate_labels[index]
+                        if candidate_labels is not None
+                        else extract_multiple_choice_labels(
+                            prompt=text, candidate_labels=dataset_config.labels
+                        )
                     )
                 ),
             )
-            for text in examples["text"]
+            for index, text in enumerate(examples["text"])
         ]
     return few_shot_sections, new_sections
 
@@ -1080,6 +1214,28 @@ def _build_token_classification_sections(
         for tokens in examples["tokens"]
     ]
     return few_shot_sections, new_sections
+
+
+def _validate_candidate_template(template: str) -> None:
+    """Require a single unmodified answer slot at the end of a base prompt.
+
+    Args:
+        template: Dataset template used for demonstrations and evaluated rows.
+
+    Raises:
+        InvalidBenchmark: If appending a candidate cannot fill the label slot.
+    """
+    error = "Candidate log-likelihood requires a single terminal {label} slot"
+    try:
+        parts = list(Formatter().parse(template))
+    except ValueError as exc:
+        raise InvalidBenchmark(error) from exc
+    if (
+        not parts
+        or parts[-1][1:] != ("label", "", None)
+        or sum(field == "label" for _, field, _, _ in parts) != 1
+    ):
+        raise InvalidBenchmark(error)
 
 
 def extract_few_shot_examples(

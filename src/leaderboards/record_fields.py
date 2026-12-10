@@ -8,6 +8,7 @@ import typing as t
 
 from euroeval.date_utils import normalise_release_date
 
+from .eee_validation import has_public_scoring_mode
 from .records import get_bool_field, get_record_hash, is_few_shot_record
 
 
@@ -78,8 +79,9 @@ def deduplicate_records(records: list[dict[str, t.Any]]) -> list[dict[str, t.Any
     """
     best: dict[str, dict[str, t.Any]] = {}
     for record in records:
-        hash_value = get_record_hash(record=record)
-        best.setdefault(hash_value, record)
+        if has_public_scoring_mode(record=record):
+            hash_value = get_record_hash(record=record)
+            best.setdefault(hash_value, record)
     return [best[hash_value] for hash_value in sorted(best)]
 
 

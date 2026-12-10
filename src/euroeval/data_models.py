@@ -57,12 +57,15 @@ class ResultIdentity(pydantic.BaseModel):
         few_shot:
             True for few-shot, False for zero-shot, or None for tasks whose
             shot mode is not recorded.
+        use_candidate_loglikelihood:
+            Whether the result used candidate continuation scoring.
     """
 
     model: str = pydantic.Field(min_length=1, strict=True)
     dataset: str = pydantic.Field(min_length=1, strict=True)
     validation_split: bool | None = pydantic.Field(strict=True)
     few_shot: bool | None = pydantic.Field(strict=True)
+    use_candidate_loglikelihood: bool = pydantic.Field(default=False, strict=True)
 
     model_config = pydantic.ConfigDict(frozen=True, strict=True, extra="forbid")
 
@@ -144,6 +147,7 @@ class BenchmarkResult(pydantic.BaseModel):
     few_shot: bool | None
     validation_split: bool | None
     use_bits_per_character: bool | None = None
+    use_candidate_loglikelihood: bool = pydantic.Field(default=False, strict=True)
     euroeval_version: str | None = get_package_version("euroeval")
     transformers_version: str | None = get_package_version("transformers")
     torch_version: str | None = get_package_version("torch")
@@ -274,6 +278,8 @@ class BenchmarkResult(pydantic.BaseModel):
             config["validation_split"] = val_matches is not None
         if "use_bits_per_character" not in config:
             config["use_bits_per_character"] = False
+        if "use_candidate_loglikelihood" not in config:
+            config["use_candidate_loglikelihood"] = False
 
         # Backwards compatibility
         if "dataset_languages" in config:
@@ -339,6 +345,7 @@ class BenchmarkResult(pydantic.BaseModel):
             dataset=self.dataset,
             validation_split=self.validation_split,
             few_shot=self.few_shot,
+            use_candidate_loglikelihood=self.use_candidate_loglikelihood,
         )
 
     _normalise_release_date = pydantic.field_validator("release_date", mode="before")(
@@ -384,6 +391,8 @@ class GenerativeModelOutput:
             Bits-per-character scores for each generated sequence. Computed as
             ``sum(log P(answer_tokens)) / len(answer_chars)``. Lower is better.
             Only populated when ``use_bits_per_character=True``. Defaults to None.
+        candidate_scores (optional):
+            Raw candidate log-likelihoods keyed by canonical label.
     """
 
     sequences: c.Sequence[str]
@@ -392,6 +401,7 @@ class GenerativeModelOutput:
     metadatas: list["HashableDict | None"] = field(default_factory=list)
     failed_instances: list["FailedInstance"] = field(default_factory=list)
     bpc_scores: c.Sequence[float] | None = None
+    candidate_scores: c.Sequence[dict[str, float]] | None = None
 
     def __post_init__(self) -> None:
         """Post-initialisation."""
@@ -570,6 +580,8 @@ class SingleGenerativeModelOutput:
             Bits-per-character score for this generated sequence. Computed as
             ``sum(log P(answer_tokens)) / len(answer_chars)``. Lower is better.
             Only populated when ``use_bits_per_character=True``. Defaults to None.
+        candidate_scores (optional):
+            Raw candidate log-likelihoods keyed by canonical label.
     """
 
     sequence: str
@@ -577,6 +589,7 @@ class SingleGenerativeModelOutput:
     scores: c.Sequence[c.Sequence[tuple[str, float]]] | None = None
     metadata: "HashableDict | None" = None
     bpc_score: float | None = None
+    candidate_scores: dict[str, float] | None = None
 
 
 @dataclass
@@ -1299,10 +1312,26 @@ class BenchmarkConfig:
     num_parameters: int | None
     use_bits_per_character: bool = False
     served_model: str | None = None
+    use_candidate_loglikelihood: bool = False
     tokenizer: str | None = None
 
     def __post_init__(self) -> None:
-        """Post-initialisation checks."""
+        """Post-initialisation checks.
+
+        Raises:
+            ValueError: If candidate scoring is configured with incompatible options.
+        """
+        if self.use_candidate_loglikelihood:
+            if self.use_bits_per_character:
+                raise ValueError(
+                    "Candidate log-likelihood and BPC are mutually exclusive"
+                )
+            if self.generative_type not in (None, GenerativeType.BASE):
+                raise ValueError("Candidate log-likelihood requires a base decoder")
+            if self.api_base is not None or self.served_model is not None:
+                raise ValueError(
+                    "Candidate log-likelihood requires native vLLM inference"
+                )
         # Set dummy API key if it has not been set and we're benchmarking a model on an
         # inference API
         if self.api_key is None and self.api_base is not None:
@@ -1361,6 +1390,7 @@ class BenchmarkConfigParams(pydantic.BaseModel):
     vocabulary_size: int | None
     num_parameters: int | None
     use_bits_per_character: bool = False
+    use_candidate_loglikelihood: bool = pydantic.Field(default=False, strict=True)
     served_model: str | None = None
     tokenizer: str | None = None
 

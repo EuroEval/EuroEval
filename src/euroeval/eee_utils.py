@@ -27,17 +27,32 @@ def benchmark_result_from_eee_dict(config: dict) -> "BenchmarkResult":
 
     Returns:
         The reconstructed benchmark result.
+
+    Raises:
+        ValueError: If candidate scoring metadata is misplaced or malformed.
     """
     from .data_models import BenchmarkResult  # noqa: PLC0415
 
     model_info = config.get("model_info", {})
     eval_library = config.get("eval_library", {})
+    if not isinstance(eval_library, dict):
+        raise ValueError("Invalid EEE evaluation library metadata")
+    if any(
+        "use_candidate_loglikelihood" in section for section in (config, eval_library)
+    ):
+        raise ValueError(
+            "EEE candidate log-likelihood metadata belongs in "
+            "eval_library.additional_details"
+        )
+    eval_lib_additional = eval_library.get("additional_details", {})
+    if not isinstance(eval_lib_additional, dict):
+        raise ValueError("Invalid EEE evaluation library additional details")
+    use_candidate_loglikelihood = parse_candidate_mode(additional=eval_lib_additional)
     evaluation_results: c.Sequence[dict] = config.get("evaluation_results", [])
 
     model = model_info.get("name", "")
     model_additional = model_info.get("additional_details", {})
     inference_engine = model_info.get("inference_engine") or {}
-    eval_lib_additional = eval_library.get("additional_details", {})
 
     if evaluation_results:
         dataset = evaluation_results[0].get("source_data", {}).get("dataset_name", "")
@@ -127,6 +142,7 @@ def benchmark_result_from_eee_dict(config: dict) -> "BenchmarkResult":
         use_bits_per_character=parse_optional_bool(
             eval_lib_additional.get("use_bits_per_character")
         ),
+        use_candidate_loglikelihood=use_candidate_loglikelihood,
         euroeval_version=parse_optional_str(
             None
             if eval_library.get("version") == "unknown"
@@ -154,6 +170,26 @@ def benchmark_result_from_eee_dict(config: dict) -> "BenchmarkResult":
         release_date=release_date,
         contamination_canary_evidence=canary_evidence,
     )
+
+
+def parse_candidate_mode(additional: dict) -> bool:
+    """Parse the EEE candidate scoring flag without coercing malformed values.
+
+    Args:
+        additional: EEE evaluation library additional details.
+
+    Returns:
+        The scoring mode, defaulting to false only when the field is absent.
+
+    Raises:
+        ValueError: If the flag is neither a boolean nor a boolean string.
+    """
+    value = additional.get("use_candidate_loglikelihood", False)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.lower() in {"true", "false"}:
+        return value.lower() == "true"
+    raise ValueError("Invalid candidate log-likelihood metadata")
 
 
 def parse_optional_bool(value: str | bool | None) -> bool | None:
@@ -354,6 +390,8 @@ def benchmark_result_to_eee_dict(result: "BenchmarkResult") -> dict:
         "laya_version": result.laya_version or None,
         "raw_results": json.dumps(raw_results, ensure_ascii=False),
     }
+    if result.use_candidate_loglikelihood:
+        eval_lib_additional_details["use_candidate_loglikelihood"] = "true"
     if result.contamination_canary_evidence is not None:
         eval_lib_additional_details["contamination_canary_evidence"] = json.dumps(
             result.contamination_canary_evidence,

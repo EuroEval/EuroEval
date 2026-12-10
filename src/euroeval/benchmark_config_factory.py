@@ -8,6 +8,7 @@ from pathlib import Path
 
 import torch
 
+from .candidate_loglikelihood import CANDIDATE_TASK_GROUPS
 from .closest_match import get_closest_match
 from .data_models import BenchmarkConfig, BenchmarkConfigParams, DatasetConfig, Task
 from .dataset_configs import get_all_dataset_configs
@@ -37,6 +38,9 @@ def build_benchmark_config(
 
     Returns:
         The benchmark configuration.
+
+    Raises:
+        ValueError: If candidate scoring is requested for incompatible datasets.
     """
     language_codes = get_correct_language_codes(
         language_codes=benchmark_config_params.language
@@ -46,19 +50,8 @@ def build_benchmark_config(
         default_language_codes=language_codes,
     )
 
-    dataset_configs = prepare_dataset_configs(
-        task=benchmark_config_params.task,
-        dataset=benchmark_config_params.dataset,
-        languages=languages,
-        custom_datasets_file=benchmark_config_params.custom_datasets_file,
-        api_key=benchmark_config_params.api_key,
-        cache_dir=Path(benchmark_config_params.cache_dir),
-        trust_remote_code=benchmark_config_params.trust_remote_code,
-        run_with_cli=benchmark_config_params.run_with_cli,
-    )
-
-    return BenchmarkConfig(
-        datasets=dataset_configs,
+    config = BenchmarkConfig(
+        datasets=[],
         languages=languages,
         finetuning_batch_size=benchmark_config_params.finetuning_batch_size,
         raise_errors=benchmark_config_params.raise_errors,
@@ -84,6 +77,7 @@ def build_benchmark_config(
         attention_backend=benchmark_config_params.attention_backend,
         generative_type=benchmark_config_params.generative_type,
         use_bits_per_character=benchmark_config_params.use_bits_per_character,
+        use_candidate_loglikelihood=benchmark_config_params.use_candidate_loglikelihood,
         served_model=benchmark_config_params.served_model,
         tokenizer=benchmark_config_params.tokenizer,
         debug=benchmark_config_params.debug,
@@ -94,6 +88,40 @@ def build_benchmark_config(
         vocabulary_size=benchmark_config_params.vocabulary_size,
         num_parameters=benchmark_config_params.num_parameters,
     )
+
+    dataset_configs = prepare_dataset_configs(
+        task=benchmark_config_params.task,
+        dataset=benchmark_config_params.dataset,
+        languages=languages,
+        custom_datasets_file=benchmark_config_params.custom_datasets_file,
+        api_key=benchmark_config_params.api_key,
+        cache_dir=Path(benchmark_config_params.cache_dir),
+        trust_remote_code=benchmark_config_params.trust_remote_code,
+        run_with_cli=benchmark_config_params.run_with_cli,
+    )
+
+    if benchmark_config_params.use_candidate_loglikelihood:
+        ineligible = [
+            config.name
+            for config in dataset_configs
+            if config.task.task_group not in CANDIDATE_TASK_GROUPS
+            and config.task != CONTAMINATION_DETECTION
+        ]
+        if ineligible:
+            if (
+                benchmark_config_params.task is not None
+                or benchmark_config_params.dataset is not None
+            ):
+                raise ValueError(
+                    "Candidate log-likelihood supports sequence and multiple-choice "
+                    "classification only; unsupported datasets: "
+                    + ", ".join(ineligible)
+                )
+            dataset_configs = [
+                config for config in dataset_configs if config.name not in ineligible
+            ]
+    config.datasets = dataset_configs
+    return config
 
 
 def prepare_dataset_configs(

@@ -416,6 +416,19 @@ class BenchmarkModule(ABC):
         """
         ...
 
+    def score_candidates(self, inputs: dict) -> "GenerativeModelOutput":
+        """Score complete candidate continuations of each input prompt.
+
+        Args:
+            inputs: Text prompts with ordered canonical labels and continuations.
+
+        Raises:
+            InvalidBenchmark: If this module does not support candidate scoring.
+        """
+        raise InvalidBenchmark(
+            "Candidate log-likelihood requires native vLLM inference"
+        )
+
     @property
     @abstractmethod
     def trainer_class(self) -> t.Type["Trainer"]:
@@ -679,6 +692,7 @@ def _prepare_dataset_helper(
             always_populate_text_field=always_populate_text_field,
             tokeniser=tokeniser,
             use_bits_per_character=benchmark_config.use_bits_per_character,
+            use_candidate_loglikelihood=benchmark_config.use_candidate_loglikelihood,
             classification_output_key=classification_output_key,
         ),
         batched=True,

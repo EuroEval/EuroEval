@@ -11,7 +11,7 @@ from .backup import backup_results
 from .bucket_sync import download_missing_bucket_files
 from .constants import NEW_RESULTS_PATH, RESULTS_DIR
 from .contamination_canary import is_canary_record
-from .eee_validation import is_eee_record
+from .eee_validation import has_public_scoring_mode, is_eee_record
 from .jsonl_io import load_records_from_jsonl_files, load_records_from_result_tree
 from .progress import action_progress
 from .result_identity import dedup_newer_record, identity_from_eee_record
@@ -95,6 +95,10 @@ def load_raw_results(
 
     if NEW_RESULTS_PATH.exists():
         new_records = load_records_from_jsonl_files(paths=[NEW_RESULTS_PATH])
+        if any(not has_public_scoring_mode(record=record) for record in new_records):
+            raise ValueError(
+                f"Candidate log-likelihood results are ineligible: {NEW_RESULTS_PATH}."
+            )
         logger.info(f"Loaded {len(new_records):,} new results from staging file.")
         records.extend(new_records)
 

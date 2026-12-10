@@ -789,6 +789,61 @@ class TestIsBetterMetadata:
         )
 
 
+def test_candidate_loglikelihood_cannot_supply_scores_or_metadata() -> None:
+    """Keep the default score and model metadata when research records overlap."""
+
+    def make_record(model: str, score: float, parameters: int, candidate: bool) -> dict:
+        """Build a result for the same task and split in either protocol.
+
+        Args:
+            model: Model whose score was measured.
+            score: Value of the primary metric.
+            parameters: Model metadata attached to the record.
+            candidate: Whether the result used candidate scoring.
+
+        Returns:
+            An EEE result with scores and usable model metadata.
+        """
+        return {
+            "model_info": {
+                "id": model,
+                "name": model,
+                "additional_details": {
+                    "num_model_parameters": parameters,
+                    "model_url": f"https://huggingface.co/{model}",
+                },
+            },
+            "eval_library": {
+                "version": "18.6.0",
+                "additional_details": {
+                    "dataset": "angry-tweets",
+                    "task": "sentiment-classification",
+                    "few_shot": True,
+                    "validation_split": False,
+                    "raw_results": [{"mcc": score}],
+                    "use_candidate_loglikelihood": candidate,
+                },
+            },
+            "evaluation_results": [
+                {"evaluation_name": "test_mcc", "score_details": {"score": score}}
+            ],
+        }
+
+    records = [
+        make_record(model="test/model", score=90, parameters=20, candidate=True),
+        make_record(model="test/model", score=30, parameters=10, candidate=False),
+        make_record(
+            model="test/research-only", score=80, parameters=50, candidate=True
+        ),
+    ]
+    grouped = group_results_by_model(results=records)
+    assert set(grouped) == {"test/model"}
+    assert grouped["test/model"]["angry-tweets"][0][1] == 30
+    metadata = extract_model_metadata(results=records)
+    assert set(metadata) == {"test/model"}
+    assert metadata["test/model"]["parameters"] == 10
+
+
 def test_explicit_zero_shot_classifier_metadata_survives_stale_records() -> None:
     """Use the EEE model type even when an older result lacks it."""
     enriched = {

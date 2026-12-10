@@ -42,6 +42,7 @@ LOCAL_MODELS_REQUIRED_FILES = ["config.json", "adapter_config.json"]
 MAX_VLLM_LOGPROBS = 20
 BPC_LOGPROBS = 1  # Only need logprob of actual token for BPC scoring
 MAX_LITELLM_LOGPROBS = 8
+PROMPT_LOGPROB_GENERATION_TOKENS = 1
 
 # We make sure to remove these metric attributes after each iteration, to avoid memory
 # leaks

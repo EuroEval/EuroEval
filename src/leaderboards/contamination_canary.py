@@ -27,6 +27,7 @@ from euroeval.canary_evidence import (
     normalise_completion,
 )
 
+from .eee_validation import has_public_scoring_mode
 from .records import strip_anchor
 
 logger = logging.getLogger(__name__)
@@ -82,7 +83,9 @@ def filter_leaderboard_records(
     excluded = set(excluded_models)
     visible: list[dict[str, object]] = []
     for record in records:
-        if is_canary_record(record=record):
+        if not has_public_scoring_mode(record=record) or is_canary_record(
+            record=record
+        ):
             continue
         if excluded and (stored_id := _record_model_id(record=record)) is not None:
             model_id = strip_anchor(model_id=stored_id)
@@ -456,8 +459,9 @@ def partition_canary_records(
     ordinary: list[dict[str, object]] = []
     canaries: list[dict[str, object]] = []
     for record in records:
-        target = canaries if is_canary_record(record=record) else ordinary
-        target.append(record)
+        if has_public_scoring_mode(record=record):
+            target = canaries if is_canary_record(record=record) else ordinary
+            target.append(record)
     return ordinary, canaries
 
 
