@@ -48,6 +48,7 @@ def test_cli_param_names(cli_params: dict[str | None, ParamType]) -> None:
         "generative_type",
         "custom_datasets_file",
         "use_bits_per_character",
+        "use_candidate_loglikelihood",
         "download_only",
         "debug",
         "max_context_length",
