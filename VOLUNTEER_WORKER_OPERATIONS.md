@@ -1088,6 +1088,18 @@ do not make the root writable or `/tmp` executable to hide a cache failure.
 
 ### Local image deployment
 
+Always update and promote the deployed volunteer image when deploying changes to
+EuroEval, the worker, its dependencies, or its image build configuration. A successful
+image workflow only publishes a candidate: it does not update the production broker
+or move `latest`. Deployment is incomplete until both advertise the selected image.
+Do not skip promotion just because `VOLUNTEER_WORKER_VERSION` is unchanged.
+Production deployment still requires explicit user permission.
+
+The production broker runs on Sparkie at `https://api.euroeval.com`, separately from
+the Cloudflare Pages website. The Vercel setup instructions elsewhere in this guide
+are historical; changing Vercel variables or running `make frontend` does not update
+the deployed broker's worker image.
+
 Select the combined image digest from the image workflow summary. Read its worker
 version with `docker run --rm IMAGE --version`. Read the installed EuroEval version
 without running a benchmark:
@@ -1100,34 +1112,46 @@ docker run --rm --entrypoint python IMAGE -c \
 Both Production image variables must use the same combined index digest, not an
 architecture child digest.
 
-Using the existing local Vercel and GHCR logins, update only these public Production
-configuration values. Leave credentials and unrelated configuration untouched:
+Using the existing production access, update only these public values in the deployed
+API container's environment:
+
+- `VOLUNTEER_WORKER_IMAGE_DIGEST`: the selected combined index digest.
+- `VOLUNTEER_WORKER_IMAGE_DIGEST_ARM64`: the same combined index digest.
+- `VOLUNTEER_WORKER_VERSION`: the worker version read from that image.
+- `EUROEVAL_VERSION`: the installed package version, normalised using PEP 440
+  (`18.6.0.dev` is equivalent to `18.6.0.dev0`).
+
+Inspect the current container before changing it. Preserve its API image, credentials,
+unrelated environment values, network bindings, resource limits, restart policy and
+other runtime settings. Do not print secrets or edit `.env`. Recreate the API container
+with the updated environment; retain the old container and image digest for rollback.
+Align the deployed scope policy with the advertised EuroEval version.
+
+Verify the public release metadata for both architectures before promoting `latest`:
 
 ```sh
-(
-set -eu
-DIGEST=sha256:REPLACE_WITH_COMBINED_IMAGE_DIGEST
-WORKER_VERSION=REPLACE_WITH_WORKER_VERSION
-EUROEVAL_VERSION=REPLACE_WITH_EUROEVAL_VERSION
-printf '%s' "$DIGEST" | vercel env add VOLUNTEER_WORKER_IMAGE_DIGEST production \
-  --force --yes --type config
-printf '%s' "$DIGEST" | vercel env add VOLUNTEER_WORKER_IMAGE_DIGEST_ARM64 production \
-  --force --yes --type config
-printf '%s' "$WORKER_VERSION" | vercel env add VOLUNTEER_WORKER_VERSION production \
-  --force --yes --type config
-printf '%s' "$EUROEVAL_VERSION" | vercel env add EUROEVAL_VERSION production \
-  --force --yes --type config
-make frontend && docker buildx imagetools create \
-  --tag ghcr.io/euroeval/euroeval-worker:latest \
-  "ghcr.io/euroeval/euroeval-worker@$DIGEST"
-)
+curl --fail --silent --show-error \
+  'https://api.euroeval.com/api/worker/release-info?architecture=amd64'
+curl --fail --silent --show-error \
+  'https://api.euroeval.com/api/worker/release-info?architecture=arm64'
 ```
 
-The normal local build refreshes Production configuration, generates matching scope
-policies, and restores tracked policy bytes afterward. It uses existing local CSVs;
-CI does not transport leaderboard data. Deployment does not require GitHub release
-records, CI-success observations, source-head approval, receipts, or a release journal.
-The commands stop on ordinary deployment failure rather than promoting `latest`.
+Both responses must contain the selected digest and matching package/worker versions.
+Repeat the safe route probes against `https://api.euroeval.com/api/worker`. On failure,
+restore the previous container configuration; do not promote `latest`.
+
+Only after those checks succeed, promote the same immutable index and inspect it:
+
+```sh
+DIGEST=sha256:REPLACE_WITH_COMBINED_IMAGE_DIGEST
+docker buildx imagetools create \
+  --tag ghcr.io/euroeval/euroeval-worker:latest \
+  "ghcr.io/euroeval/euroeval-worker@$DIGEST" && \
+  docker buildx imagetools inspect ghcr.io/euroeval/euroeval-worker:latest
+```
+
+Confirm `latest` resolves to the same digest and includes both `linux/amd64` and
+`linux/arm64`. A published candidate alone is not a completed rollout.
 
 Volunteers continue to discover the configured image through
 `/api/worker/release-info`; they do not consume GitHub releases. Runtime version
@@ -1143,11 +1167,14 @@ volunteer review decisions are unchanged.
 - Update the worker package/image and `VOLUNTEER_WORKER_VERSION` independently when the
   worker protocol changes (the current worker version is `1.0.0`).
 - Run the API tests (`pnpm run test:api`) and the relevant Python tests/checks.
-- Build both native images and select their combined image digest.
-- Update Production configuration and deploy locally before updating `latest`.
-- Update both image variables to the selected multi-platform index, align versions and
-  policies, verify Vercel public/sensitive types, deploy, and repeat readiness and safe
-  route probes. Confirm the production alias actually serves the new deployment.
+- Always build and promote an updated volunteer image for deployed EuroEval, worker,
+  dependency or image-build changes, even when the worker version has not changed.
+- Follow [local image deployment](#local-image-deployment): select the combined native
+  image digest, update both production API image variables, align versions and policy,
+  and recreate the broker container before updating `latest`.
+- Verify both public release-info responses, safe route probes and the `latest`
+  multi-platform digest. Do not report deployment complete while any still uses the
+  previous image.
 - Keep the old image digest available for rollback, but do not leave the broker
   configured with an unpromoted or mutable reference.
 
