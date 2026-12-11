@@ -21,7 +21,6 @@ from redis.asyncio import Redis
 from . import progress
 from .auth import authenticate, enforce_rate_limit
 from .canary import reserve_canary
-from .coverage import narrow_coverage
 from .dependencies import (
     PROTOCOL_VERSION,
     get_http,
@@ -50,7 +49,6 @@ from .markers import (
 )
 from .model import ResolvedModel, model_may_fit, resolve_model
 from .ownership import recover_expired_ownership
-from .policy import expected_scope
 from .state import (
     IssueMutex,
     acquire_renewable_issue_mutex,
@@ -125,7 +123,6 @@ async def claim(request: Request) -> JSONResponse:
             "selected_gpu_uuid",
             "model_type",
             "model_metadata",
-            "expected_scope",
             "contamination_canary",
         )
         return JSONResponse(
@@ -783,37 +780,17 @@ class _Claim:
             selected=selected_languages(body=snapshot["body"]), marker=current
         ):
             return None
-        try:
-            trusted = expected_scope(
-                euroeval_version=self.euroeval_version,
-                model_type=model["model_type"],
-                language=language,
-            )
-        except HTTPException as error:
-            if error.status_code == 422:
-                return None
-            raise
-        coverage = await narrow_coverage(
-            http=self.http,
-            scope=trusted,
-            model_id=model["id"],
-            revision=model["revision"],
-            requested_version=self.euroeval_version,
-        )
-        if not coverage["allowed_identity_suffix_sets"]:
-            return None
-        revision_required = "canonical_coverage_v1" in self.capabilities
-        if coverage["covered_identity_suffixes"] and not revision_required:
+        if "runtime_plan_v1" not in self.capabilities:
             raise HTTPException(
                 status_code=426,
                 detail={
                     "error": (
-                        "Worker update required for canonical "
-                        "coverage; update the worker image and retry."
+                        "Worker update required; update the worker image and retry."
                     ),
                     "code": "worker_update_required",
                 },
             )
+        revision_required = True
         lease: Lease = {
             "issue_number": snapshot["number"],
             "language": language,
@@ -840,20 +817,6 @@ class _Claim:
             "contamination_canary": t.cast(
                 dict[str, object], reserve_canary(model_type=model["model_type"])
             ),
-            "expected_scope": {
-                "policy_version": trusted["policy_version"],
-                "language_group": trusted["language_group"],
-                "allowed_identity_suffix_sets": coverage[
-                    "allowed_identity_suffix_sets"
-                ],
-                "original_identity_suffix_sets": coverage[
-                    "original_identity_suffix_sets"
-                ],
-                "covered_identity_suffixes": coverage["covered_identity_suffixes"],
-                "covered_records": coverage["covered_records"],
-                "task_groups": trusted["task_groups"][:],
-                "warnings": trusted["warnings"][:],
-            },
         }
         return snapshot, current, lease
 
