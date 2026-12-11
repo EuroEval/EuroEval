@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import math
 
 import pytest
 
+from leaderboards.eee_validation import is_eee_record
+from leaderboards.record_fields import get_raw_results
 from leaderboards.score_extraction import (
     _is_better_metadata,
     extract_model_metadata,
+    get_scored_count,
     group_results_by_model,
 )
 from leaderboards.task_metadata import task_metric_names
@@ -420,6 +424,67 @@ class TestExtractModelMetadata:
 
 class TestGroupResultsByModel:
     """Tests for the `group_results_by_model` function."""
+
+    @pytest.mark.parametrize(
+        "raw_results",
+        [None, 42, {}, "null", "true", "42", '{"test_mcc": 0.5}', '"text"', "["],
+    )
+    def test_non_list_raw_results_are_unavailable(self, raw_results: object) -> None:
+        """Ignore malformed iteration containers without a score or denominator.
+
+        Args:
+            raw_results: Value stored in the EEE iteration field.
+        """
+        record = self._record_with_raw_results(raw_results=raw_results)
+        assert is_eee_record(record=record)
+        assert get_raw_results(record=record) is None
+        assert group_results_by_model(results=[record]) == {}
+        assert get_scored_count(record=record, dataset="angry-tweets") is None
+
+    @pytest.mark.parametrize("serialized", [False, True])
+    def test_raw_result_lists_keep_existing_iteration_handling(
+        self, serialized: bool
+    ) -> None:
+        """Group and count both representations of a raw result list.
+
+        Args:
+            serialized: Whether to encode the list as stored JSON text.
+        """
+        raw_results = [{"test_mcc": 0.5}, "invalid iteration"]
+        record = self._record_with_raw_results(
+            raw_results=json.dumps(raw_results) if serialized else raw_results
+        )
+        assert is_eee_record(record=record)
+        assert get_raw_results(record=record) == raw_results
+        scores = group_results_by_model(results=[record])["org/model"]["angry-tweets"]
+        assert scores[0][0] == [50.0]
+        assert scores[0][1] == 62.0
+        assert get_scored_count(record=record, dataset="angry-tweets") == 4096
+
+    @staticmethod
+    def _record_with_raw_results(raw_results: object) -> dict[str, object]:
+        """Build a leaderboard result record with the supplied iteration field.
+
+        Args:
+            raw_results: Unparsed value to store in the raw results field.
+
+        Returns:
+            A minimal EEE record for AngryTweets.
+        """
+        return {
+            "schema_version": "1.0",
+            "model_info": {"name": "org/model"},
+            "eval_library": {
+                "additional_details": {
+                    "dataset": "angry-tweets",
+                    "task": "sentiment-classification",
+                    "raw_results": raw_results,
+                }
+            },
+            "evaluation_results": [
+                {"evaluation_name": "test_mcc", "score_details": {"score": 62.0}}
+            ],
+        }
 
     @pytest.mark.parametrize(
         ("dataset", "raw_scores", "expected_mean", "expected_std"),

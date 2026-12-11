@@ -133,7 +133,7 @@ def get_num_failed_instances(record: dict) -> int | None:
     return None
 
 
-def get_raw_results(record: dict) -> list[dict] | None:
+def get_raw_results(record: dict) -> list[object] | None:
     """Get the raw per-iteration results from an EEE record.
 
     The raw results live in ``eval_library.additional_details.raw_results`` as a
@@ -144,13 +144,13 @@ def get_raw_results(record: dict) -> list[dict] | None:
             A result record in EEE format.
 
     Returns:
-        The raw results as a list of dicts, or None if absent or unparseable.
+        The raw result entries, or None if absent or not a decodable list.
     """
     additional = record.get("eval_library", {}).get("additional_details", {})
     raw = additional.get("raw_results")
     if isinstance(raw, str):
         try:
-            return json.loads(raw)
+            raw = json.loads(raw)
         except json.JSONDecodeError:
             return None
     if isinstance(raw, list):
