@@ -1,8 +1,8 @@
-# ADR 0010: Recheck covered runtime plans during queue discovery
+# ADR 0011: Recheck covered runtime plans during queue discovery
 
 - Status: Accepted
 - Date: 2026-12-11
-- Extends: [ADR 0009](0009-volunteer-runtime-plans.md)
+- Extends: [ADR 0010](0010-volunteer-runtime-plans.md)
 
 ## Context
 

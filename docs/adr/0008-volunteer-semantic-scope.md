@@ -2,7 +2,7 @@
 
 - Status: Superseded
 - Date: 2026-12-11
-- Superseded by: [ADR 0009](0009-volunteer-runtime-plans.md)
+- Superseded by: [ADR 0010](0010-volunteer-runtime-plans.md)
 
 ## Context
 

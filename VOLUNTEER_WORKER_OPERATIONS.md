@@ -354,7 +354,7 @@ attestation or plan selection keys.
 Completeness is checked against the frozen runtime plan and verified canonical
 coverage, not an independently maintained dataset list. Ownership, revision, language,
 record identity, canary and immutable-byte validation remain required. See
-[ADR 0009](docs/adr/0009-volunteer-runtime-plans.md) for the trust boundary.
+[ADR 0010](docs/adr/0010-volunteer-runtime-plans.md) for the trust boundary.
 
 This change authorises no production deployment. Coordinate API, worker image and
 review-tool rollout separately with explicit production approval; account for active

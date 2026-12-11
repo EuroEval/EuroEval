@@ -1,4 +1,4 @@
-# ADR 0009: Use worker runtime plans for volunteer completeness
+# ADR 0010: Use worker runtime plans for volunteer completeness
 
 - Status: Accepted
 - Date: 2026-12-11
