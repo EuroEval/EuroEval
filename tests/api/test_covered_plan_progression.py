@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 
 import httpx
 import pytest
+from conftest import AppGrantProvider
 from redis.asyncio import Redis
 
 from euroeval_api.app import create_app
@@ -19,6 +19,7 @@ from euroeval_api.markers import parse_volunteer_marker
 async def test_verified_canonical_plan_advances_then_invalidates(
     native_redis_client: Redis,
     valid_app_configuration: None,
+    app_grant_provider: AppGrantProvider,
     monkeypatch: pytest.MonkeyPatch,
     invalidation: str,
 ) -> None:
@@ -27,6 +28,7 @@ async def test_verified_canonical_plan_advances_then_invalidates(
     Args:
         native_redis_client: Disposable real Redis instance.
         valid_app_configuration: Synthetic complete GitHub App settings.
+        app_grant_provider: Stateful installation and retained user authority.
         monkeypatch: Isolated provider configuration.
         invalidation: Remove canonical evidence or change runtime provenance.
     """
@@ -35,10 +37,8 @@ async def test_verified_canonical_plan_advances_then_invalidates(
     monkeypatch.setenv("EUROEVAL_VERSION", "99.0.0")
     monkeypatch.delenv("HF_STAGING_BUCKET", raising=False)
     credential = "covered-plan-worker"
-    await native_redis_client.set(
-        name="euroeval:worker:credential:"
-        + hashlib.sha256(credential.encode()).hexdigest(),
-        value=json.dumps({"contributor": "Alice", "grant_mode": "app"}),
+    await app_grant_provider.retain(
+        redis=native_redis_client, credential=credential, contributor="Alice"
     )
     issue = {
         "number": 42,
@@ -73,9 +73,6 @@ async def test_verified_canonical_plan_advances_then_invalidates(
 
         Returns:
             Fresh issue state, safe model metadata, or current canonical bytes.
-
-        Raises:
-            AssertionError: If unexpected staging or provider work is attempted.
         """
         path = request.url.path
         if path == "/repos/EuroEval/EuroEval/issues":
@@ -122,7 +119,7 @@ async def test_verified_canonical_plan_advances_then_invalidates(
                 if record is None
                 else httpx.Response(200, json=record)
             )
-        raise AssertionError(f"Unexpected provider operation: {request.method} {path}")
+        return app_grant_provider(request)
 
     claim_fields = {
         "protocol_version": PROTOCOL_VERSION,

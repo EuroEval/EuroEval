@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import httpx
 import pytest
+from conftest import AppGrantProvider
 from huggingface_hub import HfApi
 from redis.asyncio import Redis
 
@@ -110,6 +111,7 @@ class RuntimeWorker:
 async def runtime_worker(
     native_redis_client: Redis,
     valid_app_configuration: None,
+    app_grant_provider: AppGrantProvider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> t.AsyncIterator[RuntimeWorker]:
     """Provide a legacy lease whose old validation-only scope is no longer binding.
@@ -117,6 +119,7 @@ async def runtime_worker(
     Args:
         native_redis_client: Disposable real Redis instance.
         valid_app_configuration: Complete synthetic GitHub App settings.
+        app_grant_provider: Stateful installation and retained user authority.
         monkeypatch: Isolated provider configuration and official upload adapter.
 
     Yields:
@@ -127,10 +130,8 @@ async def runtime_worker(
     monkeypatch.setenv("HF_STAGING_BUCKET", "runtime/staging")
     monkeypatch.setenv("HF_TOKEN", "runtime-hf")
     credential = "runtime-worker"
-    await native_redis_client.set(
-        name="euroeval:worker:credential:"
-        + hashlib.sha256(credential.encode()).hexdigest(),
-        value=json.dumps({"contributor": "Alice", "grant_mode": "app"}),
+    await app_grant_provider.retain(
+        redis=native_redis_client, credential=credential, contributor="Alice"
     )
     lease = Lease(
         lease_id="runtime-lease",
@@ -217,6 +218,10 @@ async def runtime_worker(
         Returns:
             Current issue, canonical record or absent staging evidence.
         """
+        if request.url.host == "api.github.com" and not request.url.path.startswith(
+            "/repos/"
+        ):
+            return app_grant_provider(request)
         if request.url.path == "/repos/EuroEval/EuroEval/issues/42":
             if request.method == "PATCH":
                 issue["body"] = json.loads(request.content)["body"]
