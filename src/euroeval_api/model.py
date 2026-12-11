@@ -13,7 +13,8 @@ import httpx
 from fastapi import HTTPException
 
 from .dependencies import fetch_with_retry
-from .policy import ModelType
+
+ModelType = t.Literal["encoder", "generative"]
 
 
 class ModelMetadataEvidence(t.TypedDict):
