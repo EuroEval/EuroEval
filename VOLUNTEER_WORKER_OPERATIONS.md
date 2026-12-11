@@ -1088,75 +1088,49 @@ do not make the root writable or `/tmp` executable to hide a cache failure.
 
 ### Local image deployment
 
-Always update and promote the deployed volunteer image when deploying changes to
-EuroEval, the worker, its dependencies, or its image build configuration. A successful
-image workflow only publishes a candidate: it does not update the production broker
-or move `latest`. Deployment is incomplete until both advertise the selected image.
-Do not skip promotion just because `VOLUNTEER_WORKER_VERSION` is unchanged.
-Production deployment still requires explicit user permission.
+The Sparkie API and Redis are operated through the fixed Compose project. Deployment
+requires a private override at
+`~/.config/euroeval/api-compose/runtime.compose.json`, owned by the operator and mode
+`0600`. The orchestrator creates it from inspected runtime values; never print secret
+values or place them in shell history. It is a valid Compose JSON override with an
+`x-runtime` object containing these string keys:
 
-The production broker runs on Sparkie at `https://api.euroeval.com`, separately from
-the Cloudflare Pages website. The Vercel setup instructions elsewhere in this guide
-are historical; changing Vercel variables or running `make frontend` does not update
-the deployed broker's worker image.
+- `API_IMAGE`, `API_REDIS_IMAGE`: immutable `sha256:<64 lowercase hex>` image IDs.
+- `API_REDIS_PASSWORD`, `API_REDIS_URL`: Redis password and authenticated connection URL.
+- `API_FORWARDED_ALLOW_IPS`: explicit trusted proxy CIDR, never `*`.
+- `API_EGRESS_SUBNET`, `API_EGRESS_GATEWAY`: preflighted Docker bridge settings.
 
-Select the combined image digest from the image workflow summary. Read its worker
-version with `docker run --rm IMAGE --version`. Read the installed EuroEval version
-without running a benchmark:
+JSON Compose interpolation treats `$` specially. Escape literal dollar signs in values
+as `$$` so Compose passes the intended values to containers. The Redis config remains
+at `/home/saattrupdan/.config/euroeval/redis-native/redis.conf` and supplies the same
+password through `requirepass`. Keep it mode-restricted and never display it.
 
-```sh
-docker run --rm --entrypoint python IMAGE -c \
-  'from importlib.metadata import version; print(version("euroeval"))'
-```
-
-Both Production image variables must use the same combined index digest, not an
-architecture child digest.
-
-Using the existing production access, update only these public values in the deployed
-API container's environment:
-
-- `VOLUNTEER_WORKER_IMAGE_DIGEST`: the selected combined index digest.
-- `VOLUNTEER_WORKER_IMAGE_DIGEST_ARM64`: the same combined index digest.
-- `VOLUNTEER_WORKER_VERSION`: the worker version read from that image.
-- `EUROEVAL_VERSION`: the installed package version, normalised using PEP 440
-  (`18.6.0.dev` is equivalent to `18.6.0.dev0`).
-
-Inspect the current container before changing it. Preserve its API image, credentials,
-unrelated environment values, network bindings, resource limits, restart policy and
-other runtime settings. Do not print secrets or edit `.env`. Recreate the API container
-with the updated environment; retain the old container and image digest for rollback.
-Align the deployed scope policy with the advertised EuroEval version.
-
-Verify the public release metadata for both architectures before promoting `latest`:
+Use only these fixed wrapper commands from the repository root:
 
 ```sh
-curl --fail --silent --show-error \
-  'https://api.euroeval.com/api/worker/release-info?architecture=amd64'
-curl --fail --silent --show-error \
-  'https://api.euroeval.com/api/worker/release-info?architecture=arm64'
+uv run python src/scripts/api_compose.py validate
+uv run python src/scripts/api_compose.py up redis
+uv run python src/scripts/api_compose.py up api
+uv run python src/scripts/api_compose.py status
+uv run python src/scripts/api_compose.py stop api
 ```
 
-Both responses must contain the selected digest and matching package/worker versions.
-Repeat the safe route probes against `https://api.euroeval.com/api/worker`. On failure,
-restore the previous container configuration; do not promote `latest`.
+`up api` also enforces Redis health before starting. `--force-recreate` is available on
+`up` for deliberate verification or configuration changes. The wrapper always loads
+both Compose files, uses `/dev/null` as its env file, and rejects unsafe runtime
+permissions. It suppresses failed Compose output because it may contain credentials.
+Do not use `docker compose down`, remove the external `euroeval-redis-data` volume, or
+start another Redis writer. Redis startup is refused when another running container
+mounts that volume.
 
-Only after those checks succeed, promote the same immutable index and inspect it:
-
-```sh
-DIGEST=sha256:REPLACE_WITH_COMBINED_IMAGE_DIGEST
-docker buildx imagetools create \
-  --tag ghcr.io/euroeval/euroeval-worker:latest \
-  "ghcr.io/euroeval/euroeval-worker@$DIGEST" && \
-  docker buildx imagetools inspect ghcr.io/euroeval/euroeval-worker:latest
-```
-
-Confirm `latest` resolves to the same digest and includes both `linux/amd64` and
-`linux/arm64`. A published candidate alone is not a completed rollout.
-
-Volunteers continue to discover the configured image through
-`/api/worker/release-info`; they do not consume GitHub releases. Runtime version
-matching, authentication, private dataset access, result validation, and explicit
-volunteer review decisions are unchanged.
+For a routine release, obtain the new API image ID and the existing Redis image ID from
+trusted inspection, then have the orchestrator atomically update the private override
+without printing its contents. Preserve the Redis password, trusted forwarded-IP range,
+and preflighted network values. Run `validate`, then `up api --force-recreate`, and
+inspect `status` plus the loopback API health externally. For a failed cutover, stop the
+new API and retain the prior API and Redis containers and their image IDs; ensure
+automatic restart is disabled for stopped originals and do not start a second Redis
+writer against the shared volume. Roll back only after coordinating the single writer.
 
 ## Ongoing maintenance and monitoring
 

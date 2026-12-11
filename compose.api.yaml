@@ -1,0 +1,62 @@
+services:
+  redis:
+    image: ${API_REDIS_IMAGE:?use api_compose.py}
+    pull_policy: never
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    user: "1000:1000"
+    restart: unless-stopped
+    mem_limit: 1g
+    cpus: 1
+    volumes:
+      - euroeval-redis-data:/data
+      - /home/saattrupdan/.config/euroeval/redis-native/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    networks:
+      state:
+        aliases:
+          - euroeval-redis
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(awk '$$1 == \"requirepass\" {print $$2; exit}' /usr/local/etc/redis/redis.conf) redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  api:
+    image: ${API_IMAGE:?use api_compose.py}
+    pull_policy: never
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 2
+    ports:
+      - "127.0.0.1:3002:3000"
+    environment:
+      REDIS_URL: ${API_REDIS_URL:?use api_compose.py}
+      FORWARDED_ALLOW_IPS: ${API_FORWARDED_ALLOW_IPS:?use api_compose.py}
+    networks:
+      - state
+      - egress
+    depends_on:
+      redis:
+        condition: service_healthy
+        restart: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; from redis import Redis; Redis.from_url(os.environ['REDIS_URL']).ping(); r=urllib.request.urlopen('http://127.0.0.1:3000/api/worker/release-info?architecture=amd64'); assert r.status == 200"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+networks:
+  state:
+    internal: true
+  egress:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: euroeval-api-egress
+    ipam:
+      config:
+        - subnet: ${API_EGRESS_SUBNET:?use api_compose.py}
+          gateway: ${API_EGRESS_GATEWAY:?use api_compose.py}
+    gw_priority: 1
+
+volumes:
+  euroeval-redis-data:
+    external: true
