@@ -1100,7 +1100,9 @@ async def test_rotation_survives_verification_failure(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("outcome", ["lost", "cancelled", "malformed"])
+@pytest.mark.parametrize(
+    "outcome", ["lost", "cancelled", "malformed", "malformed-error"]
+)
 async def test_uncertain_refresh_is_not_replayed(
     grants: UserGrants, github: GitHub, native_redis_client: Redis, outcome: str
 ) -> None:
@@ -1133,6 +1135,8 @@ async def test_uncertain_refresh_is_not_replayed(
                 raise httpx.ReadError("Refresh response lost", request=request)
             if outcome == "cancelled":
                 raise asyncio.CancelledError()
+            if outcome == "malformed-error":
+                return httpx.Response(200, json={"error": []})
             return httpx.Response(200, json={"access_token": "access.rotated"})
         return response
 

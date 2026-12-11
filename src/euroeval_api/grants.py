@@ -366,6 +366,10 @@ class UserGrants:
                 data = response.json()
                 oauth_error = data.get("error") if isinstance(data, dict) else None
                 if oauth_error is not None and response.is_success:
+                    if not isinstance(oauth_error, str) or not oauth_error:
+                        raise HTTPException(
+                            503, "GitHub user authority could not be renewed."
+                        )
                     await self._save_fenced_grant(
                         identity=identity,
                         config=config,
