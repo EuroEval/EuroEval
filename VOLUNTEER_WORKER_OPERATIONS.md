@@ -1095,21 +1095,25 @@ requires a private override at
 values or place them in shell history. Its `x-runtime` object contains only public
 settings: immutable `API_IMAGE` and `API_REDIS_IMAGE` IDs, plus `API_EGRESS_SUBNET`,
 `API_EGRESS_GATEWAY`, and the exact gateway address in `API_FORWARDED_ALLOW_IPS`.
-The authenticated `REDIS_URL` is private and is taken from the complete existing API
-container environment by the orchestrator, never from this file or `.env`. The Redis
-config remains at `/home/saattrupdan/.config/euroeval/redis-native/redis.conf`; keep it
-mode-restricted and never display it. Generated JSON escapes literal dollar signs once
-as `$$`; the orchestrator verifies the resolved value against the original inspected
-environment in memory.
+The private `services.api.environment` mapping contains the complete preserved API
+environment, including authenticated `REDIS_URL`, GitHub credentials, signing keys
+and release metadata. Generate it from Docker inspection without printing values.
+The Redis config remains at
+`/home/saattrupdan/.config/euroeval/redis-native/redis.conf`; keep it mode-restricted
+and never display it. Only private Compose environment mappings escape literal
+dollars once as `$$`; public `x-runtime` values remain unescaped. Before cutover,
+verify the resolved environment against the original inspected values in memory.
 
-Use only these fixed wrapper commands from the repository root:
+The deployed files live under `~/.config/euroeval/api-compose/deployment/` on Sparkie.
+Synchronise `compose.api.yaml` and `src/scripts/api_compose.py` from this repository
+before an authorised deployment. From that deployed directory, use:
 
 ```sh
-uv run python src/scripts/api_compose.py validate
-uv run python src/scripts/api_compose.py up redis
-uv run python src/scripts/api_compose.py up api
-uv run python src/scripts/api_compose.py status
-uv run python src/scripts/api_compose.py stop api
+python3 src/scripts/api_compose.py validate
+python3 src/scripts/api_compose.py up redis
+python3 src/scripts/api_compose.py up api
+python3 src/scripts/api_compose.py status
+python3 src/scripts/api_compose.py stop api
 ```
 
 `up api` uses `--no-deps` and requires the already-running Compose Redis service to
@@ -1120,14 +1124,87 @@ Compose output is suppressed because it may contain credentials. Do not use
 `docker compose down`, remove the external `euroeval-redis-data` volume, or start
 another Redis writer.
 
-For a routine release, obtain the new API image ID and the existing Redis image ID from
-trusted inspection, then have the orchestrator atomically update the private override
-without printing its contents. Preserve the Redis password, trusted forwarded-IP range,
-and preflighted network values. Run `validate`, then `up api --force-recreate`, and
-inspect `status` plus the loopback API health externally. For a failed cutover, stop the
-new API and retain the prior API and Redis containers and their image IDs; ensure
-automatic restart is disabled for stopped originals and do not start a second Redis
-writer against the shared volume. Roll back only after coordinating the single writer.
+The internal state subnet is `172.20.0.0/24`; egress is `172.19.0.0/24` with
+trusted gateway `172.19.0.1`. Preflight subnet conflicts before moving hosts.
+API health checks perform authenticated Redis PING and local HTTP requests.
+For initial migration, stop the legacy API, gracefully stop legacy Redis, and back up
+the stopped volume before starting Compose Redis and then the API. Retain the old
+containers with restart disabled. To roll back, stop and disable restart for both
+Compose containers, ensure no new Redis writer remains, then start legacy Redis and
+API against the current volume. Never restore a stale backup blindly.
+For deliberate Redis recreation, stop API first, run `up redis --force-recreate`,
+then `up api`. Routine `up api --force-recreate` does not restart Redis.
+
+Always update and promote the deployed volunteer image when deploying changes to
+EuroEval, the worker, its dependencies, or its image build configuration. A successful
+image workflow only publishes a candidate: it does not update the production broker
+or move `latest`. Deployment is incomplete until both advertise the selected image.
+Do not skip promotion just because `VOLUNTEER_WORKER_VERSION` is unchanged.
+Production deployment still requires explicit user permission.
+
+The production broker runs on Sparkie at `https://api.euroeval.com`, separately from
+the Cloudflare Pages website. The Vercel setup instructions elsewhere in this guide
+are historical; changing Vercel variables or running `make frontend` does not update
+the deployed broker's worker image.
+
+Select the combined image digest from the image workflow summary. Read its worker
+version with `docker run --rm IMAGE --version`. Read the installed EuroEval version
+without running a benchmark:
+
+```sh
+docker run --rm --entrypoint python IMAGE -c \
+  'from importlib.metadata import version; print(version("euroeval"))'
+```
+
+Both Production image variables must use the same combined index digest, not an
+architecture child digest.
+
+Using the existing production access, update only these public values in the deployed
+private runtime override's `services.api.environment` mapping:
+
+- `VOLUNTEER_WORKER_IMAGE_DIGEST`: the selected combined index digest.
+- `VOLUNTEER_WORKER_IMAGE_DIGEST_ARM64`: the same combined index digest.
+- `VOLUNTEER_WORKER_VERSION`: the worker version read from that image.
+- `EUROEVAL_VERSION`: the installed package version, normalised using PEP 440
+  (`18.6.0.dev` is equivalent to `18.6.0.dev0`).
+
+Preserve the current API image, credentials, unrelated environment, networks, limits
+and restart policy. Atomically update the private override without printing it or
+editing `.env`, then run `validate` and `up api --force-recreate` through the wrapper.
+Keep the prior runtime configuration and API image ID privately for rollback. Align
+the deployed scope policy with the advertised EuroEval version. A Compose-only
+migration does not change or promote the volunteer image.
+
+Verify the public release metadata for both architectures before promoting `latest`:
+
+```sh
+curl --fail --silent --show-error \
+  'https://api.euroeval.com/api/worker/release-info?architecture=amd64'
+curl --fail --silent --show-error \
+  'https://api.euroeval.com/api/worker/release-info?architecture=arm64'
+```
+
+Both responses must contain the selected digest and matching package/worker versions.
+Repeat the safe route probes against `https://api.euroeval.com/api/worker`. On failure,
+restore the previous container configuration; do not promote `latest`.
+
+Only after those checks succeed, promote the same immutable index and inspect it:
+
+```sh
+DIGEST=sha256:REPLACE_WITH_COMBINED_IMAGE_DIGEST
+docker buildx imagetools create \
+  --tag ghcr.io/euroeval/euroeval-worker:latest \
+  "ghcr.io/euroeval/euroeval-worker@$DIGEST" && \
+  docker buildx imagetools inspect ghcr.io/euroeval/euroeval-worker:latest
+```
+
+Confirm `latest` resolves to the same digest and includes both `linux/amd64` and
+`linux/arm64`. A published candidate alone is not a completed rollout.
+
+Volunteers continue to discover the configured image through
+`/api/worker/release-info`; they do not consume GitHub releases. Runtime version
+matching, authentication, private dataset access, result validation, and explicit
+volunteer review decisions are unchanged.
 
 ## Ongoing maintenance and monitoring
 

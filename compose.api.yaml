@@ -15,14 +15,18 @@ services:
         aliases:
           - euroeval-redis
     healthcheck:
-      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(awk '$$1 == \"requirepass\" {print $$2; exit}' /usr/local/etc/redis/redis.conf) redis-cli ping | grep -q PONG"]
+      test:
+        - CMD-SHELL
+        - >-
+          REDISCLI_AUTH=$$(awk '$$1 == "requirepass" {print $$2; exit}'
+          /usr/local/etc/redis/redis.conf) redis-cli ping | grep -q PONG
       interval: 10s
       timeout: 3s
       retries: 5
 
   api:
     image: ${API_IMAGE:?use api_compose.py}
-    user: "10001:10001"
+    user: "10001"
     pull_policy: never
     restart: unless-stopped
     mem_limit: 512m
@@ -30,10 +34,9 @@ services:
     ports:
       - "127.0.0.1:3002:3000"
     environment:
-      REDIS_URL: ${REDIS_URL:?use api_compose.py}
       FORWARDED_ALLOW_IPS: ${API_FORWARDED_ALLOW_IPS:?use api_compose.py}
     networks:
-      - state
+      state: {}
       egress:
         gw_priority: 1
     depends_on:
@@ -41,7 +44,16 @@ services:
         condition: service_healthy
         restart: true
     healthcheck:
-      test: ["CMD", "/app/.venv/bin/python", "-c", "import os, socket, urllib.request; from urllib.parse import urlparse; u=urlparse(os.environ['REDIS_URL']); s=socket.create_connection((u.hostname, u.port or 6379), timeout=2); s.settimeout(2); s.sendall(b'*1\\r\\n$4\\r\\nPING\\r\\n'); assert s.recv(64).startswith(b'+PONG'); s.close(); r=urllib.request.urlopen('http://127.0.0.1:3000/api/worker/release-info?architecture=amd64', timeout=3); assert r.status == 200"]
+      test:
+        - CMD
+        - /app/.venv/bin/python
+        - -c
+        - >-
+          import os, urllib.request; from redis import Redis;
+          assert Redis.from_url(os.environ['REDIS_URL'], socket_connect_timeout=2,
+          socket_timeout=2).ping();
+          r=urllib.request.urlopen('http://127.0.0.1:3000/api/worker/release-info?architecture=amd64', timeout=3);
+          assert r.status == 200
       interval: 30s
       timeout: 10s
       retries: 3
@@ -49,6 +61,9 @@ services:
 networks:
   state:
     internal: true
+    ipam:
+      config:
+        - subnet: 172.20.0.0/24
   egress:
     driver: bridge
     ipam:

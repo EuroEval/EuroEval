@@ -5,45 +5,47 @@
 
 ## Context
 
-The Sparkie API and its Redis state need repeatable deployment with clear network,
-resource, and secret handling. Manual recreation risks losing the Redis volume,
-exposing Redis, or trusting forwarded headers from arbitrary peers.
+Recreating Sparkie's API container without its separate Docker network configuration
+removed Redis connectivity and caused volunteer requests to return 503. Repeated manual
+recreation must not lose topology, credentials, limits, or persisted volunteer state.
+
+## Options considered
+
+- Continue manual Docker recreation: small immediate change, but network attachments
+  remain separate from container configuration and easy to omit.
+- Compose with repository-managed secrets: repeatable, but exposes credentials.
+- Compose topology with a private runtime override: repeatable deployment while
+  preserving existing credentials, images, Redis configuration and data.
 
 ## Decision
 
 Manage the API and Redis as the fixed `euroeval-api` Compose project using
-`compose.api.yaml` and the private runtime override at
-`~/.config/euroeval/api-compose/runtime.compose.json`. Its public `x-runtime` object
-contains immutable image IDs and the preflighted subnet, gateway, and exact trusted
-proxy address. The authenticated `REDIS_URL` remains private: deployment takes it from
-the complete environment of the existing API container and validates the resolved
-Compose configuration in memory. The runtime file never contains credentials or
-application environment values. Compose uses `/dev/null` as its env file.
+`compose.api.yaml` and the private mode-0600 override at
+`~/.config/euroeval/api-compose/runtime.compose.json`. Public `x-runtime` settings
+contain immutable image IDs and the preflighted egress subnet, gateway and exact trusted
+proxy address. The private `services.api.environment` mapping preserves the complete
+API environment, including credentials and multiline keys, from Docker inspection.
+Escape literal dollars only in Compose environment mappings and verify resolved
+configuration against captured values privately. Never load or change `.env`.
 
-The API joins an internal Redis state network and an egress bridge with its default
-route selected using service-level `gw_priority`. Forwarded-IP trust is exactly the
-usable gateway address, not a broad range or wildcard. The API binds only to host
-loopback and runs as UID/GID 10001. Redis retains the existing external
-`euroeval-redis-data` volume and reads its native config read-only. Health checks gate
-startup and bounded resource/restart policies constrain operation.
+Compose owns both an internal state network and an egress bridge. Service-level
+`gw_priority` chooses the egress default route. Forwarded-IP trust is exactly its
+gateway, not a broad range or wildcard. Only the API publishes a host-loopback port;
+Redis remains private and retains the external `euroeval-redis-data` volume and
+read-only native configuration. Real authenticated Redis and HTTP health checks gate
+startup. Existing users, immutable images, limits and restart policies are preserved.
 
-Every `up` verifies exclusive volume writing. Only the exact canonical
-`euroeval-api` Redis container is exempt. API-only updates use `--no-deps`, require
-healthy existing Redis, and have a bounded wait; this avoids restarting Redis during
-routine API recreation. The wrapper does not offer destructive volume operations or
-accept arbitrary Compose arguments.
-
-Alternatives rejected: storing Redis credentials in the Compose override duplicates
-secret state and increases exposure; broad trusted proxy ranges accept spoofable
-forwarded headers; ordinary dependency-driven API recreation may restart the shared
-stateful Redis service; a custom bridge device name is unnecessary for routing.
+The operational wrapper always loads both files with `--env-file /dev/null` and
+rejects unrelated running volume writers. API-only updates require healthy Redis and
+use `--no-deps`, preventing unintended Redis recreation. Destructive volume
+operations and arbitrary Compose passthrough are not exposed.
 
 ## Consequences
 
-Deployment requires a mode-0600 private runtime override and an existing API container
-whose full environment provides `REDIS_URL`. Image changes require updating public
-image IDs while preserving the original private environment in memory, then validating
-the resolved Compose configuration before recreation. Rollback retains prior containers
-and the external volume and must preserve single-writer operation. Real Compose
-validation and deployment are performed by an authorised orchestrator, not by this
-repository wrapper during development.
+Runtime configuration is private durable deployment state, rather than dependent on an
+existing container's environment. Future changes update it atomically, retain a private
+rollback copy, and use the wrapper rather than manual recreation. Subnets must be
+preflighted when moving hosts. Migration requires a short interruption, a clean Redis
+shutdown and a volume backup. Retain legacy containers stopped with restart disabled;
+rollback must stop the new writer before restarting legacy Redis against current data.
+Health checks report broken connectivity but do not claim automatic outage recovery.

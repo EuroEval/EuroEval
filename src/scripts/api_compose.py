@@ -6,6 +6,7 @@ import argparse
 import ipaddress
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -20,6 +21,9 @@ def main() -> int:
 
     Returns:
         The Compose exit status, or 2 when preflight refuses the operation.
+
+    Raises:
+        ValueError: Internally refused preconditions, converted to exit status 2.
     """
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=("validate", "up", "status", "stop"))
@@ -31,14 +35,26 @@ def main() -> int:
     try:
         runtime = _load_runtime()
         _validate_runtime(runtime)
-        private = _load_private_environment()
         if args.operation == "validate":
             command = ["config", "--quiet"]
         elif args.operation == "up":
-            if args.target in ("all", "redis"):
-                _ensure_volume_exclusive()
+            _ensure_volume_exclusive()
             command = ["up", "--detach", "--wait", "--wait-timeout", "90"]
             if args.target == "api":
+                health = subprocess.run(
+                    [
+                        "docker",
+                        "inspect",
+                        "--format",
+                        "{{.State.Health.Status}}",
+                        "euroeval-api-redis-1",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                if health.stdout.strip() != "healthy":
+                    raise ValueError("Compose Redis must already be healthy")
                 command.extend(("--no-deps", "api"))
             elif args.target != "all":
                 command.append(args.target)
@@ -48,7 +64,7 @@ def main() -> int:
             command = ["ps"]
         else:
             command = ["stop", *([args.target] if args.target != "all" else [])]
-        env = _compose_environment(runtime, private)
+        env = _compose_environment(runtime)
         result = subprocess.run(
             [
                 "docker",
@@ -75,8 +91,10 @@ def main() -> int:
                 file=sys.stderr,
             )
             return result.returncode
-        if result.stdout.strip():
+        if args.operation == "status":
             print(result.stdout)
+        else:
+            print("Compose operation succeeded.")
         return 0
     except (
         OSError,
@@ -92,9 +110,7 @@ def main() -> int:
         return 2
 
 
-def _compose_environment(
-    runtime: dict[str, object], private: dict[str, str]
-) -> dict[str, str]:
+def _compose_environment(runtime: dict[str, object]) -> dict[str, str]:
     """Build the isolated Compose interpolation environment.
 
     Returns:
@@ -102,7 +118,6 @@ def _compose_environment(
     """
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(Path.home())}
     env.update({str(key): str(value) for key, value in runtime.items()})
-    env.update(private)
     env["COMPOSE_PROJECT_NAME"] = "euroeval-api"
     return env
 
@@ -146,33 +161,6 @@ def _ensure_volume_exclusive() -> None:
             raise ValueError("Redis data volume has an unrelated running writer")
 
 
-def _load_private_environment() -> dict[str, str]:
-    """Read the API's complete private environment from its running container.
-
-    Returns:
-        The existing API container environment.
-
-    Raises:
-        ValueError: If the container environment is unavailable or invalid.
-    """
-    result = subprocess.run(
-        ["docker", "inspect", "euroeval-api-api-1"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    try:
-        env_items = json.loads(result.stdout)[0]["Config"]["Env"]
-        environment = dict(item.split("=", 1) for item in env_items)
-        if not environment.get("REDIS_URL"):
-            raise ValueError
-        return environment
-    except (IndexError, KeyError, TypeError, ValueError, json.JSONDecodeError):
-        raise ValueError(
-            "API container does not provide a valid private environment"
-        ) from None
-
-
 def _load_runtime() -> dict[str, object]:
     """Load the private JSON Compose override with restrictive permissions.
 
@@ -182,11 +170,11 @@ def _load_runtime() -> dict[str, object]:
     Raises:
         ValueError: If the file is unsafe or malformed.
     """
-    info = RUNTIME.stat()
+    info = RUNTIME.lstat()
     if (
         stat.S_IMODE(info.st_mode) != 0o600
         or info.st_uid != os.getuid()
-        or not RUNTIME.is_file()
+        or not stat.S_ISREG(info.st_mode)
     ):
         raise ValueError(
             "runtime override must be a regular file owned by this user and mode 0600"
@@ -204,6 +192,16 @@ def _load_runtime() -> dict[str, object]:
         "API_FORWARDED_ALLOW_IPS",
     }:
         raise ValueError("runtime override must contain only public x-runtime settings")
+    try:
+        environment = document["services"]["api"]["environment"]
+        if not isinstance(environment, dict) or not environment.get("REDIS_URL"):
+            raise ValueError("private API environment is missing")
+        if any(not isinstance(value, str) for value in environment.values()):
+            raise ValueError("private API environment must contain strings")
+        if environment.get("FORWARDED_ALLOW_IPS") != runtime["API_FORWARDED_ALLOW_IPS"]:
+            raise ValueError("private forwarded trust must equal the gateway")
+    except (KeyError, TypeError):
+        raise ValueError("private API environment is missing") from None
     return runtime
 
 
@@ -214,7 +212,7 @@ def _validate_runtime(runtime: dict[str, object]) -> None:
         ValueError: If image or network settings are invalid.
     """
     for key in ("API_IMAGE", "API_REDIS_IMAGE"):
-        if not isinstance(runtime.get(key), str) or not __import__("re").fullmatch(
+        if not isinstance(runtime.get(key), str) or not re.fullmatch(
             r"sha256:[0-9a-f]{64}", runtime[key]
         ):
             raise ValueError("runtime image IDs must be immutable sha256 digests")
