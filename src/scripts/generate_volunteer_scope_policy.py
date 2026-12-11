@@ -78,7 +78,7 @@ def build_policy(
 
     Args:
         euroeval_version:
-            EuroEval version encoded in the policy and result identities.
+            Legacy release argument, validated but not used to select or label scope.
         pairs:
             Official dataset/language pairs available to volunteers.
         model_types (optional):
@@ -89,8 +89,7 @@ def build_policy(
         A JSON-serialisable policy document containing exact alternatives for each
         model type and language.
     """
-    parsed_version = Version(euroeval_version)
-    version = str(parsed_version)
+    Version(euroeval_version)
     configs = _configs_by_name()
     entries: list[dict[str, object]] = []
     for model_type in model_types:
@@ -115,7 +114,6 @@ def build_policy(
                 continue
             entries.append(
                 {
-                    "euroeval_version": version,
                     "model_type": model_type,
                     "language": language,
                     "language_group": language,
@@ -124,7 +122,7 @@ def build_policy(
                     "warnings": [],
                 }
             )
-    return {"policy_version": f"volunteer-scope/{version}", "policies": entries}
+    return {"policy_version": "volunteer-scope/semantic-v1", "policies": entries}
 
 
 def _allowed_for_model_type(config: object, model_type: str) -> bool:

@@ -340,11 +340,8 @@ a token in this guide or commit it to Git.
 
 ### 6. Generate and align the scope policy
 
-The checked-in `api/worker/scope-policy.json` and
-`api/worker/_lib/scope-policy.generated.ts` are generated together from the official
-dataset and language contracts. The JSON remains the cross-language policy artifact; the
-TypeScript mirror avoids runtime JSON imports in Vercel handlers. Generate both for the
-exact EuroEval release that the broker will advertise:
+The checked-in `api/worker/scope-policy.json` is generated from official dataset and
+language contracts. Generate it from the current contracts:
 
 ```bash
 uv run python src/scripts/generate_volunteer_scope_policy.py \
@@ -352,19 +349,14 @@ uv run python src/scripts/generate_volunteer_scope_policy.py \
 git diff --check
 ```
 
-Use `--check` to verify both synchronized files without writing, or `--dry-run` to
-preview whether either would change. `--ts-output <path>` overrides the TypeScript
-mirror location when using a custom JSON output. Commit both generated files with the
-release change. Keep the EuroEval release and policy versions aligned exactly: bare
-`.dev` is normalised to `.dev0`, not to a stable release. For example, `18.4.0.dev` and
-`18.4.0.dev0` denote the same development version, while `18.4.0` is a distinct stable
-version. Nonzero development suffixes and different base versions remain distinct.
-`VOLUNTEER_WORKER_VERSION` is independent worker protocol/package versioning; it is
-currently `1.0.0` and must match the worker image/package being published, but need not
-equal the EuroEval version. The policy controls exact result identities; do not
-hand-edit it. `VOLUNTEER_SCOPE_POLICY_JSON` is an optional complete override for an
-intentional, reviewed deployment policy, not a way to patch one entry. If Vercel sets
-this override, the review shell must use the identical policy JSON override.
+`--version` remains accepted for legacy callers but does not version the generated
+policy. Use `--check` to verify the generated JSON without writing, or `--dry-run` to
+preview changes. Trusted scope is selected by model type and language, then validated
+against semantic identities and task groups; release labels are diagnostic provenance,
+not scope identity. Do not hand-edit the policy. `VOLUNTEER_SCOPE_POLICY_JSON` is an
+optional complete override for an intentional, reviewed deployment policy, not a way to
+patch one entry. If the broker uses this override, the review tool must use the identical
+policy JSON override.
 
 ### 7. Publish a public GHCR package
 
@@ -389,14 +381,14 @@ Production write credentials with an untrusted Preview deployment.
   assignment in `EuroEval/EuroEval`.
 - All seven `VOLUNTEER_GITHUB_APP_*` settings listed above — active App onboarding,
   renewable grants, and volunteer-authored comments.
-- `EUROEVAL_VERSION` — exact release represented by the generated scope policy.
-- `VOLUNTEER_WORKER_VERSION` — exact supported worker protocol/package version.
-- `VOLUNTEER_WORKER_IMAGE_DIGEST` — promoted index digest in the form `sha256:...`,
-  containing an accepted `linux/amd64` image; this is configured lease provenance, not
-  runtime attestation. The current promoted index also contains `linux/arm64`.
-- `VOLUNTEER_WORKER_IMAGE_DIGEST_ARM64` — ARM64/aarch64 override. Production sets this
-  to the same promoted multi-platform index. If unset, ARM falls back to the global
-  digest, which must then contain an accepted ARM image.
+- `EUROEVAL_VERSION` — reported release metadata; it need not match policy labels.
+- `VOLUNTEER_WORKER_VERSION` — supported worker protocol/package version, recommended
+  for launcher defaults and release-info diagnostics, not scope admission.
+- `VOLUNTEER_WORKER_IMAGE_DIGEST` — managed immutable image digest advertised to leases;
+  it is reported provenance, not runtime attestation. An explicit official immutable
+  `--image` pin can run without release-info and stays fixed across jobs.
+- `VOLUNTEER_WORKER_IMAGE_DIGEST_ARM64` — optional ARM64/aarch64 override. Keep the
+  configured image consistent with unfinished active work.
 - `VOLUNTEER_MARKER_SECRET` — long-lived HMAC-SHA-256 secret for signed issue markers.
   Do **not** rotate this routinely: changing it invalidates existing signed markers. A
   change requires a planned migration that re-signs or otherwise migrates every live
@@ -519,11 +511,10 @@ operation.
    GitHub App device flow, Upstash database, private staging bucket, and scoped tokens.
    Check active leases and stop canonical writers before changing shared protocol,
    grant, or publication-lock configuration.
-2. Generate and commit `api/worker/scope-policy.json` and
-   `api/worker/_lib/scope-policy.generated.ts`. Confirm that their synchronized policy
-   and `EUROEVAL_VERSION` match the EuroEval package release. Separately confirm that
-   the intended worker package/image uses `VOLUNTEER_WORKER_VERSION` (currently
-   `1.0.0`).
+2. Generate and commit `api/worker/scope-policy.json`. Check its dataset, split and
+   shot-mode definitions against the intended evaluation scope; release labels need
+   not match. Report the intended package/image versions through `EUROEVAL_VERSION`
+   and `VOLUNTEER_WORKER_VERSION` (currently `1.0.0`).
 3. Build and publish the immutable GHCR commit-SHA candidate. Verify that it is public
    and that its exact digest can be pulled anonymously.
 4. Run the physical GPU canaries below for both architectures. Promote an index with
@@ -1171,9 +1162,10 @@ private runtime override's `services.api.environment` mapping:
 Preserve the current API image, credentials, unrelated environment, networks, limits
 and restart policy. Atomically update the private override without printing it or
 editing `.env`, then run `validate` and `up api --force-recreate` through the wrapper.
-Keep the prior runtime configuration and API image ID privately for rollback. Align
-the deployed scope policy with the advertised EuroEval version. A Compose-only
-migration does not change or promote the volunteer image.
+Keep the prior runtime configuration and API image ID privately for rollback. Check
+the deployed scope policy against the intended datasets and evaluation settings, not
+the advertised release label. A Compose-only migration does not change or promote the
+volunteer image.
 
 Verify the public release metadata for both architectures before promoting `latest`:
 
@@ -1201,25 +1193,26 @@ docker buildx imagetools create \
 Confirm `latest` resolves to the same digest and includes both `linux/amd64` and
 `linux/arm64`. A published candidate alone is not a completed rollout.
 
-Volunteers continue to discover the configured image through
-`/api/worker/release-info`; they do not consume GitHub releases. Runtime version
-matching, authentication, private dataset access, result validation, and explicit
-volunteer review decisions are unchanged.
+Worker release-info is recommended for launcher defaults; an explicit official
+immutable `--image` pin can operate without it and remains fixed across jobs. Reported
+release labels do not establish runtime attestation or control semantic scope admission.
+Authentication, private dataset access, result validation, and explicit volunteer review
+decisions remain required.
 
 ## Ongoing maintenance and monitoring
 
 ### Per release
 
-- Update the EuroEval package and regenerate the scope policy so its version matches
-  `EUROEVAL_VERSION`; this EuroEval/policy alignment is separate from worker releases.
+- Update the EuroEval package and regenerate the semantic scope policy when trusted
+  dataset/language contracts change; policy generation is independent of release labels.
 - Update the worker package/image and `VOLUNTEER_WORKER_VERSION` independently when the
   worker protocol changes (the current worker version is `1.0.0`).
 - Run the API tests (`pnpm run test:api`) and the relevant Python tests/checks.
 - Always build and promote an updated volunteer image for deployed EuroEval, worker,
   dependency or image-build changes, even when the worker version has not changed.
-- Follow [local image deployment](#local-image-deployment): select the combined native
-  image digest, update both production API image variables, align versions and policy,
-  and recreate the broker container before updating `latest`.
+- Follow [local image deployment](#local-image-deployment) for managed image changes;
+  preserve image consistency across unfinished active work. Release metadata and
+  semantic scope are independent.
 - Verify both public release-info responses, safe route probes and the `latest`
   multi-platform digest. Do not report deployment complete while any still uses the
   previous image.

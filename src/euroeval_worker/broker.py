@@ -3,6 +3,7 @@
 import collections.abc as c
 import email.utils
 import http.client
+import importlib.metadata
 import json
 import logging
 import time
@@ -78,13 +79,14 @@ class BrokerClient:
         payload: JsonObject = {
             "protocol_version": PROTOCOL_VERSION,
             "worker_version": self.worker_version,
+            "euroeval_version": euroeval_version
+            or importlib.metadata.version("euroeval"),
             "capabilities": ["canonical_coverage_v1"],
             "hardware": _hardware_dict(hardware),
         }
         if image_digest is not None:
             payload["capabilities"] = ["canonical_coverage_v1", "managed_image_v1"]
             payload["image_digest"] = image_digest
-            payload["euroeval_version"] = euroeval_version
         result = self._post("claim", payload, credential=credential)
         if result.get("status") == "no_work":
             return Claim(lease=None)

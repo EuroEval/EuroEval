@@ -98,8 +98,8 @@ async def test_upload_finalise_and_review(
         },
     )
     monkeypatch.setenv("VOLUNTEER_WORKER_IMAGE_DIGEST", lease["image_digest"])
-    monkeypatch.setenv("VOLUNTEER_WORKER_VERSION", "1.0")
-    monkeypatch.setenv("EUROEVAL_VERSION", "18.4.0.dev0")
+    monkeypatch.setenv("VOLUNTEER_WORKER_VERSION", "2.0")
+    monkeypatch.setenv("EUROEVAL_VERSION", "18.6.0.dev0")
     monkeypatch.setenv(
         "VOLUNTEER_SCOPE_POLICY_JSON",
         json.dumps(
@@ -311,8 +311,8 @@ async def test_upload_finalise_and_review(
             claim_request = {
                 "protocol_version": PROTOCOL_VERSION,
                 "worker_version": "1.0",
-                "euroeval_version": "18.4.0.dev0",
-                "image_digest": lease["image_digest"],
+                "euroeval_version": "18.6.0.dev0",
+                "image_digest": "sha256:" + "b" * 64,
                 "language": "el",
                 "capabilities": ["canonical_coverage_v1"]
                 + (["managed_image_v1"] if managed else []),
@@ -338,9 +338,9 @@ async def test_upload_finalise_and_review(
                 refused_image = await client.post(
                     "/api/worker/claim",
                     headers=worker,
-                    json={**claim_request, "image_digest": "sha256:" + "b" * 64},
+                    json={**claim_request, "image_digest": {"invalid": "digest"}},
                 )
-                assert refused_image.status_code == 426, refused_image.text
+                assert refused_image.status_code == 400, refused_image.text
                 assert issue["body"] == original_body
             else:
                 await native_redis_client.execute_command(
@@ -497,7 +497,7 @@ async def test_upload_finalise_and_review(
             manifest = json.loads(uploads[final.json()["manifest_path"]])
             assert manifest["image_digest"] == expected_image
             assert manifest["image_digest_provenance"] == (
-                "configured-required-not-runtime-attested" if managed else "unattested"
+                "reported-not-runtime-attested" if managed else "unattested"
             )
             assert {item["digest"] for item in manifest["results"]} == {
                 digest,

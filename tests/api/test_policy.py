@@ -1,16 +1,11 @@
 """Tests for trusted volunteer scope policy behaviour."""
 
 import json
-from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
 
-from euroeval_api.policy import (
-    expected_scope,
-    language_group,
-    validate_scope_policy_version,
-)
+from euroeval_api.policy import expected_scope, language_group
 
 
 @pytest.fixture
@@ -25,12 +20,54 @@ def checked_version(monkeypatch: pytest.MonkeyPatch) -> str:
         EuroEval version carried by the checked-in policy.
     """
     monkeypatch.delenv("VOLUNTEER_SCOPE_POLICY_JSON", raising=False)
-    policy = json.loads(Path("api/worker/scope-policy.json").read_text())
-    return policy["policies"][0]["euroeval_version"]
+    return "0.0.0"
 
 
-def test_expected_scope_returns_independent_lists(checked_version: str) -> None:
-    """Returned scope can be mutated without changing subsequent trusted results.
+@pytest.mark.parametrize("conflicting", [False, True])
+def test_duplicate_scopes_compare_identity_and_task_sets(
+    monkeypatch: pytest.MonkeyPatch, conflicting: bool
+) -> None:
+    """Equivalent legacy scopes can be reordered, but conflicting work is refused.
+
+    Args:
+        monkeypatch: Isolated trusted policy configuration.
+        conflicting: Whether one entry requires a different dataset.
+    """
+    alternatives = [['["x",true,true]', '["y",true,true]'], ['["z",false,false]']]
+    entry = {
+        "model_type": "encoder",
+        "language": "en",
+        "language_group": "English",
+        "allowed_identity_suffix_sets": alternatives,
+        "task_groups": ["classification", "question_answering"],
+    }
+    duplicate = {
+        **entry,
+        "euroeval_version": "18.4.0",
+        "allowed_identity_suffix_sets": [items[::-1] for items in alternatives[::-1]],
+        "task_groups": ["question_answering", "classification"],
+    }
+    if conflicting:
+        duplicate["allowed_identity_suffix_sets"] = [['["different",true,true]']]
+    monkeypatch.setenv(
+        "VOLUNTEER_SCOPE_POLICY_JSON",
+        json.dumps({"policy_version": "legacy", "policies": [entry, duplicate]}),
+    )
+    if conflicting:
+        with pytest.raises(HTTPException) as error:
+            expected_scope(
+                euroeval_version="18.6.0.dev0", model_type="encoder", language="en"
+            )
+        assert error.value.status_code == 503
+    else:
+        scope = expected_scope(
+            euroeval_version="18.6.0.dev0", model_type="encoder", language="en"
+        )
+        assert scope["allowed_identity_suffix_sets"] == alternatives
+
+
+def test_expected_scope_accepts_a_different_release_label(checked_version: str) -> None:
+    """Scope selection is independent of release labels while results stay isolated.
 
     Args:
         checked_version:
@@ -66,7 +103,6 @@ def test_grouped_variants_require_an_exact_trusted_scope(
         ],
     }
     monkeypatch.setenv("VOLUNTEER_SCOPE_POLICY_JSON", json.dumps(policy))
-    validate_scope_policy_version(euroeval_version="1")
     assert (
         language_group(language="nb")
         == language_group(language="nn")

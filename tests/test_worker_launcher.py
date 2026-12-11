@@ -588,19 +588,21 @@ def test_legacy_and_inconsistent_cache_refused(
     assert journal.read_bytes() == original
 
 
-def test_manual_pin_cannot_advance(tmp_path: Path) -> None:
-    """An explicit obsolete pin cannot silently move to the approved image."""
+def test_manual_pin_runs_without_promotion(tmp_path: Path) -> None:
+    """An official immutable image can run without release discovery."""
     host = FakeHost()
-    assert host.run(tmp_path, "--image", REPO + "@" + B) == 1
-    assert not host.work
+    host.network_failure = True
+    assert host.run(tmp_path, "--once", "--image", REPO + "@" + B) == 0
+    assert host.work == [REPO + "@" + B]
 
 
-def test_manual_pin_stops_on_upgrade(tmp_path: Path) -> None:
-    """An initially approved explicit pin never advances silently between jobs."""
+def test_manual_pin_stays_fixed_after_job_completion(tmp_path: Path) -> None:
+    """An explicit image is not silently advanced to a promoted release."""
     host = FakeHost()
+    host.codes = [75, 10]
     host.change_after_work = True
-    assert host.run(tmp_path, "--image", REPO + "@" + A) == 1
-    assert host.work == [REPO + "@" + A]
+    assert host.run(tmp_path, "--once", "--image", REPO + "@" + A) == 0
+    assert host.work == [REPO + "@" + A, REPO + "@" + A]
 
 
 @pytest.mark.parametrize("status", [0, 10])

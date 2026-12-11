@@ -50,12 +50,7 @@ from .markers import (
 )
 from .model import ResolvedModel, model_may_fit, resolve_model
 from .ownership import recover_expired_ownership
-from .policy import expected_scope, validate_scope_policy_version
-from .release import (
-    approved_worker_release,
-    canonical_worker_version,
-    normalize_architecture,
-)
+from .policy import expected_scope
 from .state import (
     IssueMutex,
     acquire_renewable_issue_mutex,
@@ -182,7 +177,7 @@ class _Claim:
 
         Raises:
             HTTPException:
-                If hardware or the approved worker release is invalid.
+                If hardware or reported worker provenance is malformed.
         """
         if not valid_hardware(value=body.get("hardware")):
             raise HTTPException(
@@ -209,73 +204,42 @@ class _Claim:
         )
         self.incomplete_discovery = False
         self.mutex_busy = False
-        self._approve_release(body=body)
+        self._record_provenance(body=body)
 
-    def _approve_release(self, body: dict[str, object]) -> None:
-        """Apply managed attestation without altering the historical worker path.
+    def _record_provenance(self, body: dict[str, object]) -> None:
+        """Record worker provenance without requiring a particular release.
 
         Args:
             body:
-                Advertised versions and image identity.
+                Reported versions and optional managed image identity.
 
         Raises:
             HTTPException:
-                If the approved image or worker version is not being used.
+                If required provenance is malformed.
         """
-        managed = "managed_image_v1" in self.capabilities
         worker_version = body.get("worker_version")
-        if not managed and (
-            not isinstance(worker_version, str) or not worker_version.strip()
-        ):
+        if not isinstance(worker_version, str) or not worker_version.strip():
             raise HTTPException(status_code=400, detail="worker_version is required.")
         require_env(name="VOLUNTEER_MARKER_SECRET")
-        architecture = normalize_architecture(
-            value=t.cast(str, self.hardware["architecture"])
-        )
-        if managed:
-            if architecture is None:
-                raise HTTPException(
-                    status_code=426,
-                    detail={
-                        "error": (
-                            "Worker update required; unsupported image architecture."
-                        ),
-                        "code": "worker_update_required",
-                    },
-                )
-            release = approved_worker_release(architecture=architecture)
-            if (
-                body.get("image_digest") != release["image_digest"]
-                or canonical_worker_version(value=body.get("euroeval_version"))
-                != canonical_worker_version(value=release["euroeval_version"])
-                or canonical_worker_version(value=worker_version)
-                != canonical_worker_version(value=release["worker_version"])
+        self.image_digest = "unattested"
+        if "managed_image_v1" in self.capabilities:
+            digest = body.get("image_digest")
+            if not isinstance(digest, str) or not re.fullmatch(
+                r"sha256:[0-9a-f]{64}", digest
             ):
                 raise HTTPException(
-                    status_code=426,
-                    detail={
-                        "error": (
-                            "Worker update required; refresh the approved "
-                            "worker image and retry."
-                        ),
-                        "code": "worker_update_required",
-                    },
+                    status_code=400, detail="Invalid worker image digest."
                 )
-            self.image_digest, self.euroeval_version = (
-                release["image_digest"],
-                release["euroeval_version"],
-            )
-        else:
-            self.image_digest = "unattested"
-            self.euroeval_version = re.sub(
-                r"\.dev$", ".dev0", require_env(name="EUROEVAL_VERSION")
-            )
-            if worker_version != require_env(name="VOLUNTEER_WORKER_VERSION"):
-                raise HTTPException(
-                    status_code=422, detail="Unsupported worker version."
-                )
-        self.worker_version = t.cast(str, worker_version)
-        validate_scope_policy_version(euroeval_version=self.euroeval_version)
+            self.image_digest = digest
+        advertised_version = body.get("euroeval_version")
+        self.euroeval_version = re.sub(
+            r"\.dev$",
+            ".dev0",
+            advertised_version
+            if isinstance(advertised_version, str) and advertised_version.strip()
+            else require_env(name="EUROEVAL_VERSION"),
+        )
+        self.worker_version = worker_version
 
     async def run(self) -> Lease | None:
         """Discover in priority batches, then serialise final cross-issue allocation.
