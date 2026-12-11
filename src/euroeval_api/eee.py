@@ -37,7 +37,7 @@ def validate_record(
         model_id: Expected model identifier.
         revision: Expected model revision.
         language: Leased language.
-        euroeval_version: Optional required EuroEval version.
+        euroeval_version: Historical lease version, retained for caller compatibility.
         model_type: Optional encoder or generative model type.
         require_revision: Whether historical missing revisions are rejected.
 
@@ -80,25 +80,7 @@ def validate_record(
         _fail("record model_info.revision is missing or does not match the lease.")
     version = library.get("version")
 
-    def strip(value: str) -> str:
-        """Strip a trailing development serial for library-version comparison.
-
-        Args:
-            value:
-                Library version.
-
-        Returns:
-            Version without its development serial.
-        """
-        return re.sub(r"\.dev\d+$", "", value)
-
-    if (
-        library.get("name") != "euroeval"
-        or not isinstance(version, str)
-        or not version
-        or euroeval_version
-        and strip(version) != strip(euroeval_version)
-    ):
+    if library.get("name") != "euroeval" or not isinstance(version, str) or not version:
         _fail("record has an invalid eval_library name or version.")
     details = library.get("additional_details")
     if (

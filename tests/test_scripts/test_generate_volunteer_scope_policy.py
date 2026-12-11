@@ -60,28 +60,6 @@ def test_checked_in_policy_matches_all_official_datasets() -> None:
     assert checked_in == expected
 
 
-def test_development_policy_version_uses_pep440_normalisation() -> None:
-    """Policy versions retain PEP 440's canonical development release."""
-    policy = build_policy(
-        euroeval_version="18.4.0.dev",
-        pairs={("multi-wiki-qa-da", "da")},
-        model_types=("encoder",),
-    )
-
-    assert policy["policy_version"] == "volunteer-scope/18.4.0.dev0"
-    entries = t.cast(list[dict[str, object]], policy["policies"])
-    assert entries[0]["euroeval_version"] == "18.4.0.dev0"
-
-    different_development_release = build_policy(
-        euroeval_version="18.3.0.dev1",
-        pairs={("multi-wiki-qa-da", "da")},
-        model_types=("encoder",),
-    )
-    assert different_development_release["policy_version"] == (
-        "volunteer-scope/18.3.0.dev1"
-    )
-
-
 def test_package_version_matches_authoritative_release() -> None:
     """The declared package version matches the current release."""
     project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
@@ -130,25 +108,6 @@ def test_policy_generation_fails_on_config_errors(
         )
 
 
-def test_policy_is_versioned_and_exact_language() -> None:
-    """Policies pin version, model type, and individual ISO languages."""
-    policy = build_policy(
-        euroeval_version="18.1.0",
-        pairs={("multi-wiki-qa-da", "da"), ("multi-wiki-qa-en", "en")},
-        model_types=("encoder",),
-    )
-
-    assert policy["policy_version"] == "volunteer-scope/18.1.0"
-    entries = t.cast(Policy, policy)["policies"]
-    assert {(entry["model_type"], entry["language"]) for entry in entries} == {
-        ("encoder", "da"),
-        ("encoder", "en"),
-    }
-    assert entries[0]["allowed_identity_suffix_sets"] == [
-        ['["multi-wiki-qa-da",true,true]']
-    ]
-
-
 def test_policy_matches_benchmarker_defaults_for_encoder_and_decoder() -> None:
     """Generated identities mirror planned Benchmarker values by model type."""
     planned = Benchmarker(
@@ -178,4 +137,38 @@ def test_policy_matches_benchmarker_defaults_for_encoder_and_decoder() -> None:
             '["multi-wiki-qa-da",true,false]',
             '["multi-wiki-qa-da",true,true]',
         ],
+    ]
+
+
+def test_policy_scope_is_stable_across_release_versions() -> None:
+    """Release-only changes do not churn semantic policy scopes."""
+    policy = build_policy(
+        euroeval_version="18.4.0.dev",
+        pairs={("multi-wiki-qa-da", "da")},
+        model_types=("encoder",),
+    )
+
+    different_development_release = build_policy(
+        euroeval_version="18.3.0.dev1",
+        pairs={("multi-wiki-qa-da", "da")},
+        model_types=("encoder",),
+    )
+    assert different_development_release == policy
+
+
+def test_policy_uses_exact_language_independent_of_release() -> None:
+    """Policies scope exact model type and individual ISO languages."""
+    policy = build_policy(
+        euroeval_version="18.1.0",
+        pairs={("multi-wiki-qa-da", "da"), ("multi-wiki-qa-en", "en")},
+        model_types=("encoder",),
+    )
+
+    entries = t.cast(Policy, policy)["policies"]
+    assert {(entry["model_type"], entry["language"]) for entry in entries} == {
+        ("encoder", "da"),
+        ("encoder", "en"),
+    }
+    assert entries[0]["allowed_identity_suffix_sets"] == [
+        ['["multi-wiki-qa-da",true,true]']
     ]

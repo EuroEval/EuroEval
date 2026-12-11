@@ -2428,6 +2428,54 @@ def test_retry_revalidates_completed_replacement_archives(corrupt: bool) -> None
     assert api.uploads == uploads
 
 
+def test_review_accepts_release_labels_and_diagnostic_scope_changes() -> None:
+    """Equivalent work remains reviewable after release and diagnostic changes."""
+    api, reviewer, _ = _reviewer()
+    manifest = _manifest(api=api)
+    manifest["euroeval_version"] = "18.6.0.dev0"
+    expected_scope = t.cast(dict[str, object], manifest["expected_scope"])
+    expected_scope["policy_version"] = "older-policy-label"
+    expected_scope["warnings"] = ["Historical diagnostic"]
+    groups = t.cast(list[str], expected_scope["task_groups"])
+    expected_scope["task_groups"] = groups[::-1]
+    _store_manifest(api=api, manifest=manifest)
+
+    report = reviewer.show(submission_id=SUBMISSION)
+
+    assert report.expected_identities == (("org/model", "dataset-0", False, False),)
+    assert len(report.records) == 1
+
+
+@pytest.mark.parametrize("conflicting", [False, True])
+def test_review_compares_duplicate_scopes_by_semantic_sets(conflicting: bool) -> None:
+    """Reordering trusted work is harmless, while changing it remains ambiguous.
+
+    Args:
+        conflicting: Whether the duplicate changes required work.
+    """
+    api, reviewer, _ = _reviewer(record_count=2)
+    entries = t.cast(list[dict[str, object]], reviewer.scope_policy["policies"])
+    entry = entries[0]
+    alternatives = t.cast(list[list[str]], entry["allowed_identity_suffix_sets"])
+    groups = t.cast(list[str], entry["task_groups"])
+    duplicate = {
+        **entry,
+        "euroeval_version": "18.6.0",
+        "allowed_identity_suffix_sets": [items[::-1] for items in alternatives[::-1]],
+        "task_groups": groups[::-1],
+    }
+    if conflicting:
+        duplicate["allowed_identity_suffix_sets"] = [['["other",false,false]']]
+    entries.append(duplicate)
+
+    if conflicting:
+        with pytest.raises(ReviewError, match="ambiguous"):
+            reviewer.show(submission_id=SUBMISSION)
+    else:
+        report = reviewer.show(submission_id=SUBMISSION)
+        assert len(report.records) == 2
+
+
 def test_review_renewal_round_trip_includes_bound_digest(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

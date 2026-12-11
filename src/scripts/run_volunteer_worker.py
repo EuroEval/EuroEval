@@ -351,19 +351,14 @@ class _Lifecycle:
         """
         self.conflicts()
         self.call("volume", "create", self.args.volume, capture=True)
-        approved = self.retry(self.release)
+        selected = self.args.image or self.retry(self.release)
         prior = self.load()
-        inspector = prior or approved
+        inspector = prior or selected
         self.retry(lambda: self.call("pull", inspector))
         state = self.inspect(inspector)
-        current = self.resume(state, prior) or approved
+        current = self.resume(state, prior) or selected
         updates = 0
         while True:
-            if self.args.image and current == approved and self.args.image != approved:
-                raise ValueError(
-                    "Manual image pin is no longer approved; update --image "
-                    "or remove it"
-                )
             self.conflicts()
             self.retry(lambda: self.call("pull", current))
             self.save(current)
@@ -393,8 +388,7 @@ class _Lifecycle:
                 updates = 0
                 if status == 10:
                     self.sleep(30)
-            approved = self.retry(self.release)
-            current = approved
+            current = self.args.image or self.retry(self.release)
 
     def call(
         self, *parts: str, capture: bool = False, check: bool = True

@@ -132,10 +132,10 @@ docker run --rm -it \
 ### Optional: pin the exact image version
 
 For the launcher, use `--image ghcr.io/euroeval/euroeval-worker@sha256:...`. The pin
-must match the broker-approved manifest-index digest for your architecture. If it no
-longer matches, the launcher stops with guidance rather than advancing silently.
-Original managed work still resumes before any upgrade. The following describes manual
-Docker pinning:
+must be an official immutable manifest-index reference for your architecture; it need
+not be the currently promoted release. The pin stays fixed across jobs and does not
+require release discovery. Original managed work still resumes before switching images.
+The following describes manual Docker pinning:
 
 Pull the current image and note the `sha256:...` value on its `Digest:` line:
 
@@ -150,13 +150,9 @@ cached image can also have older digest references for the same platform image.
 
 You can also use a specific immutable image reference supplied by a maintainer directly
 in the manual Docker command, without pulling `latest` first. This permits validation
-of a candidate image before managed release promotion; it does not mean that candidate
-is already `latest` or broker-approved for the launcher. Use the same documented Docker
-settings and sign-in flow above. After promotion, the recommended launcher command
-uses the managed path.
-
-A pin does not freeze the broker's supported worker version. If the broker requests a
-worker update, pull the newly promoted image and replace the old pin.
+of a candidate image before managed release promotion. Use the same documented Docker
+settings and sign-in flow above. Without an explicit pin, the launcher discovers the
+recommended image between jobs. To update a pinned launcher, change or remove `--image`.
 
 ## Direct execution (no Docker)
 
