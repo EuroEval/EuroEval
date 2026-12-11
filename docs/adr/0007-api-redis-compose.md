@@ -5,37 +5,45 @@
 
 ## Context
 
-The Sparkie API and its Redis state need a repeatable deployment with clear network,
-resource, and secret handling. Recreating them by hand risks losing the Redis volume,
+The Sparkie API and its Redis state need repeatable deployment with clear network,
+resource, and secret handling. Manual recreation risks losing the Redis volume,
 exposing Redis, or trusting forwarded headers from arbitrary peers.
 
 ## Decision
 
 Manage the API and Redis as the fixed `euroeval-api` Compose project using
 `compose.api.yaml` and the private runtime override at
-`~/.config/euroeval/api-compose/runtime.compose.json`. The override contains immutable
-image IDs, Redis connection secret, explicit egress subnet/gateway, and the trusted
-forwarded-IP range. The wrapper validates that file and passes both Compose files,
-`--env-file /dev/null`, and the fixed project name on every operation.
+`~/.config/euroeval/api-compose/runtime.compose.json`. Its public `x-runtime` object
+contains immutable image IDs and the preflighted subnet, gateway, and exact trusted
+proxy address. The authenticated `REDIS_URL` remains private: deployment takes it from
+the complete environment of the existing API container and validates the resolved
+Compose configuration in memory. The runtime file never contains credentials or
+application environment values. Compose uses `/dev/null` as its env file.
 
-Redis is reachable only over an internal state network, retains the pre-existing
-external `euroeval-redis-data` volume, and reads its native config read-only. The API
-joins that network and a Compose-managed egress bridge with its default route selected
-by `gw_priority`. Neither container publishes Redis; the API binds only to host
-loopback. Compose health checks gate startup, and fixed resource/restart policies
-bound operation.
+The API joins an internal Redis state network and an egress bridge with its default
+route selected using service-level `gw_priority`. Forwarded-IP trust is exactly the
+usable gateway address, not a broad range or wildcard. The API binds only to host
+loopback and runs as UID/GID 10001. Redis retains the existing external
+`euroeval-redis-data` volume and reads its native config read-only. Health checks gate
+startup and bounded resource/restart policies constrain operation.
 
-The wrapper permits only validation, start/recreation, status, and stop. It rejects
-unsafe runtime-file permissions and refuses to start Redis when an unrelated running
-container mounts its data volume. It never reads `.env`, accepts arbitrary Compose
-arguments, or offers destructive volume operations. Image promotion and data migration
-remain orchestrator-managed operations outside this deployment interface.
+Every `up` verifies exclusive volume writing. Only the exact canonical
+`euroeval-api` Redis container is exempt. API-only updates use `--no-deps`, require
+healthy existing Redis, and have a bounded wait; this avoids restarting Redis during
+routine API recreation. The wrapper does not offer destructive volume operations or
+accept arbitrary Compose arguments.
+
+Alternatives rejected: storing Redis credentials in the Compose override duplicates
+secret state and increases exposure; broad trusted proxy ranges accept spoofable
+forwarded headers; ordinary dependency-driven API recreation may restart the shared
+stateful Redis service; a custom bridge device name is unnecessary for routing.
 
 ## Consequences
 
-Deployments require a private mode-0600 runtime override and preflighted network
-settings. Image changes require updating the override with immutable image IDs and a
-secret-safe recreation. `stop` retains containers and the external volume; rollback
-keeps the previous containers stopped with automatic restart disabled until cutover is
-confirmed. Real Compose validation and deployment are performed by an authorised
-orchestrator, not by this repository wrapper during development.
+Deployment requires a mode-0600 private runtime override and an existing API container
+whose full environment provides `REDIS_URL`. Image changes require updating public
+image IDs while preserving the original private environment in memory, then validating
+the resolved Compose configuration before recreation. Rollback retains prior containers
+and the external volume and must preserve single-writer operation. Real Compose
+validation and deployment are performed by an authorised orchestrator, not by this
+repository wrapper during development.
