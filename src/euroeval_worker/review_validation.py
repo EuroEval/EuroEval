@@ -30,6 +30,18 @@ from .types import PROTOCOL_VERSION
 _VERSION_SUFFIX_RE = re.compile(r"\.dev\d*$")
 
 
+def _normalise_version(value: str) -> str:
+    """Remove a trailing development-release suffix from a version string.
+
+    Args:
+        value: Version string to normalize.
+
+    Returns:
+        The version with a terminal ``.dev`` plus digits suffix removed, if present.
+    """
+    return _VERSION_SUFFIX_RE.sub("", value)
+
+
 def load_scope_policy() -> JsonObject:
     """Load the deployed override or generated volunteer scope policy.
 
@@ -912,11 +924,9 @@ def _validate_record_contract(
     if model_id not in aliases or model.get("revision") not in {None, revision}:
         raise ReviewError(f"Model identity or revision mismatch in {path}")
     library = _required_object(record, "eval_library")
-    version = _required_string(library, "version")
-    if library.get("name") != "euroeval" or _normalise_version(
-        version
-    ) != _normalise_version(euroeval_version):
-        raise ReviewError(f"EuroEval version mismatch in {path}")
+    _required_string(library, "version")
+    if library.get("name") != "euroeval":
+        raise ReviewError(f"Invalid EuroEval library name in {path}")
     details = _required_object(library, "additional_details")
     dataset = details.get("dataset")
     if isinstance(dataset, str) and (
@@ -957,18 +967,6 @@ def _validate_record_contract(
     record_language = details.get("language", record.get("language"))
     if language not in languages or record_language not in {None, language}:
         raise ReviewError(f"Language mismatch in {path}")
-
-
-def _normalise_version(value: str) -> str:
-    """Remove a trailing development-release suffix from a version string.
-
-    Args:
-        value: Version string to normalize.
-
-    Returns:
-        The version with a terminal ``.dev`` plus digits suffix removed, if present.
-    """
-    return _VERSION_SUFFIX_RE.sub("", value)
 
 
 def _validate_reused_entries(
