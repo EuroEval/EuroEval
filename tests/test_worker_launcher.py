@@ -588,20 +588,21 @@ def test_legacy_and_inconsistent_cache_refused(
     assert journal.read_bytes() == original
 
 
-def test_manual_pin_advances_only_after_job_completion(tmp_path: Path) -> None:
-    """An explicit image may hand off to promotion after its job completes."""
+def test_manual_pin_runs_without_promotion(tmp_path: Path) -> None:
+    """An official immutable image can run without release discovery."""
+    host = FakeHost()
+    host.network_failure = True
+    assert host.run(tmp_path, "--once", "--image", REPO + "@" + B) == 0
+    assert host.work == [REPO + "@" + B]
+
+
+def test_manual_pin_stays_fixed_after_job_completion(tmp_path: Path) -> None:
+    """An explicit image is not silently advanced to a promoted release."""
     host = FakeHost()
     host.codes = [75, 10]
     host.change_after_work = True
     assert host.run(tmp_path, "--once", "--image", REPO + "@" + A) == 0
-    assert host.work == [REPO + "@" + A, REPO + "@" + B]
-
-
-def test_manual_pin_runs_without_promotion(tmp_path: Path) -> None:
-    """An official immutable image can run before it is promoted."""
-    host = FakeHost()
-    assert host.run(tmp_path, "--once", "--image", REPO + "@" + B) == 0
-    assert host.work == [REPO + "@" + B]
+    assert host.work == [REPO + "@" + A, REPO + "@" + A]
 
 
 @pytest.mark.parametrize("status", [0, 10])

@@ -193,7 +193,7 @@ async def finalise(request: Request) -> JSONResponse:
             "image_digest_provenance": (
                 "unattested"
                 if lease["image_digest"] == "unattested"
-                else "configured-required-not-runtime-attested"
+                else "reported-not-runtime-attested"
             ),
             "gpu_memory_utilisation": lease["gpu_memory_utilisation"],
             "selected_gpu_index": lease["selected_gpu_index"],

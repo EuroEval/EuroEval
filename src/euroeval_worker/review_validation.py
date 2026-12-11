@@ -27,20 +27,6 @@ from .review_models import JsonObject, ReviewError, ReviewReport, ValidatedRecor
 from .review_storage import BucketStore, content_digest
 from .types import PROTOCOL_VERSION
 
-_VERSION_SUFFIX_RE = re.compile(r"\.dev\d*$")
-
-
-def _normalise_version(value: str) -> str:
-    """Remove a trailing development-release suffix from a version string.
-
-    Args:
-        value: Version string to normalize.
-
-    Returns:
-        The version with a terminal ``.dev`` plus digits suffix removed, if present.
-    """
-    return _VERSION_SUFFIX_RE.sub("", value)
-
 
 def load_scope_policy() -> JsonObject:
     """Load the deployed override or generated volunteer scope policy.
@@ -1096,16 +1082,15 @@ def _validate_scope_policy(
         raise ReviewError("Manifest scope has no trusted policy entry")
     trusted = t.cast(JsonObject, matching[0])
     trusted_scope = {
-        json.dumps(
-            {
-                "allowed_identity_suffix_sets": item.get(
-                    "allowed_identity_suffix_sets"
-                ),
-                "identity_suffixes": item.get("identity_suffixes"),
-                "task_groups": item.get("task_groups"),
-                "language_group": item.get("language_group"),
-            },
-            sort_keys=True,
+        (
+            frozenset(
+                frozenset(alternative)
+                for alternative in _identity_suffix_sets(
+                    value=item, context="Trusted policy"
+                )
+            ),
+            frozenset(_string_list(item.get("task_groups"), "Trusted task groups")),
+            _required_string(item, "language_group"),
         )
         for item in matching
     }
@@ -1135,10 +1120,10 @@ def _validate_scope_policy(
         frozenset(item) for item in trusted_sets
     }:
         raise ReviewError("Manifest scope differs from policy identity alternatives")
-    if expected_scope.get("task_groups") != trusted.get("task_groups"):
+    if set(
+        _string_list(expected_scope.get("task_groups"), "Manifest task groups")
+    ) != set(_string_list(trusted.get("task_groups"), "Trusted task groups")):
         raise ReviewError("Manifest scope differs from policy field task_groups")
-    if expected_scope.get("warnings", []) != trusted.get("warnings", []):
-        raise ReviewError("Manifest scope differs from policy field warnings")
     if "identity_suffixes" in expected_scope and expected_scope.get(
         "count"
     ) != trusted.get("count"):

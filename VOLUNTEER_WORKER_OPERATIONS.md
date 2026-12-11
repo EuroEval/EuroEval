@@ -511,11 +511,10 @@ operation.
    GitHub App device flow, Upstash database, private staging bucket, and scoped tokens.
    Check active leases and stop canonical writers before changing shared protocol,
    grant, or publication-lock configuration.
-2. Generate and commit `api/worker/scope-policy.json` and
-   `api/worker/_lib/scope-policy.generated.ts`. Confirm that their synchronized policy
-   and `EUROEVAL_VERSION` match the EuroEval package release. Separately confirm that
-   the intended worker package/image uses `VOLUNTEER_WORKER_VERSION` (currently
-   `1.0.0`).
+2. Generate and commit `api/worker/scope-policy.json`. Check its dataset, split and
+   shot-mode definitions against the intended evaluation scope; release labels need
+   not match. Report the intended package/image versions through `EUROEVAL_VERSION`
+   and `VOLUNTEER_WORKER_VERSION` (currently `1.0.0`).
 3. Build and publish the immutable GHCR commit-SHA candidate. Verify that it is public
    and that its exact digest can be pulled anonymously.
 4. Run the physical GPU canaries below for both architectures. Promote an index with
@@ -1163,9 +1162,10 @@ private runtime override's `services.api.environment` mapping:
 Preserve the current API image, credentials, unrelated environment, networks, limits
 and restart policy. Atomically update the private override without printing it or
 editing `.env`, then run `validate` and `up api --force-recreate` through the wrapper.
-Keep the prior runtime configuration and API image ID privately for rollback. Align
-the deployed scope policy with the advertised EuroEval version. A Compose-only
-migration does not change or promote the volunteer image.
+Keep the prior runtime configuration and API image ID privately for rollback. Check
+the deployed scope policy against the intended datasets and evaluation settings, not
+the advertised release label. A Compose-only migration does not change or promote the
+volunteer image.
 
 Verify the public release metadata for both architectures before promoting `latest`:
 

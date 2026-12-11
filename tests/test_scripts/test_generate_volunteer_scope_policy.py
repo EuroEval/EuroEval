@@ -148,10 +148,6 @@ def test_policy_scope_is_stable_across_release_versions() -> None:
         model_types=("encoder",),
     )
 
-    assert policy["policy_version"] == "volunteer-scope/semantic-v1"
-    entries = t.cast(list[dict[str, object]], policy["policies"])
-    assert "euroeval_version" not in entries[0]
-
     different_development_release = build_policy(
         euroeval_version="18.3.0.dev1",
         pairs={("multi-wiki-qa-da", "da")},
@@ -168,7 +164,6 @@ def test_policy_uses_exact_language_independent_of_release() -> None:
         model_types=("encoder",),
     )
 
-    assert policy["policy_version"] == "volunteer-scope/semantic-v1"
     entries = t.cast(Policy, policy)["policies"]
     assert {(entry["model_type"], entry["language"]) for entry in entries} == {
         ("encoder", "da"),

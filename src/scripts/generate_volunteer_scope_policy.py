@@ -78,7 +78,7 @@ def build_policy(
 
     Args:
         euroeval_version:
-            EuroEval version encoded in the policy and result identities.
+            Legacy release argument, validated but not used to select or label scope.
         pairs:
             Official dataset/language pairs available to volunteers.
         model_types (optional):

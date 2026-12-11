@@ -635,6 +635,7 @@ def test_broker_protocol_payload_is_canonical() -> None:
     assert client.claim("credential", HARDWARE).lease is None
     assert calls[0][2]["protocol_version"] == "volunteer-worker/v1"
     assert calls[0][2]["worker_version"] == "worker-1"
+    assert calls[0][2]["euroeval_version"] == importlib.metadata.version("euroeval")
     assert calls[0][2]["capabilities"] == ["canonical_coverage_v1"]
     hardware_payload = calls[0][2]["hardware"]
     assert isinstance(hardware_payload, dict)

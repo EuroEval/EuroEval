@@ -351,12 +351,12 @@ class _Lifecycle:
         """
         self.conflicts()
         self.call("volume", "create", self.args.volume, capture=True)
-        approved = self.retry(self.release)
+        selected = self.args.image or self.retry(self.release)
         prior = self.load()
-        inspector = prior or approved
+        inspector = prior or selected
         self.retry(lambda: self.call("pull", inspector))
         state = self.inspect(inspector)
-        current = self.resume(state, prior) or self.args.image or approved
+        current = self.resume(state, prior) or selected
         updates = 0
         while True:
             self.conflicts()
@@ -388,8 +388,7 @@ class _Lifecycle:
                 updates = 0
                 if status == 10:
                     self.sleep(30)
-            approved = self.retry(self.release)
-            current = approved
+            current = self.args.image or self.retry(self.release)
 
     def call(
         self, *parts: str, capture: bool = False, check: bool = True

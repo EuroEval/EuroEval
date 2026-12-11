@@ -21,6 +21,44 @@ REAL_MISSING_BUCKET_STDERR = (
 )
 
 
+def test_apply_accepts_different_euroeval_release_labels(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Confirmed setup is independent of the configured evaluation release.
+
+    Args:
+        monkeypatch:
+            Pytest fixture for replacing external operations.
+        capsys:
+            Pytest fixture for capturing output and checking secret redaction.
+    """
+    called = False
+
+    def confirmed_apply() -> list[operations.Diagnostic]:
+        """Model explicitly confirmed GitHub setup.
+
+        Returns:
+            An empty diagnostic list; the enclosing test checks whether this was called.
+        """
+        nonlocal called
+        called = True
+        return []
+
+    monkeypatch.setattr(operations, "source_versions", lambda: ("18.3.0.dev", "1.0.0"))
+    monkeypatch.setattr(operations, "apply_github", confirmed_apply)
+    for configured in ("18.3.0.dev", "18.3.0.dev1", "18.4.0"):
+        assert (
+            operations.apply(
+                environment={"EUROEVAL_VERSION": configured},
+                components={"github"},
+                confirmed=True,
+            )
+            == 0
+        )
+    assert called
+    assert "must exactly match" not in capsys.readouterr().out
+
+
 def test_apply_github_creates_only_missing_labels(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -298,44 +336,6 @@ def test_apply_hf_uses_explicit_us_region(monkeypatch: pytest.MonkeyPatch) -> No
     assert ["--region", "us"] == commands[2][7:9]
 
 
-def test_apply_rejects_noncanonical_euroeval_version_before_mutation(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Explicit version aliases and mismatches cannot reach an apply mutation.
-
-    Args:
-        monkeypatch:
-            Pytest fixture for replacing external operations.
-        capsys:
-            Pytest fixture for capturing output and checking secret redaction.
-    """
-    called = False
-
-    def unexpected_apply() -> list[operations.Diagnostic]:
-        """Record an unexpected attempt to apply changes.
-
-        Returns:
-            An empty diagnostic list; the enclosing test checks whether this was called.
-        """
-        nonlocal called
-        called = True
-        return []
-
-    monkeypatch.setattr(operations, "source_versions", lambda: ("18.3.0.dev", "1.0.0"))
-    monkeypatch.setattr(operations, "apply_github", unexpected_apply)
-    for configured in ("18.3.0.dev", "18.3.0.dev1", "18.4.0"):
-        assert (
-            operations.apply(
-                environment={"EUROEVAL_VERSION": configured},
-                components={"github"},
-                confirmed=True,
-            )
-            == 2
-        )
-    assert not called
-    assert "no changes were made" in capsys.readouterr().out
-
-
 def test_apply_requires_explicit_component_and_confirmation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -432,6 +432,37 @@ def test_check_policy_accepts_release_label_drift(
     )
     mismatch = operations.check_policy(environment={})
     assert not any(item.failed for item in mismatch)
+
+
+@pytest.mark.parametrize("root", [None, [], "policy", 42, True])
+def test_check_policy_reports_non_object_json(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, root: object
+) -> None:
+    """A malformed JSON root produces a diagnostic rather than a crash.
+
+    Args:
+        monkeypatch: Isolated policy files and generation command.
+        tmp_path: Temporary policy directory.
+        root: Valid JSON that is not a policy object.
+    """
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "api/worker/scope-policy.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(root), encoding="utf-8")
+    monkeypatch.setattr(operations, "source_versions", lambda: ("18.6.0", "1.0.0"))
+    monkeypatch.setattr(
+        operations,
+        "run_command",
+        lambda *args, **kwargs: operations.CommandResult(
+            returncode=0, stdout="", stderr=""
+        ),
+    )
+
+    diagnostics = operations.check_policy(environment={})
+
+    assert any(
+        item.failed and item.category == "missing config" for item in diagnostics
+    )
 
 
 def test_docker_inspection_preserves_safe_environment(

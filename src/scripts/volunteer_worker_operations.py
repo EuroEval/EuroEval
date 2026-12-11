@@ -168,16 +168,6 @@ def apply(
     Returns:
         Process exit status.
     """
-    configured_version = environment.get("EUROEVAL_VERSION")
-    if configured_version:
-        euroeval_version, _ = source_versions()
-        expected_version = normalise_version(euroeval_version)
-        if configured_version != expected_version:
-            print(
-                "EUROEVAL_VERSION must exactly match the canonical source version "
-                f"{expected_version}; no changes were made."
-            )
-            return 2
     if local_secrets:
         if components:
             print("--local-secrets cannot be combined with another apply scope.")
@@ -1025,7 +1015,7 @@ def check_hf(*, environment: dict[str, str]) -> list[Diagnostic]:
 
 
 def check_policy(*, environment: dict[str, str]) -> list[Diagnostic]:
-    """Check source versions and both generated policy artifacts.
+    """Check source metadata and the generated semantic scope policy.
 
     Args:
         environment:
@@ -1049,7 +1039,7 @@ def check_policy(*, environment: dict[str, str]) -> list[Diagnostic]:
     policy_path = Path("api/worker/scope-policy.json")
     try:
         policy = json.loads(policy_path.read_text(encoding="utf-8"))
-        if not isinstance(policy.get("policies"), list):
+        if not isinstance(policy, dict) or not isinstance(policy.get("policies"), list):
             raise ValueError("policies must be a list")
     except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
         result.append(

@@ -73,33 +73,61 @@ def expected_scope(
         and item.get("model_type") == model_type
         and item.get("language") == language
     ]
-    match = matches[0] if matches else None
-    if len(matches) > 1:
-        scopes = {
-            json.dumps(
-                {
-                    "allowed_identity_suffix_sets": item.get(
-                        "allowed_identity_suffix_sets"
-                    ),
-                    "identity_suffixes": item.get("identity_suffixes"),
-                    "task_groups": item.get("task_groups"),
-                    "language_group": item.get("language_group"),
-                },
-                sort_keys=True,
-            )
-            for item in matches
-        }
-        if len(scopes) > 1:
-            raise HTTPException(
-                status_code=503,
-                detail="Trusted scope has ambiguous model and language entries.",
-            )
-        match = matches[0]
-    if match is None:
+    if not matches:
         raise HTTPException(
             status_code=422,
             detail="This model type and language has no trusted expected scope.",
         )
+    checked = [_checked_scope(match=match) for match in matches]
+    signatures = {
+        (frozenset(frozenset(items) for items in clean), frozenset(tasks), group)
+        for clean, tasks, group, _ in checked
+    }
+    if len(signatures) > 1:
+        raise HTTPException(
+            status_code=503,
+            detail="Trusted scope has ambiguous model and language entries.",
+        )
+    clean, tasks, language_group_value, warnings = checked[0]
+    return {
+        "euroeval_version": version,
+        "model_type": model_type,
+        "language": language,
+        "language_group": language_group_value,
+        "policy_version": t.cast(str, policy["policy_version"]),
+        "allowed_identity_suffix_sets": clean,
+        "task_groups": tasks,
+        "warnings": warnings,
+    }
+
+
+def _canonical_version(version: str) -> str:
+    """Normalise development versions to the policy's canonical spelling.
+
+    Args:
+        version:
+            Requested EuroEval version.
+
+    Returns:
+        Version with an explicit development sequence.
+    """
+    return re.sub(r"\.dev$", ".dev0", version)
+
+
+def _checked_scope(
+    match: dict[str, object],
+) -> tuple[list[list[str]], list[str], str, list[str]]:
+    """Validate one trusted scope before comparing or returning its contents.
+
+    Args:
+        match: Configured model-type and language entry.
+
+    Returns:
+        Fresh identity alternatives, task groups, language group and diagnostics.
+
+    Raises:
+        HTTPException: If the configured scope is missing or malformed.
+    """
     if "identity_suffixes" in match:
         raise HTTPException(
             status_code=503,
@@ -153,16 +181,7 @@ def expected_scope(
         raise HTTPException(
             status_code=503, detail="Trusted expected scope contains invalid warnings."
         )
-    return {
-        "euroeval_version": version,
-        "model_type": model_type,
-        "language": language,
-        "language_group": language_group_value,
-        "policy_version": t.cast(str, policy["policy_version"]),
-        "allowed_identity_suffix_sets": clean,
-        "task_groups": list(tasks),
-        "warnings": list(warnings),
-    }
+    return clean, list(tasks), language_group_value, list(warnings)
 
 
 def _canonical_suffix(value: object) -> str:
@@ -204,19 +223,6 @@ def _canonical_suffix(value: object) -> str:
             detail="Trusted expected scope contains a non-canonical identity.",
         )
     return value
-
-
-def _canonical_version(version: str) -> str:
-    """Normalise development versions to the policy's canonical spelling.
-
-    Args:
-        version:
-            Requested EuroEval version.
-
-    Returns:
-        Version with an explicit development sequence.
-    """
-    return re.sub(r"\.dev$", ".dev0", version)
 
 
 def _load_policy() -> dict[str, object]:
@@ -262,14 +268,3 @@ def language_group(language: str) -> str | None:
     """
     canonical = LANGUAGE_PARENTS.get(language, language)
     return next((name for name, codes in GROUPS.items() if canonical in codes), None)
-
-
-def validate_scope_policy_version(euroeval_version: str) -> None:
-    """Validate trusted scope configuration without requiring a release label.
-
-    Args:
-        euroeval_version:
-            Installed or requested EuroEval version.
-
-    """
-    _load_policy()
