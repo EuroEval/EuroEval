@@ -18,6 +18,14 @@ def test_heartbeat_accepts_valid_response_after_31_seconds(
     """Allow a heartbeat response that takes longer than the ordinary request limit."""
 
     def urlopen(request: urllib.request.Request, *, timeout: float) -> _Response:
+        """Reject transport budgets shorter than the simulated response delay.
+
+        Returns:
+            A response after the transport budget passes validation.
+
+        Raises:
+            TimeoutError: If the transport budget is too short.
+        """
         if timeout < 31:
             raise TimeoutError("response exceeded the transport deadline")
         return _Response()
@@ -31,7 +39,10 @@ def test_heartbeat_accepts_valid_response_after_31_seconds(
 
 
 class _Response:
+    """Minimal context-managed response returned by the broker transport stub."""
+
     def __enter__(self) -> _Response:
+        """Return this response from its context manager."""
         return self
 
     def __exit__(
@@ -40,9 +51,11 @@ class _Response:
         _exc_value: BaseException | None,
         traceback: types.TracebackType | None,
     ) -> None:
+        """Close the response context without additional cleanup."""
         return None
 
     def read(self) -> bytes:
+        """Return the encoded heartbeat response body."""
         return json.dumps(
             {
                 "protocol_version": "volunteer-worker/v1",
