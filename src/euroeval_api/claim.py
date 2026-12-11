@@ -31,7 +31,7 @@ from .dependencies import (
     require_protocol,
 )
 from .github import GitHub, GithubIssue
-from .grants import WorkerIdentity
+from .grants import UserGrants, WorkerIdentity
 from .hardware import fits_gpu, selected_gpu, valid_hardware
 from .leases import Lease
 from .markers import (
@@ -85,6 +85,9 @@ async def claim(request: Request) -> JSONResponse:
     started = time.monotonic()
     identity = await authenticate(request=request)
     redis = await get_redis(request=request)
+    await UserGrants(http=get_http(request=request), redis=redis).check_user_grant(
+        identity=identity
+    )
     await progress.reconcile_pending_progress(
         http=get_http(request=request), redis=redis, identity=identity
     )
@@ -141,7 +144,7 @@ async def claim(request: Request) -> JSONResponse:
     except HTTPException as error:
         if (
             time.monotonic() >= transaction.discovery_deadline
-            and error.status_code != 426
+            and error.status_code not in {401, 426}
         ):
             raise HTTPException(
                 status_code=503,
