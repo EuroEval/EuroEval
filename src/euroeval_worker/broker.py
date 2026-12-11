@@ -9,6 +9,7 @@ import logging
 import time
 import typing as t
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from . import __version__
@@ -620,8 +621,10 @@ def _http_request(
     )
     if authorization is not None:
         request.add_unredirected_header("Authorization", authorization)
+    path = urllib.parse.urlsplit(url).path.rstrip("/")
+    timeout = 60 if path.endswith("/heartbeat") else 30
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             decoded = json.loads(response.read())
     except urllib.error.HTTPError as error:
         try:

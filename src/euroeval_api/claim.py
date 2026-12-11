@@ -31,7 +31,7 @@ from .dependencies import (
     require_protocol,
 )
 from .github import GitHub, GithubIssue
-from .grants import WorkerIdentity
+from .grants import UserGrants, WorkerIdentity
 from .hardware import fits_gpu, selected_gpu, valid_hardware
 from .leases import Lease
 from .markers import (
@@ -84,9 +84,6 @@ async def claim(request: Request) -> JSONResponse:
     started = time.monotonic()
     identity = await authenticate(request=request)
     redis = await get_redis(request=request)
-    await progress.reconcile_pending_progress(
-        http=get_http(request=request), redis=redis, identity=identity
-    )
     await enforce_rate_limit(
         redis=redis,
         key=f"euroeval:worker:limit:claim:{identity['hash']}",
@@ -104,6 +101,12 @@ async def claim(request: Request) -> JSONResponse:
     )
     try:
         async with asyncio.timeout_at(transaction.response_deadline):
+            await progress.reconcile_pending_progress(
+                http=get_http(request=request), redis=redis, identity=identity
+            )
+            await UserGrants(
+                http=get_http(request=request), redis=redis
+            ).check_user_grant(identity=identity)
             lease = await transaction.run()
         if lease is None:
             return JSONResponse(
@@ -139,7 +142,7 @@ async def claim(request: Request) -> JSONResponse:
     except HTTPException as error:
         if (
             time.monotonic() >= transaction.discovery_deadline
-            and error.status_code != 426
+            and error.status_code not in {401, 426}
         ):
             raise HTTPException(
                 status_code=503,
@@ -602,9 +605,10 @@ class _Claim:
             await self._compensate(snapshot=snapshot, lease=lease, mutex=mutex)
             raise
         try:
-            async with asyncio.timeout(
-                max(0.001, min(3, self.response_deadline - time.monotonic()))
-            ):
+            repair_budget = min(30, self.response_deadline - time.monotonic() - 3)
+            if repair_budget <= 0:
+                return lease
+            async with asyncio.timeout(repair_budget):
                 await self.github.reconcile_public_assignments(
                     redis=self.redis,
                     issue=after,

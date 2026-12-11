@@ -7,6 +7,7 @@ import datetime as dt
 import logging
 import typing as t
 
+import httpx
 from fastapi import APIRouter, HTTPException, Request
 
 from . import progress
@@ -19,6 +20,7 @@ from .dependencies import (
     require_protocol,
 )
 from .github import GitHub, require_lease_ownership
+from .grants import UserGrants
 from .leases import require_live_lease
 from .markers import (
     VolunteerMarker,
@@ -146,7 +148,7 @@ async def heartbeat(request: Request) -> dict[str, object]:
         if lease.get("ownership_mode") == "public":
             worker_identity = identity
             try:
-                async with asyncio.timeout(3):
+                async with asyncio.timeout(30):
                     await github.reconcile_public_assignments(
                         redis=redis,
                         issue=fenced_issue,
@@ -157,16 +159,33 @@ async def heartbeat(request: Request) -> dict[str, object]:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                logger.warning(
-                    "Public assignment projection is pending: %s", type(exc).__name__
+                status = (
+                    exc.response.status_code
+                    if isinstance(exc, httpx.HTTPStatusError)
+                    else None
                 )
-        return {
-            "protocol_version": PROTOCOL_VERSION,
-            "lease_id": lease_id,
-            "expires_at": expires_at,
-        }
+                logger.warning(
+                    "Public assignment projection is pending: %s (HTTP %s)",
+                    type(exc).__name__,
+                    status if status is not None else "n/a",
+                )
     finally:
         await mutex.release()
         await progress.reconcile_evaluation_progress(
             http=get_http(request=request), redis=redis, identity=identity, lease=lease
         )
+    try:
+        async with asyncio.timeout(20):
+            await UserGrants(
+                http=get_http(request=request), redis=redis
+            ).check_user_grant(identity=identity)
+    except TimeoutError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="GitHub authorization could not be verified in time.",
+        ) from error
+    return {
+        "protocol_version": PROTOCOL_VERSION,
+        "lease_id": lease_id,
+        "expires_at": expires_at,
+    }
