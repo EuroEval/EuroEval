@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import collections.abc as c
 import hashlib
@@ -734,6 +735,8 @@ async def test_reconciliation_assigns_missing_volunteer_after_comment(
                     return httpx.Response(200, json=issue)
             if path == "/repos/EuroEval/EuroEval/issues/7/assignees":
                 if request.method == "POST" and github.comments:
+                    if heartbeat:
+                        await asyncio.sleep(3.1)
                     issue["assignees"] = [{"login": "volunteer"}]
                     return httpx.Response(200, json=issue)
             if path == "/repos/EuroEval/EuroEval/assignees/volunteer":

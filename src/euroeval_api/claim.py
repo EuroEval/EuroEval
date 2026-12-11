@@ -605,7 +605,7 @@ class _Claim:
             raise
         try:
             async with asyncio.timeout(
-                max(0.001, min(3, self.response_deadline - time.monotonic()))
+                max(0.001, min(30, self.response_deadline - time.monotonic()))
             ):
                 await self.github.reconcile_public_assignments(
                     redis=self.redis,
