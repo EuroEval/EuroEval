@@ -179,7 +179,7 @@ def official_datasets_for_language(language_name: str) -> OrderedDict[str, list[
 
     by_task: dict[str, list[str]] = {t: [] for t in LEADERBOARD_TASKS}
     for cfg in _iter_all_dataset_configs():
-        if cfg.unofficial:
+        if cfg.unofficial or cfg.name == "schibsted-sv":
             continue
         if cfg.task.name not in by_task:
             continue
