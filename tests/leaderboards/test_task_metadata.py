@@ -8,6 +8,7 @@ from leaderboards import task_metadata
 from leaderboards.constants import LEADERBOARD_TASKS
 from leaderboards.enums import LeaderboardCategory
 from leaderboards.task_metadata import (
+    all_dataset_names,
     category_includes_task,
     official_datasets_for_language,
     task_category,
@@ -96,6 +97,14 @@ def test_hallucination_is_included_in_leaderboard_dataset_selection() -> None:
     """Official RAGTruth results are available to chat leaderboards."""
     assert "hallucination" in LEADERBOARD_TASKS
     assert "ragtruth-da" in official_datasets_for_language("danish")["hallucination"]
+
+
+def test_swedish_summarisation_is_held_out_from_leaderboards() -> None:
+    """Swedish summarisation remains held out pending enough evaluations."""
+    datasets = official_datasets_for_language("swedish")
+
+    assert "summarisation" not in datasets
+    assert "swedn" not in all_dataset_names()
 
 
 def test_task_category_european_values_is_exempt_from_instruct_exclusive() -> None:
