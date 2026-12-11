@@ -604,9 +604,10 @@ class _Claim:
             await self._compensate(snapshot=snapshot, lease=lease, mutex=mutex)
             raise
         try:
-            async with asyncio.timeout(
-                max(0.001, min(30, self.response_deadline - time.monotonic()))
-            ):
+            repair_budget = min(30, self.response_deadline - time.monotonic() - 3)
+            if repair_budget <= 0:
+                return lease
+            async with asyncio.timeout(repair_budget):
                 await self.github.reconcile_public_assignments(
                     redis=self.redis,
                     issue=after,
