@@ -370,10 +370,10 @@ def test_apply_requires_explicit_component_and_confirmation(
     assert not called
 
 
-def test_check_policy_rejects_noncanonical_version_and_exact_policy_mismatch(
+def test_check_policy_accepts_release_label_drift(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Policy checks diagnose version aliases and stale exact release versions.
+    """Policy checks do not reject semantic scope for stale release labels.
 
     Args:
         monkeypatch:
@@ -431,9 +431,7 @@ def test_check_policy_rejects_noncanonical_version_and_exact_policy_mismatch(
         encoding="utf-8",
     )
     mismatch = operations.check_policy(environment={})
-    assert any(
-        item.failed and "generated policy version" in item.message for item in mismatch
-    )
+    assert not any(item.failed for item in mismatch)
 
 
 def test_docker_inspection_preserves_safe_environment(

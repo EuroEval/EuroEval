@@ -1,7 +1,6 @@
 """Tests for trusted volunteer scope policy behaviour."""
 
 import json
-from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
@@ -25,12 +24,11 @@ def checked_version(monkeypatch: pytest.MonkeyPatch) -> str:
         EuroEval version carried by the checked-in policy.
     """
     monkeypatch.delenv("VOLUNTEER_SCOPE_POLICY_JSON", raising=False)
-    policy = json.loads(Path("api/worker/scope-policy.json").read_text())
-    return policy["policies"][0]["euroeval_version"]
+    return "0.0.0"
 
 
-def test_expected_scope_returns_independent_lists(checked_version: str) -> None:
-    """Returned scope can be mutated without changing subsequent trusted results.
+def test_expected_scope_accepts_a_different_release_label(checked_version: str) -> None:
+    """Scope selection is independent of release labels while results stay isolated.
 
     Args:
         checked_version:

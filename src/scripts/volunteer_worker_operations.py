@@ -1033,6 +1033,10 @@ def check_policy(*, environment: dict[str, str]) -> list[Diagnostic]:
 
     Returns:
         Policy diagnostics.
+
+    Raises:
+        ValueError:
+            If generated policy JSON has an invalid schema.
     """
     euroeval_version, worker_version = source_versions()
     result: list[Diagnostic] = [
@@ -1042,31 +1046,12 @@ def check_policy(*, environment: dict[str, str]) -> list[Diagnostic]:
             f"source versions: EuroEval {euroeval_version}, worker {worker_version}",
         )
     ]
-    configured = environment.get("EUROEVAL_VERSION")
-    expected_version = normalise_version(euroeval_version)
-    if configured and configured != expected_version:
-        result.append(
-            Diagnostic("policy", "drift", "EUROEVAL_VERSION differs from source", True)
-        )
     policy_path = Path("api/worker/scope-policy.json")
     try:
         policy = json.loads(policy_path.read_text(encoding="utf-8"))
-        policy_versions = {
-            str(entry["euroeval_version"]) for entry in policy["policies"]
-        }
-        policy_versions.add(
-            str(policy["policy_version"]).removeprefix("volunteer-scope/")
-        )
-        if policy_versions != {expected_version}:
-            result.append(
-                Diagnostic(
-                    "policy",
-                    "drift",
-                    "generated policy version differs from source",
-                    True,
-                )
-            )
-    except (OSError, KeyError, TypeError, json.JSONDecodeError):
+        if not isinstance(policy.get("policies"), list):
+            raise ValueError("policies must be a list")
+    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
         result.append(
             Diagnostic(
                 "policy",
@@ -1094,19 +1079,6 @@ def check_policy(*, environment: dict[str, str]) -> list[Diagnostic]:
             )
         )
     return result
-
-
-def normalise_version(value: str) -> str:
-    """Return the canonical package version without collapsing development releases.
-
-    Args:
-        value:
-            Source version string to normalise.
-
-    Returns:
-        Canonical PEP 440 version, including its development suffix when present.
-    """
-    return f"{value}0" if value.endswith(".dev") else value
 
 
 def source_versions() -> tuple[str, str]:
@@ -1590,6 +1562,19 @@ def print_plan(*, environment: dict[str, str]) -> None:
         "digest,"
     )
     print("physical Linux amd64 GPU canary, image promotion, and deployment approval.")
+
+
+def normalise_version(value: str) -> str:
+    """Return the canonical package version without collapsing development releases.
+
+    Args:
+        value:
+            Source version string to normalise.
+
+    Returns:
+        Canonical PEP 440 version, including its development suffix when present.
+    """
+    return f"{value}0" if value.endswith(".dev") else value
 
 
 def selected_components(

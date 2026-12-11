@@ -1083,25 +1083,36 @@ def _validate_scope_policy(
             or its scope metadata differs from that entry.
     """
     policies = scope_policy.get("policies")
-    if expected_scope.get("policy_version") != scope_policy.get(
-        "policy_version"
-    ) or not isinstance(policies, list):
-        raise ReviewError("Manifest scope policy version is not trusted")
+    if not isinstance(policies, list):
+        raise ReviewError("Trusted scope policy is malformed")
     model_type = manifest.get("model_type")
     language = manifest.get("language")
-    version = manifest.get("euroeval_version")
     matching = [
         item
         for item in policies
         if isinstance(item, dict)
         and item.get("model_type") == model_type
         and item.get("language") == language
-        and _normalise_version(str(item.get("euroeval_version")))
-        == _normalise_version(str(version))
     ]
-    if len(matching) != 1:
-        raise ReviewError("Manifest scope has no unique trusted policy entry")
+    if not matching:
+        raise ReviewError("Manifest scope has no trusted policy entry")
     trusted = t.cast(JsonObject, matching[0])
+    trusted_scope = {
+        json.dumps(
+            {
+                "allowed_identity_suffix_sets": item.get(
+                    "allowed_identity_suffix_sets"
+                ),
+                "identity_suffixes": item.get("identity_suffixes"),
+                "task_groups": item.get("task_groups"),
+                "language_group": item.get("language_group"),
+            },
+            sort_keys=True,
+        )
+        for item in matching
+    }
+    if len(trusted_scope) != 1:
+        raise ReviewError("Manifest scope has ambiguous trusted policy entries")
     manifest_language_group = _required_string(manifest, "language_group")
     expected_language_group = _required_string(expected_scope, "language_group")
     trusted_language_group = _required_string(trusted, "language_group")

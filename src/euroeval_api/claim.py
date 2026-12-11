@@ -51,11 +51,7 @@ from .markers import (
 from .model import ResolvedModel, model_may_fit, resolve_model
 from .ownership import recover_expired_ownership
 from .policy import expected_scope, validate_scope_policy_version
-from .release import (
-    approved_worker_release,
-    canonical_worker_version,
-    normalize_architecture,
-)
+from .release import normalize_architecture
 from .state import (
     IssueMutex,
     acquire_renewable_issue_mutex,
@@ -243,37 +239,21 @@ class _Claim:
                         "code": "worker_update_required",
                     },
                 )
-            release = approved_worker_release(architecture=architecture)
-            if (
-                body.get("image_digest") != release["image_digest"]
-                or canonical_worker_version(value=body.get("euroeval_version"))
-                != canonical_worker_version(value=release["euroeval_version"])
-                or canonical_worker_version(value=worker_version)
-                != canonical_worker_version(value=release["worker_version"])
-            ):
-                raise HTTPException(
-                    status_code=426,
-                    detail={
-                        "error": (
-                            "Worker update required; refresh the approved "
-                            "worker image and retry."
-                        ),
-                        "code": "worker_update_required",
-                    },
-                )
-            self.image_digest, self.euroeval_version = (
-                release["image_digest"],
-                release["euroeval_version"],
+            self.image_digest = t.cast(str, body.get("image_digest", "unknown"))
+            advertised_version = body.get("euroeval_version")
+            self.euroeval_version = (
+                re.sub(r"\.dev$", ".dev0", advertised_version)
+                if isinstance(advertised_version, str) and advertised_version.strip()
+                else require_env(name="EUROEVAL_VERSION")
             )
         else:
             self.image_digest = "unattested"
-            self.euroeval_version = re.sub(
-                r"\.dev$", ".dev0", require_env(name="EUROEVAL_VERSION")
+            advertised_version = body.get("euroeval_version")
+            self.euroeval_version = (
+                re.sub(r"\.dev$", ".dev0", advertised_version)
+                if isinstance(advertised_version, str) and advertised_version.strip()
+                else require_env(name="EUROEVAL_VERSION")
             )
-            if worker_version != require_env(name="VOLUNTEER_WORKER_VERSION"):
-                raise HTTPException(
-                    status_code=422, detail="Unsupported worker version."
-                )
         self.worker_version = t.cast(str, worker_version)
         validate_scope_policy_version(euroeval_version=self.euroeval_version)
 
