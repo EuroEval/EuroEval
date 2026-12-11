@@ -24,6 +24,15 @@ To build and deploy the frontend to production, run `make frontend`. This builds
 project with `vercel build --prod` and deploys it with
 `vercel deploy --prebuilt --prod`.
 
+### Production API deployment
+
+The Sparkie API and Redis are managed by `compose.api.yaml`. Use
+`src/scripts/api_compose.py` and the private server-side runtime override, never manual
+container recreation. Read the local-deployment section of
+`VOLUNTEER_WORKER_OPERATIONS.md` before changing the deployment or advertised worker
+release. Preserve the external Redis volume and never run competing Redis writers.
+Production changes require explicit user permission.
+
 ### Leaderboard Generation
 
 Python package with config in `pyproject.toml` (same as evaluation framework) and source
