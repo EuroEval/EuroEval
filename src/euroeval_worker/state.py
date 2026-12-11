@@ -16,7 +16,8 @@ from .types import (
     JsonObject,
     Lease,
     ModelEvidence,
-    _expected_scope,
+    decode_expected_scope,
+    parse_identity_suffixes,
 )
 
 logger = logging.getLogger(__name__)
@@ -50,7 +51,6 @@ def _lease_from_state(value: object) -> Lease:
         "expires_at",
         "model_type",
         "model_metadata",
-        "expected_scope",
     )
     if any(key not in value for key in required):
         raise ValueError("lease is incomplete")
@@ -94,7 +94,11 @@ def _lease_from_state(value: object) -> Lease:
         raise ValueError("model_metadata is malformed")
     if evidence_type != model_type:
         raise ValueError("model metadata contradicts model_type")
-    expected_scope = _expected_scope(value=value["expected_scope"])
+    expected_scope = (
+        decode_expected_scope(value=value["expected_scope"])
+        if value.get("expected_scope") is not None
+        else None
+    )
     return Lease(
         lease_id=value["lease_id"],
         issue_number=value["issue_number"],
@@ -322,6 +326,8 @@ class StateStore:
                 isinstance(item, str) for item in suffixes
             ):
                 raise ValueError("applicable_identity_suffixes is malformed")
+            if suffixes:
+                parse_identity_suffixes(suffixes)
             if not isinstance(evaluation_complete, bool):
                 raise ValueError("evaluation_complete is malformed")
             managed_image_digest = raw.get("managed_image_digest")
@@ -662,6 +668,9 @@ class StateStore:
         Raises:
             RuntimeError: If there is no active lease.
         """
+        applicable_identity_suffixes = parse_identity_suffixes(
+            list(applicable_identity_suffixes)
+        )
         with self._lock:
             active = self.load_active()
             if active is None:

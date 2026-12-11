@@ -1,6 +1,6 @@
 """Public-interface tests for resuming benchmark evaluations."""
 
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from copy import copy
 from dataclasses import replace
 from pathlib import Path
@@ -168,7 +168,8 @@ def run_benchmark(
     dataset_config: DatasetConfig,
     model: str | Sequence[str] = "model-a",
     completed_identities: Sequence[ResultIdentity] | None = None,
-    on_plan: Callable[[Sequence[ResultIdentity]], None] | None = None,
+    on_plan: Callable[[Sequence[ResultIdentity]], Iterable[ResultIdentity] | None]
+    | None = None,
     on_result: Callable[[BenchmarkResult], None] | None = None,
     save_results: bool = False,
     force: bool = True,
@@ -367,6 +368,28 @@ def test_hook_errors_propagate_after_model_cleanup(
     assert models and all(model.closed for model in models)
 
 
+def test_invalid_plan_completions_release_model(
+    benchmarker: tuple[Benchmarker, list[FakeModel]], dataset_config: DatasetConfig
+) -> None:
+    """Invalid callback completions fail before evaluation and release resources.
+
+    Args:
+        benchmarker: Runner and observable owned resources.
+        dataset_config: Dataset to plan.
+    """
+    runner, models = benchmarker
+    reported: list[BenchmarkResult] = []
+    with pytest.raises(TypeError):
+        run_benchmark(
+            runner,
+            dataset_config,
+            on_plan=lambda identities: cast(list[ResultIdentity], ["invalid"]),
+            on_result=reported.append,
+        )
+    assert reported == []
+    assert models and all(model.closed for model in models)
+
+
 def test_plan_and_results_expose_matching_identities(
     benchmarker: tuple[Benchmarker, list[FakeModel]], dataset_config: DatasetConfig
 ) -> None:
@@ -405,6 +428,42 @@ def test_plan_and_results_expose_matching_identities(
     assert set(planned) == {completed, remaining}
     assert [result.identity for result in reported] == [remaining]
     assert [result.identity for result in results] == [remaining]
+
+
+def test_plan_callback_completions_skip_evaluation(
+    benchmarker: tuple[Benchmarker, list[FakeModel]], dataset_config: DatasetConfig
+) -> None:
+    """Broker coverage returned by a plan hook skips only the covered identity.
+
+    Args:
+        benchmarker: Public runner with observable model resources.
+        dataset_config: Dataset supporting both shot modes.
+    """
+    runner, models = benchmarker
+    plans: list[ResultIdentity] = []
+    reported: list[BenchmarkResult] = []
+
+    def register(identities: Sequence[ResultIdentity]) -> Iterable[ResultIdentity]:
+        """Report the few-shot evaluation as already covered.
+
+        Args:
+            identities: Complete applicable plan.
+
+        Returns:
+            A lazy iterable of covered evaluations.
+        """
+        plans.extend(identities)
+        return (identity for identity in identities if identity.few_shot is True)
+
+    results = run_benchmark(
+        runner, dataset_config, on_plan=register, on_result=reported.append
+    )
+    remaining = {identity for identity in plans if identity.few_shot is False}
+    assert len(plans) == 2
+    assert remaining
+    assert {result.identity for result in results} == remaining
+    assert {result.identity for result in reported} == remaining
+    assert models and all(model.closed for model in models)
 
 
 @pytest.mark.parametrize(

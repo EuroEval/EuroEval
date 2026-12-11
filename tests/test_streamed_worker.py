@@ -7,11 +7,101 @@ from pathlib import Path
 
 import pytest
 
+from euroeval.data_models import ResultIdentity
 from euroeval_worker import runtime
-from euroeval_worker.broker import BrokerProtocol
+from euroeval_worker.broker import BrokerError, BrokerProtocol, PlanAlreadyCovered
 from euroeval_worker.state import StateStore
-from euroeval_worker.types import Claim, EEERecord, ExpectedScope, Lease
-from tests.test_euroeval_worker import HARDWARE, LEASE
+from euroeval_worker.types import Claim, EEERecord, Lease
+from tests.test_euroeval_worker import HARDWARE, LEASE, Broker
+
+
+@pytest.mark.parametrize("already_covered", [True, False])
+def test_registration_outcome_does_not_become_evaluation_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, already_covered: bool
+) -> None:
+    """Covered plans release normally; broker failures retain their error type.
+
+    Args:
+        monkeypatch: Fixture replacing authentication and hardware safety.
+        tmp_path: Isolated restart directory.
+        already_covered: Whether registration found complete canonical coverage.
+    """
+    monkeypatch.setattr(
+        runtime, "authenticate", lambda client, state: ("cred", "login")
+    )
+    monkeypatch.setattr(
+        runtime, "check_model_safety", lambda lease, gpus, free_disk_bytes=None: None
+    )
+    plan = ('["dataset",false,false]',)
+
+    class PlanBroker(Broker):
+        """Expose the broker's terminal registration outcome."""
+
+        def register_plan(
+            self,
+            credential: str,
+            lease_id: str,
+            applicable_identity_suffixes: tuple[str, ...],
+        ) -> tuple[str, ...]:
+            """Respond without starting model evaluation.
+
+            Args:
+                credential: Worker credential.
+                lease_id: Active lease.
+                applicable_identity_suffixes: Runtime plan.
+
+            Raises:
+                PlanAlreadyCovered: Complete canonical coverage.
+                BrokerError: Non-evaluation registration failure.
+            """
+            assert applicable_identity_suffixes == plan
+            if already_covered:
+                raise PlanAlreadyCovered("already covered")
+            raise BrokerError("registration unavailable", status=503)
+
+    class PlanEvaluator:
+        """Register a plan before producing any evaluation results."""
+
+        def evaluate(
+            self,
+            lease: Lease,
+            output_path: Path,
+            *,
+            on_plan: Callable[[Sequence[str]], Sequence[ResultIdentity]],
+            on_result: Callable[[EEERecord], None],
+            completed_identities: set[str],
+        ) -> list[EEERecord]:
+            """Stop at the registration outcome.
+
+            Args:
+                lease: Active lease.
+                output_path: Isolated output path.
+                on_plan: Runtime registration callback.
+                on_result: Runtime result callback.
+                completed_identities: Durable previous results.
+
+            """
+            on_plan(plan)
+            pytest.fail("registration must stop evaluation")
+
+    broker = PlanBroker()
+    state = StateStore(tmp_path)
+    worker = runtime.Worker(
+        client=t.cast(BrokerProtocol, broker),
+        state=state,
+        evaluator=t.cast(runtime.Evaluator, PlanEvaluator()),
+        hardware_factory=lambda: HARDWARE,
+    )
+    if already_covered:
+        worker.run(once=True)
+        assert broker.releases == ["already_covered"]
+    else:
+        with pytest.raises(BrokerError, match="registration unavailable"):
+            worker.run(once=True)
+        assert broker.releases == ["worker_failed"]
+    assert broker.submissions == 0
+    assert not broker.finalised
+    assert state.load_active() is None
 
 
 def test_worker_resumes_partial_streamed_evaluation(
@@ -29,16 +119,12 @@ def test_worker_resumes_partial_streamed_evaluation(
     monkeypatch.setattr(
         runtime, "check_model_safety", lambda lease, gpus, free_disk_bytes=None: None
     )
-    suffixes = ('["dataset",false,false]', '["dataset",false,true]')
-    scope = ExpectedScope(
-        policy_version="test-policy",
-        language_group="da",
-        allowed_identity_suffix_sets=(suffixes,),
-        count=2,
-        warnings=(),
-        task_groups=("sequence_classification",),
+    suffixes = (
+        '["dataset",false,false]',
+        '["dataset",false,true]',
+        '["covered-dataset",false,false]',
     )
-    lease = dataclasses.replace(LEASE, expected_scope=scope)
+    lease = dataclasses.replace(LEASE, expected_scope=None)
     results = tuple(
         EEERecord(
             {
@@ -73,7 +159,7 @@ def test_worker_resumes_partial_streamed_evaluation(
             lease: Lease,
             output_path: Path,
             *,
-            on_plan: Callable[[Sequence[str]], None] | None = None,
+            on_plan: Callable[[Sequence[str]], Sequence[ResultIdentity]] | None = None,
             on_result: Callable[[EEERecord], None] | None = None,
             completed_identities: Sequence[str] = (),
         ) -> list[EEERecord]:
@@ -96,7 +182,14 @@ def test_worker_resumes_partial_streamed_evaluation(
             self.completed.append(tuple(completed_identities))
             assert callable(on_plan)
             assert callable(on_result)
-            on_plan(suffixes)
+            assert on_plan(suffixes) == [
+                ResultIdentity(
+                    model=LEASE.model_id,
+                    dataset="covered-dataset",
+                    validation_split=False,
+                    few_shot=False,
+                )
+            ]
             self.attempt += 1
             if self.attempt == 1:
                 on_result(results[0])
@@ -113,6 +206,7 @@ def test_worker_resumes_partial_streamed_evaluation(
             self.submitted: list[str] = []
             self.finalised = 0
             self.claims = 0
+            self.plans: list[tuple[str, ...]] = []
 
         def claim(self, credential: str, hardware: object) -> Claim:
             """Return the same lease initially and after process restart."""
@@ -138,6 +232,26 @@ def test_worker_resumes_partial_streamed_evaluation(
             """
             del credential, lease_id
             return lease.expires_at
+
+        def register_plan(
+            self,
+            credential: str,
+            lease_id: str,
+            applicable_identity_suffixes: tuple[str, ...],
+        ) -> tuple[str, ...]:
+            """Accept an immutable plan, including repeat registration on restart.
+
+            Args:
+                credential: Worker credential.
+                lease_id: Active lease.
+                applicable_identity_suffixes: Full runtime plan.
+
+            Returns:
+                Canonical coverage for the separate covered dataset.
+            """
+            del credential, lease_id
+            self.plans.append(applicable_identity_suffixes)
+            return (suffixes[2],)
 
         def submit_result(
             self, credential: str, lease: Lease, result: EEERecord
@@ -176,4 +290,5 @@ def test_worker_resumes_partial_streamed_evaluation(
     assert evaluator.completed[1] == (suffixes[0],)
     assert broker.submitted == [results[0].digest, results[1].digest]
     assert broker.finalised == 1
+    assert broker.plans == [suffixes, suffixes]
     assert StateStore(tmp_path).load_active() is None
