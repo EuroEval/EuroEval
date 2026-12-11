@@ -269,25 +269,39 @@ class BrokerClient:
 
         Raises:
             BrokerError: If the broker response is invalid or the request fails.
+            PlanAlreadyCovered: If canonical results cover the complete plan.
         """
         suffixes = parse_identity_suffixes(list(applicable_identity_suffixes))
-        response = self._post(
-            "plan",
-            {
-                "protocol_version": PROTOCOL_VERSION,
-                "lease_id": lease_id,
-                "applicable_identity_suffixes": list(suffixes),
-            },
-            credential=credential,
-        )
-        if response.get("protocol_version") != PROTOCOL_VERSION:
-            raise BrokerError("broker returned an unsupported protocol version")
-        registered = parse_identity_suffixes(
-            response.get("applicable_identity_suffixes")
-        )
-        covered = parse_identity_suffixes(response.get("covered_identity_suffixes"))
+        try:
+            response = self._post(
+                "plan",
+                {
+                    "protocol_version": PROTOCOL_VERSION,
+                    "lease_id": lease_id,
+                    "applicable_identity_suffixes": list(suffixes),
+                },
+                credential=credential,
+            )
+        except BrokerError as error:
+            if error.code == "already_covered":
+                raise PlanAlreadyCovered(
+                    "evaluation plan is already covered"
+                ) from error
+            raise
+        try:
+            registered = parse_identity_suffixes(
+                response.get("applicable_identity_suffixes")
+            )
+            raw_covered = response.get("covered_identity_suffixes")
+            covered = () if raw_covered == [] else parse_identity_suffixes(raw_covered)
+        except ValueError as error:
+            raise BrokerError("broker returned an invalid evaluation plan") from error
         if registered != suffixes or not set(covered).issubset(suffixes):
             raise BrokerError("broker returned an inconsistent evaluation plan")
+        if response.get("status") == "already_covered":
+            if set(covered) != set(suffixes):
+                raise BrokerError("broker returned incomplete covered identities")
+            raise PlanAlreadyCovered("evaluation plan is already covered")
         return covered
 
     def release(self, credential: str, lease_id: str, reason: str) -> None:
@@ -437,6 +451,10 @@ def _redact(value: object) -> JsonObject:
         else:
             result[key] = item
     return result
+
+
+class PlanAlreadyCovered(BrokerError):
+    """The registered plan needs no further volunteer evaluation."""
 
 
 def _hardware_dict(hardware: HardwareReport) -> JsonObject:
