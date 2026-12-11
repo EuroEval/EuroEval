@@ -13,7 +13,7 @@ def test_record_persistence_preserves_evaluation_plan_and_completion(
     """Saving streamed records does not erase the planned identity checkpoint."""
     state = StateStore(tmp_path)
     state.save_active(LEASE)
-    state.save_plan(("dataset-a__validation__zero", "dataset-a__validation__two"))
+    state.save_plan(('["dataset-a",true,false]', '["dataset-a",true,true]'))
     state.mark_evaluation_complete()
 
     state.add_record(EEERecord({"dataset": "dataset-a"}))
@@ -21,8 +21,8 @@ def test_record_persistence_preserves_evaluation_plan_and_completion(
     active = state.load_active()
     assert active is not None
     assert active.applicable_identity_suffixes == (
-        "dataset-a__validation__zero",
-        "dataset-a__validation__two",
+        '["dataset-a",true,false]',
+        '["dataset-a",true,true]',
     )
     assert active.evaluation_complete
     assert len(active.records) == 1

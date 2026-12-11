@@ -360,7 +360,17 @@ async def test_uploaded_legacy_manifest_can_finish_without_registering_a_plan(
     """Recover an already-uploaded legacy manifest without rewriting its evidence."""
     worker = runtime_worker
     manifest_path = "volunteer/manifests/runtime-lease.json"
-    worker.uploads[manifest_path] = b'{"legacy":"already-uploaded"}'
+    fields = worker.upload_fields(LATVIAN)
+    entry = {
+        "digest": fields["digest"],
+        "identity": '["org/model","sentiment-lv",false,false]',
+        "path": f"volunteer/submissions/runtime-lease/results/{fields['digest']}.json",
+        "warnings": [],
+    }
+    original_manifest = json.dumps(
+        {"results": [entry], "expected_scope": worker.lease["expected_scope"]}
+    ).encode()
+    worker.uploads[manifest_path] = original_manifest
     await native_redis_client.set(
         name="euroeval:worker:finalisation:runtime-lease",
         value=json.dumps(
@@ -368,7 +378,7 @@ async def test_uploaded_legacy_manifest_can_finish_without_registering_a_plan(
                 "status": "manifest_uploaded",
                 "submission_id": "runtime-lease",
                 "lease": worker.lease,
-                "entries": [],
+                "entries": [entry],
                 "manifest_path": manifest_path,
             }
         ),
@@ -378,4 +388,4 @@ async def test_uploaded_legacy_manifest_can_finish_without_registering_a_plan(
     retry = await worker.post("finalise")
     assert retry.status_code == 200, retry.text
     assert retry.json()["status"] == "already_finalised"
-    assert worker.uploads == {manifest_path: b'{"legacy":"already-uploaded"}'}
+    assert worker.uploads == {manifest_path: original_manifest}

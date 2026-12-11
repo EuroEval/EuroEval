@@ -80,9 +80,11 @@ def test_registration_outcome_does_not_become_evaluation_failure(
                 on_result: Runtime result callback.
                 completed_identities: Durable previous results.
 
+            Raises:
+                AssertionError: If registration unexpectedly returns.
             """
             on_plan(plan)
-            pytest.fail("registration must stop evaluation")
+            raise AssertionError("registration must stop evaluation")
 
     broker = PlanBroker()
     state = StateStore(tmp_path)
