@@ -80,15 +80,6 @@ MULTI_WIKI_QA_SV_CONFIG = DatasetConfig(
     revision="42cb590f1cf4a3d7a2d4525261cb2e47d9ccc98b",
 )
 
-SWEDN_CONFIG = DatasetConfig(
-    name="swedn",
-    pretty_name="SweDN",
-    source="EuroEval/swedn-mini",
-    task=SUMM,
-    languages=[SWEDISH],
-    revision="339a0ba4c4b3a1071f7c58c5e3a4d4479a44d6c3",
-)
-
 MULTI_IFEVAL_SV_CONFIG = DatasetConfig(
     name="multi-ifeval-sv",
     pretty_name="MultiIFEval-sv",
@@ -237,7 +228,6 @@ SCHIBSTED_SV_CONFIG = DatasetConfig(
     source="EuroEval/schibsted-article-summaries-sv",
     task=SUMM,
     languages=[SWEDISH],
-    unofficial=True,
     revision="3d49df17aff3468a2d6dc1e753c23699bebb9c3f",
 )
 

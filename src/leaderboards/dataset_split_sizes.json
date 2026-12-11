@@ -1892,11 +1892,6 @@
     "train": 128,
     "val": 64
   },
-  "EuroEval/swedn-mini": {
-    "test": 2048,
-    "train": 1024,
-    "val": 256
-  },
   "EuroEval/swerec-mini": {
     "test": 2048,
     "train": 1024,
