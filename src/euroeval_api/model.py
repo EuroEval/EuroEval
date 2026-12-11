@@ -12,9 +12,9 @@ from urllib.parse import quote
 import httpx
 from fastapi import HTTPException
 
-from .dependencies import fetch_with_retry
+from euroeval_worker.types import ModelType
 
-ModelType = t.Literal["encoder", "generative"]
+from .dependencies import fetch_with_retry
 
 
 class ModelMetadataEvidence(t.TypedDict):

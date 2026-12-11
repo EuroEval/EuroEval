@@ -15,7 +15,8 @@ from redis.asyncio import Redis
 
 from . import markers, progress, state
 from .auth import authenticate, enforce_rate_limit
-from .coverage import narrow_coverage
+from .canary import CANARY_RESULT_DATASET
+from .coverage import read_coverage
 from .dependencies import (
     PROTOCOL_VERSION,
     get_http,
@@ -25,7 +26,6 @@ from .dependencies import (
 )
 from .github import GitHub, has_issue_assignee, require_lease_ownership
 from .leases import Lease
-from .policy import expected_scope
 from .result import accept_applicable_scope
 from .staging import upload_staging
 
@@ -139,36 +139,32 @@ async def finalise(request: Request) -> JSONResponse:
         "manifest_path": f"volunteer/manifests/{lease_id}.json",
     }
     if receipt["status"] != "manifest_uploaded":
+        receipt["lease"] = lease
         entries = _entries(
             value=await redis.execute_command(
                 *["SMEMBERS", f"euroeval:worker:results:{lease_id}"]
             )
         )
-        if body.get("applicable_identity_suffixes") is not None:
-            mutex = await state.acquire_renewable_issue_mutex(
-                redis=redis, issue=lease["issue_number"]
+        mutex = await state.acquire_renewable_issue_mutex(
+            redis=redis, issue=lease["issue_number"]
+        )
+        if mutex is None:
+            raise HTTPException(503, "Issue is busy.")
+        try:
+            await mutex.assert_owned()
+            require_lease_ownership(
+                issue=await github.get_issue(number=lease["issue_number"]), lease=lease
             )
-            if mutex is None:
-                raise HTTPException(503, "Issue is busy.")
-            try:
-                await mutex.assert_owned()
-                require_lease_ownership(
-                    issue=await github.get_issue(number=lease["issue_number"]),
-                    lease=lease,
-                )
-                await accept_applicable_scope(
-                    redis=redis, lease=lease, value=body["applicable_identity_suffixes"]
-                )
-            finally:
-                await mutex.release()
-        applicable = lease.get("applicable_identity_suffixes")
-        if applicable is None:
-            matched = validate_result_scope(entries=entries, lease=lease)
-            reused_records: list[dict[str, object]] = []
-        else:
-            matched, reused_records = await _validate_applicable_scope(
-                request=request, lease=lease, entries=entries, applicable=applicable
+            await mutex.assert_owned()
+            await accept_applicable_scope(
+                redis=redis, lease=lease, value=body.get("applicable_identity_suffixes")
             )
+        finally:
+            await mutex.release()
+        applicable = lease["applicable_identity_suffixes"]
+        matched, reused_records = await _validate_applicable_scope(
+            request=request, lease=lease, entries=entries, applicable=applicable
+        )
         receipt.update(
             entries=entries,
             reused_results=reused_records,
@@ -186,7 +182,6 @@ async def finalise(request: Request) -> JSONResponse:
             "model": {"id": lease["model_id"], "revision": lease["model_revision"]},
             "language": lease["language"],
             "model_type": lease["model_type"],
-            "language_group": lease["expected_scope"]["language_group"],
             "euroeval_version": lease["euroeval_version"],
             "worker_version": lease["worker_version"],
             "image_digest": lease["image_digest"],
@@ -198,16 +193,6 @@ async def finalise(request: Request) -> JSONResponse:
             "gpu_memory_utilisation": lease["gpu_memory_utilisation"],
             "selected_gpu_index": lease["selected_gpu_index"],
             "selected_gpu_uuid": lease["selected_gpu_uuid"],
-            "expected_scope": {
-                key: value
-                for key, value in lease["expected_scope"].items()
-                if key
-                not in {
-                    "original_identity_suffix_sets",
-                    "covered_identity_suffixes",
-                    "covered_records",
-                }
-            },
             "applicable_identity_suffixes": lease.get("applicable_identity_suffixes"),
             "canonical_covered_identity_suffixes": [],
             "matched_identity_suffixes": receipt["matched_identity_suffixes"],
@@ -233,14 +218,9 @@ async def finalise(request: Request) -> JSONResponse:
                 + sum(t.cast(int, entry.get("failed", 0)) for entry in reused_records),
                 "warnings": list(
                     dict.fromkeys(
-                        [
-                            *lease["expected_scope"]["warnings"],
-                            *(
-                                warning
-                                for entry in entries
-                                for warning in entry.get("warnings", [])
-                            ),
-                        ]
+                        warning
+                        for entry in entries
+                        for warning in entry.get("warnings", [])
                     )
                 ),
             },
@@ -250,36 +230,33 @@ async def finalise(request: Request) -> JSONResponse:
             "issue_state": issue["state"],
         }
         receipt["manifest"] = _json(value=manifest)
-        # Re-read trusted coverage immediately before persisting the manifest. A
-        # previously cached narrowing may have been rejected since validation.
-        if applicable is not None:
-            matched, reused_records = await _validate_applicable_scope(
-                request=request, lease=lease, entries=entries, applicable=applicable
+        matched, reused_records = await _validate_applicable_scope(
+            request=request, lease=lease, entries=entries, applicable=applicable
+        )
+        manifest["matched_identity_suffixes"] = matched
+        manifest["reused_results"] = reused_records
+        manifest["contributors"] = list(
+            dict.fromkeys(
+                [
+                    identity["contributor"],
+                    *[
+                        record["verified_contributor"]
+                        for record in reused_records
+                        if isinstance(record.get("verified_contributor"), str)
+                    ],
+                ]
             )
-            manifest["matched_identity_suffixes"] = matched
-            manifest["reused_results"] = reused_records
-            manifest["contributors"] = list(
-                dict.fromkeys(
-                    [
-                        identity["contributor"],
-                        *[
-                            record["verified_contributor"]
-                            for record in reused_records
-                            if isinstance(record.get("verified_contributor"), str)
-                        ],
-                    ]
-                )
-            )
-            manifest["automated_checks"]["result_count"] = len(entries) + len(
-                reused_records
-            )
-            receipt["reused_results"] = reused_records
-            receipt["matched_identity_suffixes"] = matched
+        )
+        manifest["automated_checks"]["result_count"] = len(entries) + len(
+            reused_records
+        )
+        receipt["reused_results"] = reused_records
+        receipt["matched_identity_suffixes"] = matched
         produced = {
             _json(value=json.loads(item["identity"])[1:])
             for item in entries
             if not str(json.loads(item["identity"])[1]).startswith(
-                "contamination-canary"
+                CANARY_RESULT_DATASET
             )
         }
         reused_suffixes = {
@@ -289,13 +266,6 @@ async def finalise(request: Request) -> JSONResponse:
         manifest["canonical_covered_identity_suffixes"] = sorted(
             set(receipt["matched_identity_suffixes"]) - produced - reused_suffixes
         )
-        if applicable is None:
-            for field in (
-                "applicable_identity_suffixes",
-                "canonical_covered_identity_suffixes",
-                "reused_results",
-            ):
-                manifest.pop(field, None)
         receipt["manifest"] = _json(value=manifest)
         await upload_staging(
             http=get_http(request=request),
@@ -602,17 +572,8 @@ async def _revalidate_cached_reuse(
     missing = set(plan) - produced
     if not missing:
         return
-    scope = expected_scope(
-        euroeval_version=lease["euroeval_version"],
-        model_type=lease["model_type"],
-        language=lease["language"],
-    )
-    coverage = await narrow_coverage(
-        http=http,
-        scope=scope,
-        model_id=lease["model_id"],
-        revision="main",
-        requested_version=lease["euroeval_version"],
+    coverage = await read_coverage(
+        http=http, model_id=lease["model_id"], identity_suffixes=plan
     )
     verified = {
         (
@@ -642,7 +603,7 @@ async def _revalidate_cached_reuse(
 
 
 async def _validate_applicable_scope(
-    *, request: Request, lease: Lease, entries: list[ResultEntry], applicable: object
+    *, request: Request, lease: Lease, entries: list[ResultEntry], applicable: list[str]
 ) -> tuple[list[str], list[dict[str, object]]]:
     """Validate complete ordinary coverage and the current submission's canary.
 
@@ -658,34 +619,19 @@ async def _validate_applicable_scope(
     Raises:
         HTTPException: If required coverage, integrity or canary evidence is absent.
     """
-    trusted = expected_scope(
-        euroeval_version=lease["euroeval_version"],
-        model_type=lease["model_type"],
-        language=lease["language"],
-    )
-    if (
-        not isinstance(applicable, list)
-        or not all(isinstance(item, str) for item in applicable)
-        or len(set(applicable)) != len(applicable)
-        or not any(
-            set(group) == set(applicable)
-            for group in trusted["allowed_identity_suffix_sets"]
-        )
-    ):
-        raise HTTPException(422, "Applicable scope is not trusted.")
-    coverage = await narrow_coverage(
+    if applicable != lease.get("applicable_identity_suffixes") or not applicable:
+        raise HTTPException(426, detail={"code": "worker_update_required"})
+    coverage = await read_coverage(
         http=get_http(request=request),
-        scope=trusted,
         model_id=lease["model_id"],
-        revision="main",
-        requested_version=lease["euroeval_version"],
+        identity_suffixes=applicable,
     )
     actual = set()
     for entry in entries:
         parts = _parts(value=entry["identity"], width=4)
         if parts is None:
             raise HTTPException(422, "Malformed uploaded identity.")
-        if not str(parts[1]).startswith("contamination-canary"):
+        if not str(parts[1]).startswith(CANARY_RESULT_DATASET):
             actual.add(_json(value=parts[1:]))
     if not actual <= set(applicable):
         raise HTTPException(422, "Uploaded work is outside the applicable plan.")
@@ -703,25 +649,21 @@ async def _validate_applicable_scope(
             for suffix in missing
         ),
     ]
-    validate_result_scope(
-        entries=t.cast(list[ResultEntry], synthetic),
-        lease={
-            **lease,
-            "expected_scope": {
-                "allowed_identity_suffix_sets": [applicable],
-                "policy_version": trusted["policy_version"],
-                "language_group": trusted["language_group"],
-                "warnings": trusted["warnings"],
-                "task_groups": trusted["task_groups"],
-            },
-        },
-    )
     reusable = {}
     for record in coverage["covered_records"]:
         suffix = _json(value=json.loads(t.cast(str, record["identity"]))[1:])
         if suffix in missing:
             reusable.setdefault(suffix, record)
     reused = list(reusable.values())
+    if not actual and not reused:
+        raise HTTPException(
+            409,
+            detail={
+                "code": "already_covered",
+                "error": "The runtime plan is already covered by canonical results.",
+            },
+        )
+    validate_result_scope(entries=t.cast(list[ResultEntry], synthetic), lease=lease)
     return list(applicable), reused
 
 
@@ -753,7 +695,7 @@ def _parts(value: str, width: int) -> list[object] | None:
 
 
 def validate_result_scope(entries: list[ResultEntry], lease: Lease) -> list[str]:
-    """Require an entire trusted remaining scope plus exactly its required canary.
+    """Require an entire runtime plan plus exactly its required canary.
 
     Args:
         entries:
@@ -766,41 +708,11 @@ def validate_result_scope(entries: list[ResultEntry], lease: Lease) -> list[str]
 
     Raises:
         HTTPException:
-            If the trusted scope is invalid or uploaded work is incomplete.
+            If the runtime plan is absent or uploaded work is incomplete.
     """
-    scope = lease["expected_scope"]
-    if ("allowed_identity_suffix_sets" in scope) == ("identity_suffixes" in scope):
-        raise HTTPException(
-            status_code=503, detail="Lease has no trusted expected scope."
-        )
-    allowed = scope.get(
-        "allowed_identity_suffix_sets", [scope.get("identity_suffixes", [])]
-    )
-    if not _alternatives(value=allowed):
-        raise HTTPException(
-            status_code=503, detail="Lease has invalid scope alternatives."
-        )
-    if scope.get("original_identity_suffix_sets"):
-        original = scope["original_identity_suffix_sets"]
-        trusted = expected_scope(
-            euroeval_version=lease["euroeval_version"],
-            model_type=lease["model_type"],
-            language=lease["language"],
-        )
-        covered = scope.get("covered_identity_suffixes", [])
-        narrowed = {frozenset(items) - frozenset(covered) for items in original}
-        if (
-            not _alternatives(value=original)
-            or {frozenset(items) for items in original}
-            != {frozenset(items) for items in trusted["allowed_identity_suffix_sets"]}
-            or len(set(covered)) != len(covered)
-            or not set(covered) <= set(item for items in original for item in items)
-            or any(set(items) <= set(covered) for items in original)
-            or {frozenset(items) for items in allowed} != narrowed
-        ):
-            raise HTTPException(
-                status_code=503, detail="Narrowed scope does not match trusted policy."
-            )
+    plan = lease.get("applicable_identity_suffixes")
+    if not plan:
+        raise HTTPException(426, detail={"code": "worker_update_required"})
     actual: list[str] = []
     canaries = 0
     for entry in entries:
@@ -810,50 +722,19 @@ def validate_result_scope(entries: list[ResultEntry], lease: Lease) -> list[str]
                 status_code=422, detail="Uploaded identity does not match its lease."
             )
         if (
-            str(parts[1]).startswith("contamination-canary-")
-            or parts[1] == "contamination-canary"
+            str(parts[1]).startswith(CANARY_RESULT_DATASET + "-")
+            or parts[1] == CANARY_RESULT_DATASET
         ):
             canaries += 1
         else:
             actual.append(_json(value=parts[1:]))
     required = lease.get("contamination_canary", {}).get("status") == "required"
-    matched = next(
-        (
-            items
-            for items in allowed
-            if len(items) == len(actual) and set(items) == set(actual)
-        ),
-        None,
-    )
-    if len(set(actual)) != len(actual) or canaries != int(required) or matched is None:
+    if (
+        len(set(actual)) != len(actual)
+        or canaries != int(required)
+        or set(plan) != set(actual)
+    ):
         raise HTTPException(
-            status_code=422, detail="Uploaded results do not match the expected scope."
+            status_code=422, detail="Uploaded results do not match the runtime plan."
         )
-    return matched[:]
-
-
-def _alternatives(value: object) -> t.TypeGuard[list[list[str]]]:
-    """Validate nonempty, distinct canonical alternatives without coercing flags.
-
-    Args:
-        value:
-            Persisted alternatives.
-
-    Returns:
-        Whether every alternative is canonical and unique.
-    """
-    return (
-        isinstance(value, list)
-        and bool(value)
-        and all(
-            isinstance(items, list)
-            and bool(items)
-            and all(
-                isinstance(item, str) and _parts(value=item, width=3) is not None
-                for item in items
-            )
-            and len(set(items)) == len(items)
-            for items in value
-        )
-        and len({frozenset(items) for items in value}) == len(value)
-    )
+    return plan[:]

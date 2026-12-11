@@ -13,11 +13,10 @@ from fastapi import HTTPException
 from redis.asyncio import Redis
 
 from . import markers, state
-from .coverage import narrow_coverage
+from .coverage import read_coverage
 from .github import GitHub, GithubIssue, require_lease_ownership
 from .grants import UserGrants, WorkerIdentity, app_grant_enabled
 from .leases import Lease
-from .policy import expected_scope
 
 logger = logging.getLogger(__name__)
 _PREFIX = "euroeval:worker:progress:"
@@ -161,17 +160,8 @@ async def _deliver(
                 f"I've now evaluated this model for {name}. "
                 f"There are {remaining} languages to go now."
             )
-        scope = expected_scope(
-            euroeval_version=lease["euroeval_version"],
-            model_type=lease["model_type"],
-            language=lease["language"],
-        )
-        coverage = await narrow_coverage(
-            http=http,
-            scope=scope,
-            model_id=lease["model_id"],
-            revision="main",
-            requested_version=lease["euroeval_version"],
+        coverage = await read_coverage(
+            http=http, model_id=lease["model_id"], identity_suffixes=plan
         )
         count = len(set(plan) & set(coverage["covered_identity_suffixes"]))
         if count == 0:

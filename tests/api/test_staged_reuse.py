@@ -2,26 +2,23 @@
 
 import hashlib
 import json
-import typing as t
 from urllib.parse import unquote
 
 import httpx
 import pytest
 
-from euroeval_api.coverage import narrow_coverage
+from euroeval_api.coverage import read_coverage
 from euroeval_api.markers import (
     VolunteerMarker,
     render_volunteer_marker,
     sign_volunteer_marker,
 )
-from euroeval_api.policy import TrustedScope
 
 MODEL = "org/model"
-REVISION = "a" * 40
 SOURCE = "source-submission"
 ISSUE = 123
 SUFFIX = '["dataset",true,true]'
-ALTERNATIVES = [[SUFFIX, '["other",true,true]']]
+SUFFIXES = [SUFFIX, '["other",true,true]']
 
 
 @pytest.mark.anyio
@@ -148,16 +145,10 @@ async def test_staged_checkpoint_reuse_requires_unrejected_source(
         return httpx.Response(404)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-        result = await narrow_coverage(
-            http=client,
-            scope=t.cast(TrustedScope, {"allowed_identity_suffix_sets": ALTERNATIVES}),
-            model_id=MODEL,
-            revision=REVISION,
-            requested_version="9.9.9",
+        result = await read_coverage(
+            http=client, identity_suffixes=SUFFIXES, model_id=MODEL
         )
 
     assert result["covered_identity_suffixes"] == (
         [SUFFIX] if rejection == "clean" else []
     )
-    assert result["allowed_identity_suffix_sets"] == ALTERNATIVES
-    assert result["original_identity_suffix_sets"] == ALTERNATIVES

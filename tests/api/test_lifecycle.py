@@ -100,22 +100,6 @@ async def test_upload_finalise_and_review(
     monkeypatch.setenv("VOLUNTEER_WORKER_IMAGE_DIGEST", lease["image_digest"])
     monkeypatch.setenv("VOLUNTEER_WORKER_VERSION", "2.0")
     monkeypatch.setenv("EUROEVAL_VERSION", "18.6.0.dev0")
-    monkeypatch.setenv(
-        "VOLUNTEER_SCOPE_POLICY_JSON",
-        json.dumps(
-            {
-                "policy_version": "fixture",
-                "policies": [
-                    {
-                        **lease["expected_scope"],
-                        "euroeval_version": "18.4.0.dev0",
-                        "model_type": "encoder",
-                        "language": "el",
-                    }
-                ],
-            }
-        ),
-    )
     credential = "test-worker-credential"
     await native_redis_client.set(
         name="euroeval:worker:credential:"
@@ -314,7 +298,7 @@ async def test_upload_finalise_and_review(
                 "euroeval_version": "18.6.0.dev0",
                 "image_digest": "sha256:" + "b" * 64,
                 "language": "el",
-                "capabilities": ["canonical_coverage_v1"]
+                "capabilities": ["runtime_plan_v1"]
                 + (["managed_image_v1"] if managed else []),
                 "hardware": {
                     "architecture": "amd64",
@@ -399,6 +383,16 @@ async def test_upload_finalise_and_review(
                     )
                 }
             )
+            registered = await client.post(
+                "/api/worker/plan",
+                json={
+                    "protocol_version": PROTOCOL_VERSION,
+                    "lease_id": lease["lease_id"],
+                    "applicable_identity_suffixes": ['["norec",false,false]'],
+                },
+                headers=worker,
+            )
+            assert registered.status_code == 200, registered.text
             heartbeat = await client.post(
                 "/api/worker/heartbeat",
                 json={
@@ -495,6 +489,9 @@ async def test_upload_finalise_and_review(
             )
             assert final.status_code == 200, final.text
             manifest = json.loads(uploads[final.json()["manifest_path"]])
+            assert manifest["applicable_identity_suffixes"] == ['["norec",false,false]']
+            assert "expected_scope" not in manifest
+            assert "task_groups" not in manifest
             assert manifest["image_digest"] == expected_image
             assert manifest["image_digest_provenance"] == (
                 "reported-not-runtime-attested" if managed else "unattested"
@@ -594,7 +591,11 @@ async def test_upload_finalise_and_review(
                 assert reclaimed.json()["status"] == "no_work"
             else:
                 assert reclaimed.json()["lease_id"] != lease["lease_id"]
-                next_payload = {**payload, "lease_id": reclaimed.json()["lease_id"]}
+                next_payload = {
+                    **payload,
+                    "lease_id": reclaimed.json()["lease_id"],
+                    "applicable_identity_suffixes": ['["norec",false,false]'],
+                }
                 uploaded_again = await client.post(
                     "/api/worker/result", headers=worker, json=next_payload
                 )
