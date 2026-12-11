@@ -342,7 +342,9 @@ def _reviewer(
         "verified_contributor": "alice",
         "model": {"id": "org/model", "revision": "d" * 40},
         "language": "da",
-        "language_group": "da",
+        "language_group": (
+            "Scandinavian languages (Danish, Faroese, Icelandic, Norwegian, Swedish)"
+        ),
         "euroeval_version": "18.1.0.dev0",
         "model_type": "generative",
         "worker_version": "1.0.0",
@@ -350,7 +352,10 @@ def _reviewer(
         "created_at": "2026-09-06T10:00:00Z",
         "expected_scope": {
             "policy_version": "volunteer-scope/18.1.0.dev0",
-            "language_group": "da",
+            "language_group": (
+                "Scandinavian languages "
+                "(Danish, Faroese, Icelandic, Norwegian, Swedish)"
+            ),
             "allowed_identity_suffix_sets": [suffixes],
             "task_groups": [
                 "multiple_choice_classification",
@@ -374,26 +379,6 @@ def _reviewer(
     store = BucketStore(
         api=t.cast(BucketApi, api), token="token", staging_bucket=STAGING
     )
-    scope_policy: dict[str, object] = {
-        "policy_version": "volunteer-scope/18.1.0.dev0",
-        "policies": [
-            {
-                "euroeval_version": "18.1.0.dev0",
-                "model_type": "generative",
-                "language": "da",
-                "language_group": "da",
-                "allowed_identity_suffix_sets": [suffixes],
-                "task_groups": [
-                    "multiple_choice_classification",
-                    "question_answering",
-                    "sequence_classification",
-                    "text_to_text",
-                    "token_classification",
-                ],
-                "warnings": [],
-            }
-        ],
-    }
     reviewer = VolunteerReviewer(
         store=store,
         results_bucket=RESULTS,
@@ -403,7 +388,6 @@ def _reviewer(
         reserver=reserver,
         renewer=renewer,
         binder=binder,
-        scope_policy=scope_policy,
         publisher=CanonicalPublisher(
             api=t.cast(CanonicalBucketApi, api), token="token", bucket=RESULTS
         ),
@@ -1231,6 +1215,17 @@ def _manifest(api: FakeHfApi) -> dict[str, object]:
     return json.loads(api.files[(STAGING, f"volunteer/manifests/{SUBMISSION}.json")])
 
 
+def test_historical_manifest_missing_language_group_is_rejected() -> None:
+    """A manifest without a top-level language group is invalid."""
+    api, reviewer, _ = _reviewer()
+    manifest = _manifest(api)
+    manifest.pop("language_group")
+    _store_manifest(api, manifest)
+
+    with pytest.raises(ReviewError, match="language_group"):
+        reviewer.show(SUBMISSION)
+
+
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
@@ -1640,14 +1635,16 @@ def test_manifest_language_group_is_valid_in_real_flow() -> None:
     api, reviewer, broker_calls = _reviewer()
 
     report = reviewer.show(SUBMISSION)
-    assert report.provenance["language_group"] == "da"
+    assert report.provenance["language_group"] == (
+        "Scandinavian languages (Danish, Faroese, Icelandic, Norwegian, Swedish)"
+    )
     reviewer.decide(SUBMISSION, "accepted", "maintainer")
 
     assert broker_calls == [(12, SUBMISSION, "accepted")]
     assert [key for key in api.files if key[0] == RESULTS]
 
 
-def test_manifest_matches_one_trusted_scope_alternative() -> None:
+def test_manifest_matches_one_historical_scope_alternative() -> None:
     """Review reports expose the alternative selected by actual results."""
     api, reviewer, _ = _reviewer()
     manifest = _manifest(api=api)
@@ -1659,8 +1656,6 @@ def test_manifest_matches_one_trusted_scope_alternative() -> None:
         suffixes,
         ['["other",false,false]'],
     ]
-    policy_entry = t.cast(list[dict[str, object]], reviewer.scope_policy["policies"])[0]
-    policy_entry["allowed_identity_suffix_sets"] = [suffixes, ['["other",false,false]']]
     manifest["matched_identity_suffixes"] = suffixes
     _store_manifest(api=api, manifest=manifest)
 
@@ -1670,17 +1665,6 @@ def test_manifest_matches_one_trusted_scope_alternative() -> None:
     assert report.expected_identities[0][1] == "dataset-0"
 
 
-def test_manifest_missing_language_group_is_rejected() -> None:
-    """A manifest without a top-level language group is invalid."""
-    api, reviewer, _ = _reviewer()
-    manifest = _manifest(api)
-    manifest.pop("language_group")
-    _store_manifest(api, manifest)
-
-    with pytest.raises(ReviewError, match="language_group"):
-        reviewer.show(SUBMISSION)
-
-
 @pytest.mark.parametrize(
     "failure",
     [
@@ -1688,7 +1672,7 @@ def test_manifest_missing_language_group_is_rejected() -> None:
         "missing_original",
         "missing_covered",
         "duplicate_covered",
-        "outside_policy",
+        "outside_snapshot",
         "missing_partition",
         "missing_record",
         "wrong_revision",
@@ -1726,7 +1710,7 @@ def test_manifest_partial_scope_fails_closed(failure: str) -> None:
         scope.pop("covered_identity_suffixes")
     elif failure == "duplicate_covered":
         scope["covered_identity_suffixes"] = ['["dataset-1",false,false]'] * 2
-    elif failure == "outside_policy":
+    elif failure == "outside_snapshot":
         scope["covered_identity_suffixes"] = ['["forged",false,false]']
     elif failure == "missing_partition":
         scope["covered_identity_suffixes"] = []
@@ -1893,7 +1877,7 @@ def test_manifest_scope_mismatch_is_rejected() -> None:
     expected_scope["allowed_identity_suffix_sets"] = [['["other",false,false]']]
     _store_manifest(api, manifest)
 
-    with pytest.raises(ReviewError, match="scope differs"):
+    with pytest.raises(ReviewError, match="identities differ"):
         reviewer.show(SUBMISSION)
 
 
@@ -2446,36 +2430,6 @@ def test_review_accepts_release_labels_and_diagnostic_scope_changes() -> None:
     assert len(report.records) == 1
 
 
-@pytest.mark.parametrize("conflicting", [False, True])
-def test_review_compares_duplicate_scopes_by_semantic_sets(conflicting: bool) -> None:
-    """Reordering trusted work is harmless, while changing it remains ambiguous.
-
-    Args:
-        conflicting: Whether the duplicate changes required work.
-    """
-    api, reviewer, _ = _reviewer(record_count=2)
-    entries = t.cast(list[dict[str, object]], reviewer.scope_policy["policies"])
-    entry = entries[0]
-    alternatives = t.cast(list[list[str]], entry["allowed_identity_suffix_sets"])
-    groups = t.cast(list[str], entry["task_groups"])
-    duplicate = {
-        **entry,
-        "euroeval_version": "18.6.0",
-        "allowed_identity_suffix_sets": [items[::-1] for items in alternatives[::-1]],
-        "task_groups": groups[::-1],
-    }
-    if conflicting:
-        duplicate["allowed_identity_suffix_sets"] = [['["other",false,false]']]
-    entries.append(duplicate)
-
-    if conflicting:
-        with pytest.raises(ReviewError, match="ambiguous"):
-            reviewer.show(submission_id=SUBMISSION)
-    else:
-        report = reviewer.show(submission_id=SUBMISSION)
-        assert len(report.records) == 2
-
-
 def test_review_renewal_round_trip_includes_bound_digest(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2566,6 +2520,89 @@ def test_review_renewal_round_trip_includes_bound_digest(
     )
     assert requests[0]["decision_digest"] == digest
     assert requests[0]["reservation_token"] == "reservation"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "complete",
+        "historical_plan",
+        "omitted_result",
+        "canonical_coverage",
+        "forged_coverage",
+        "duplicate_coverage",
+        "missing_plan",
+        "malformed_plan",
+        "wrong_language_group",
+    ],
+)
+def test_review_uses_frozen_runtime_plan_without_policy(
+    case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """New manifests require exact coverage of their frozen runtime identities.
+
+    Args:
+        case: Complete evidence or the invalid plan/coverage condition to exercise.
+        monkeypatch: Environment adapter supplying an unusable obsolete override.
+    """
+    monkeypatch.setenv("VOLUNTEER_SCOPE_POLICY_JSON", "not JSON")
+    api, reviewer, _ = _reviewer(record_count=2)
+    manifest = _manifest(api=api)
+    scope = t.cast(dict[str, object], manifest.pop("expected_scope"))
+    alternatives = t.cast(list[list[str]], scope["allowed_identity_suffix_sets"])
+    plan = alternatives[0]
+    manifest.pop("language_group")
+    manifest["applicable_identity_suffixes"] = plan
+    manifest["matched_identity_suffixes"] = plan
+    manifest["reused_results"] = []
+    manifest["canonical_covered_identity_suffixes"] = []
+    entries = t.cast(list[dict[str, object]], manifest["results"])
+    checks = t.cast(dict[str, object], manifest["automated_checks"])
+    if case == "historical_plan":
+        manifest["expected_scope"] = {
+            **scope,
+            "allowed_identity_suffix_sets": [['["other",false,false]']],
+        }
+    elif case == "omitted_result":
+        entries.pop()
+        checks["result_count"] = 1
+    elif case == "canonical_coverage":
+        covered = entries.pop()
+        manifest["canonical_covered_identity_suffixes"] = [plan[1]]
+        api.files[(RESULTS, "org_model/dataset-1__test__zeroshot.json")] = api.files[
+            (STAGING, str(covered["path"]))
+        ]
+        checks["result_count"] = 1
+    elif case == "forged_coverage":
+        manifest["canonical_covered_identity_suffixes"] = ['["forged",false,false]']
+        api.files[(RESULTS, "org_model/forged__test__zeroshot.json")] = json.dumps(
+            _record(dataset="forged")
+        ).encode()
+    elif case == "duplicate_coverage":
+        manifest["canonical_covered_identity_suffixes"] = [plan[0]]
+        entry = entries[0]
+        api.files[(RESULTS, "org_model/dataset-0__test__zeroshot.json")] = api.files[
+            (STAGING, str(entry["path"]))
+        ]
+    elif case == "missing_plan":
+        manifest.pop("applicable_identity_suffixes")
+    elif case == "malformed_plan":
+        manifest["applicable_identity_suffixes"] = ["not JSON"]
+    elif case == "wrong_language_group":
+        manifest["language_group"] = "Greek"
+    _store_manifest(api=api, manifest=manifest)
+
+    if case in {"complete", "canonical_coverage", "historical_plan"}:
+        report = reviewer.show(submission_id=SUBMISSION)
+        assert set(report.expected_identities) == {
+            ("org/model", "dataset-0", False, False),
+            ("org/model", "dataset-1", False, False),
+        }
+        assert len(report.records) == (1 if case == "canonical_coverage" else 2)
+    else:
+        with pytest.raises(ReviewError):
+            reviewer.show(submission_id=SUBMISSION)
+        assert api.uploads == []
 
 
 def test_semantically_identical_canonical_record_is_retained() -> None:
@@ -2683,7 +2720,7 @@ def test_show_validates_mixed_provenance_reuse(case: str) -> None:
     api.files[(STAGING, checkpoint_path)] = checkpoint_bytes
     manifest["results"] = [own]
     manifest["reused_results"] = [source_pointer]
-    expected_scope = t.cast(dict[str, object], manifest["expected_scope"])
+    expected_scope = t.cast(dict[str, object], manifest.pop("expected_scope"))
     allowed = t.cast(list[list[str]], expected_scope["allowed_identity_suffix_sets"])
     manifest["applicable_identity_suffixes"] = allowed[0]
     manifest["canonical_covered_identity_suffixes"] = []
@@ -2691,7 +2728,6 @@ def test_show_validates_mixed_provenance_reuse(case: str) -> None:
     checks = t.cast(dict[str, object], manifest["automated_checks"])
     if case == "incomplete":
         manifest["reused_results"] = []
-        manifest["applicable_identity_suffixes"] = allowed[0][:1]
         checks["result_count"] = 1
     _store_manifest(api=api, manifest=manifest)
 
@@ -2789,9 +2825,7 @@ def test_status_failure_preserves_unreceipted_decision(
     monkeypatch.setenv("VOLUNTEER_PROMOTION_SECRET", "secret")
     monkeypatch.setenv("VOLUNTEER_BROKER_PROMOTION_STATUS_URL", "https://broker/status")
     monkeypatch.setattr(urllib.request, "urlopen", unavailable)
-    fresh_reviewer = VolunteerReviewer(
-        store=reviewer.store, results_bucket=RESULTS, scope_policy=reviewer.scope_policy
-    )
+    fresh_reviewer = VolunteerReviewer(store=reviewer.store, results_bucket=RESULTS)
     snapshot = dict(api.files)
     uploads = list(api.uploads)
     assert [summary[0] for summary in fresh_reviewer.list_pending_submissions()] == [
@@ -2864,10 +2898,7 @@ def test_terminal_response_loss_recovers_with_durable_digest(
         _seed_older_results(api=api, reviewer=template)
     inspected = template.show(submission_id=SUBMISSION)
     reviewer = VolunteerReviewer(
-        store=template.store,
-        results_bucket=RESULTS,
-        scope_policy=template.scope_policy,
-        publisher=template.publisher,
+        store=template.store, results_bucket=RESULTS, publisher=template.publisher
     )
     requests: list[tuple[str, dict[str, object]]] = []
     reservation = {
@@ -3022,9 +3053,7 @@ def test_terminal_response_loss_recovers_with_durable_digest(
     # The fresh process has no publication adapter or publication credentials.
     monkeypatch.delenv("CANONICAL_PUBLICATION_SECRET", raising=False)
     monkeypatch.delenv("CANONICAL_PUBLICATION_URL", raising=False)
-    fresh_reviewer = VolunteerReviewer(
-        store=template.store, results_bucket=RESULTS, scope_policy=template.scope_policy
-    )
+    fresh_reviewer = VolunteerReviewer(store=template.store, results_bucket=RESULTS)
     assert fresh_reviewer.list_pending_submissions() == []
     assert api.uploads == initial_uploads
     fresh_reviewer.decide(submission_id=SUBMISSION, outcome=outcome, reviewer="bob")
