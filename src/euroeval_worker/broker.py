@@ -23,6 +23,7 @@ from .types import (
     auth_poll_from_dict,
     auth_start_from_dict,
     lease_from_dict,
+    parse_identity_suffixes,
 )
 
 logger = logging.getLogger(__name__)
@@ -81,11 +82,15 @@ class BrokerClient:
             "worker_version": self.worker_version,
             "euroeval_version": euroeval_version
             or importlib.metadata.version("euroeval"),
-            "capabilities": ["canonical_coverage_v1"],
+            "capabilities": ["canonical_coverage_v1", "runtime_plan_v1"],
             "hardware": _hardware_dict(hardware),
         }
         if image_digest is not None:
-            payload["capabilities"] = ["canonical_coverage_v1", "managed_image_v1"]
+            payload["capabilities"] = [
+                "canonical_coverage_v1",
+                "managed_image_v1",
+                "runtime_plan_v1",
+            ]
             payload["image_digest"] = image_digest
         result = self._post("claim", payload, credential=credential)
         if result.get("status") == "no_work":
@@ -248,6 +253,42 @@ class BrokerClient:
                 {"protocol_version": PROTOCOL_VERSION, "session_id": session_id},
             )
         )
+
+    def register_plan(
+        self,
+        credential: str,
+        lease_id: str,
+        applicable_identity_suffixes: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        """Register the immutable plan and return broker-covered identities.
+
+        Repeating this operation is safe after a lost response.
+
+        Returns:
+            Result identity suffixes already covered by the broker.
+
+        Raises:
+            BrokerError: If the broker response is invalid or the request fails.
+        """
+        suffixes = parse_identity_suffixes(list(applicable_identity_suffixes))
+        response = self._post(
+            "plan",
+            {
+                "protocol_version": PROTOCOL_VERSION,
+                "lease_id": lease_id,
+                "applicable_identity_suffixes": list(suffixes),
+            },
+            credential=credential,
+        )
+        if response.get("protocol_version") != PROTOCOL_VERSION:
+            raise BrokerError("broker returned an unsupported protocol version")
+        registered = parse_identity_suffixes(
+            response.get("applicable_identity_suffixes")
+        )
+        covered = parse_identity_suffixes(response.get("covered_identity_suffixes"))
+        if registered != suffixes or not set(covered).issubset(suffixes):
+            raise BrokerError("broker returned an inconsistent evaluation plan")
+        return covered
 
     def release(self, credential: str, lease_id: str, reason: str) -> None:
         """Release a lease without losing the broker's retry state.

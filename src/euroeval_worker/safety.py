@@ -443,9 +443,11 @@ def check_model_safety(
     if info.model_type != lease.model_type:
         raise SafetyError("model capability does not match its broker type")
     scope = lease.expected_scope
-    if scope is None:
-        raise SafetyError("broker omitted expected evaluation scope")
-    if not _backend_compatible(info=info, task_groups=scope.task_groups):
+    if scope is not None and not _backend_compatible(
+        info=info, task_groups=scope.task_groups
+    ):
+        raise SafetyError("model backend compatibility was not verified")
+    if scope is None and not info.backend_compatible:
         raise SafetyError("model backend compatibility was not verified")
     if any(path.lower().endswith(".py") for path in info.files):
         raise SafetyError("model repository contains Python files")

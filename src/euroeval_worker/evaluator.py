@@ -57,7 +57,8 @@ class Evaluator(t.Protocol):
         lease: Lease,
         output_path: Path,
         *,
-        on_plan: t.Callable[[t.Sequence[str]], None] | None = None,
+        on_plan: t.Callable[[t.Sequence[str]], t.Sequence[ResultIdentity] | None]
+        | None = None,
         on_result: t.Callable[[EEERecord], None] | None = None,
         completed_identities: set[str] | None = None,
     ) -> list[EEERecord]:
@@ -110,7 +111,8 @@ class EuroEvalEvaluator(Evaluator):
         output_path: Path,
         gpu_memory_utilisation: float | None = None,
         *,
-        on_plan: t.Callable[[t.Sequence[str]], None] | None = None,
+        on_plan: t.Callable[[t.Sequence[str]], t.Sequence[ResultIdentity] | None]
+        | None = None,
         on_result: t.Callable[[EEERecord], None] | None = None,
         completed_identities: set[str] | None = None,
     ) -> list[EEERecord]:
@@ -195,15 +197,20 @@ class EuroEvalEvaluator(Evaluator):
                 if on_result is not None:
                     on_result(record)
 
-            def report_plan(identities: t.Sequence[ResultIdentity]) -> None:
+            def report_plan(
+                identities: t.Sequence[ResultIdentity],
+            ) -> t.Sequence[ResultIdentity] | None:
                 """Adapt public identities to the durable volunteer protocol.
 
                 Args:
                     identities:
                         Applicable identities for the leased model.
+
+                Returns:
+                    Additional identities already completed by the broker.
                 """
                 if on_plan is not None:
-                    on_plan(
+                    return on_plan(
                         [
                             json.dumps(
                                 [

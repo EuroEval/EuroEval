@@ -666,6 +666,11 @@ class StateStore:
             active = self.load_active()
             if active is None:
                 raise RuntimeError("cannot save a plan without an active lease")
+            if (
+                active.applicable_identity_suffixes
+                and active.applicable_identity_suffixes != applicable_identity_suffixes
+            ):
+                raise RuntimeError("evaluation plan changed while resuming a lease")
             self._write_active_update(
                 active, applicable_identity_suffixes=applicable_identity_suffixes
             )
