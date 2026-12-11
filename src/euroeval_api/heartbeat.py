@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
-import sys
 import typing as t
 
 import httpx
@@ -167,17 +166,23 @@ async def heartbeat(request: Request) -> dict[str, object]:
                     type(exc).__name__,
                     status if status is not None else "n/a",
                 )
-        return {
-            "protocol_version": PROTOCOL_VERSION,
-            "lease_id": lease_id,
-            "expires_at": expires_at,
-        }
     finally:
         await mutex.release()
         await progress.reconcile_evaluation_progress(
             http=get_http(request=request), redis=redis, identity=identity, lease=lease
         )
-        if sys.exc_info()[0] is None:
+    try:
+        async with asyncio.timeout(20):
             await UserGrants(
                 http=get_http(request=request), redis=redis
             ).check_user_grant(identity=identity)
+    except TimeoutError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="GitHub authorization could not be verified in time.",
+        ) from error
+    return {
+        "protocol_version": PROTOCOL_VERSION,
+        "lease_id": lease_id,
+        "expires_at": expires_at,
+    }

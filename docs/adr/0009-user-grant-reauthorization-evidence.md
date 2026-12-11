@@ -28,7 +28,9 @@ reauthorization-required, while keeping installation misconfiguration and
 ambiguous provider failures retryable. Persist the optional marker within the
 existing encrypted grant and its credential, generation, and lock fences.
 The existing device-authorization flow replaces a marked grant with fresh
-unflagged authority.
+unflagged authority. Record refresh intent before sending a rotating-token request.
+A returned rotation can be recovered, but an unresolved refresh outcome must not
+resend the predecessor token; it remains a service error requiring fresh authority.
 
 ## Consequences
 

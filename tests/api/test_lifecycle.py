@@ -10,6 +10,7 @@ from urllib.parse import unquote
 
 import httpx
 import pytest
+from conftest import AppGrantProvider
 from huggingface_hub import HfApi
 from redis.asyncio import Redis
 
@@ -44,6 +45,7 @@ async def test_upload_finalise_and_review(
     monkeypatch: pytest.MonkeyPatch,
     native_redis_client: Redis,
     valid_app_configuration: None,
+    app_grant_provider: AppGrantProvider,
     outcome: str,
     managed: bool,
     repair_stalls: bool,
@@ -57,6 +59,8 @@ async def test_upload_finalise_and_review(
             Native client connected to disposable Redis.
         valid_app_configuration:
             Complete synthetic GitHub App settings for issued credentials.
+        app_grant_provider:
+            Synthetic installation and retained user-authority provider.
         outcome:
             Reviewer terminal decision.
         managed:
@@ -122,10 +126,8 @@ async def test_upload_finalise_and_review(
         ),
     )
     credential = "test-worker-credential"
-    await native_redis_client.set(
-        name="euroeval:worker:credential:"
-        + hashlib.sha256(credential.encode()).hexdigest(),
-        value=json.dumps({"contributor": "Alice", "grant_mode": "app"}),
+    await app_grant_provider.retain(
+        redis=native_redis_client, credential=credential, contributor="Alice"
     )
     marker = sign_volunteer_marker(
         issue_number=42,
@@ -171,10 +173,6 @@ async def test_upload_finalise_and_review(
 
         Returns:
             Contract-specific provider response.
-
-        Raises:
-            AssertionError:
-                If the application attempts an unexpected provider operation.
         """
         nonlocal repair_stalls
         path = request.url.path
@@ -260,9 +258,7 @@ async def test_upload_finalise_and_review(
                 item for item in issue.get("labels", []) if item["name"] != name
             ]
             return httpx.Response(204)
-        raise AssertionError(
-            f"Unexpected provider operation: {request.method} {request.url}"
-        )
+        return app_grant_provider(request)
 
     monkeypatch.setattr(HfApi, "batch_bucket_files", upload)
     record_json = json.dumps(
@@ -379,10 +375,8 @@ async def test_upload_finalise_and_review(
                 assert declined.json().get("status") == "no_work"
                 assert issue["body"] == original_body
                 alternate = "another-worker-credential"
-                await native_redis_client.set(
-                    name="euroeval:worker:credential:"
-                    + hashlib.sha256(alternate.encode()).hexdigest(),
-                    value=json.dumps({"contributor": "Alice", "grant_mode": "app"}),
+                await app_grant_provider.retain(
+                    redis=native_redis_client, credential=alternate, contributor="Alice"
                 )
                 worker = {"Authorization": f"Bearer {alternate}"}
             expected_image = claim_request["image_digest"] if managed else "unattested"

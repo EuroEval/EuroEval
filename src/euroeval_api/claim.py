@@ -85,12 +85,6 @@ async def claim(request: Request) -> JSONResponse:
     started = time.monotonic()
     identity = await authenticate(request=request)
     redis = await get_redis(request=request)
-    await UserGrants(http=get_http(request=request), redis=redis).check_user_grant(
-        identity=identity
-    )
-    await progress.reconcile_pending_progress(
-        http=get_http(request=request), redis=redis, identity=identity
-    )
     await enforce_rate_limit(
         redis=redis,
         key=f"euroeval:worker:limit:claim:{identity['hash']}",
@@ -108,6 +102,12 @@ async def claim(request: Request) -> JSONResponse:
     )
     try:
         async with asyncio.timeout_at(transaction.response_deadline):
+            await progress.reconcile_pending_progress(
+                http=get_http(request=request), redis=redis, identity=identity
+            )
+            await UserGrants(
+                http=get_http(request=request), redis=redis
+            ).check_user_grant(identity=identity)
             lease = await transaction.run()
         if lease is None:
             return JSONResponse(

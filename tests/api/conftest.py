@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import subprocess
 import tempfile
 import threading
+import time
 import typing as t
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import httpx
 import pytest
 import redis
 from cryptography.hazmat.primitives import serialization
@@ -18,6 +21,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from redis.asyncio import Redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
+
+from euroeval_api.grants import UserGrants
 
 
 @pytest.fixture
@@ -28,6 +33,121 @@ def anyio_backend() -> str:
         Backend name.
     """
     return "asyncio"
+
+
+class AppGrantProvider:
+    """Model GitHub grant checks without bypassing encrypted authority storage."""
+
+    def __init__(self) -> None:
+        """Initialise synthetic token ownership and revocation state."""
+        self.users: dict[str, str] = {}
+        self.revoked: set[str] = set()
+        self.permissions = {"issues": "write", "metadata": "read"}
+        self.user_status = 200
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        """Serve installation and user-authority operations.
+
+        Args:
+            request: Outbound GitHub request.
+
+        Returns:
+            Response matching the exercised GitHub contract.
+
+        Raises:
+            AssertionError: If an unrelated provider operation reaches this adapter.
+        """
+        path = request.url.path
+        payload = json.loads(request.content) if request.content else {}
+        authorization = request.headers.get("authorization", "")
+        if path == "/app/installations/2" and request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "id": 2,
+                    "account": {"login": "EuroEval"},
+                    "repository_selection": "selected",
+                    "permissions": self.permissions,
+                },
+            )
+        if path == "/app/installations/2/access_tokens" and request.method == "POST":
+            assert payload == {"permissions": {"issues": "write", "metadata": "read"}}
+            return httpx.Response(
+                201, json={"token": "temporary", "permissions": self.permissions}
+            )
+        if path == "/installation/repositories" and request.method == "GET":
+            assert authorization == "Bearer temporary"
+            return httpx.Response(
+                200,
+                json={
+                    "repositories": [
+                        {"id": 386992479, "full_name": "EuroEval/EuroEval"}
+                    ]
+                },
+            )
+        if path == "/installation/token" and request.method == "DELETE":
+            assert authorization == "Bearer temporary"
+            return httpx.Response(204)
+        if path == "/user" and request.method == "GET":
+            access = authorization.removeprefix("Bearer ")
+            if access in self.revoked or access not in self.users:
+                return httpx.Response(401, json={"message": "Bad credentials"})
+            if self.user_status != 200:
+                return httpx.Response(
+                    self.user_status, json={"message": "Provider unavailable"}
+                )
+            return httpx.Response(200, json={"id": 42, "login": self.users[access]})
+        if path == "/applications/test-client/token" and request.method == "POST":
+            access = payload.get("access_token")
+            if access in self.revoked or access not in self.users:
+                return httpx.Response(404, json={"message": "Not Found"})
+            return httpx.Response(
+                200,
+                json={
+                    "token": access,
+                    "app": {"id": 1, "client_id": "test-client"},
+                    "user": {"id": 42, "login": self.users[access]},
+                },
+            )
+        raise AssertionError(f"Unexpected grant operation: {request.method} {path}")
+
+    async def retain(self, redis: Redis, credential: str, contributor: str) -> None:
+        """Issue retained encrypted authority through its public interface.
+
+        Args:
+            redis: Isolated native Redis client.
+            credential: Synthetic broker credential.
+            contributor: Verified user owning the credential.
+        """
+        access = f"access-{credential}"
+        self.users[access] = contributor
+        await redis.set(
+            name="euroeval:worker:credential:"
+            + hashlib.sha256(credential.encode()).hexdigest(),
+            value=json.dumps({"contributor": contributor, "grant_mode": "app"}),
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(self)) as http:
+            await UserGrants(http=http, redis=redis).retain_user_grant(
+                access_token=access,
+                refresh_token=f"refresh-{credential}",
+                access_expires=int(time.time() * 1000) + 3600000,
+                refresh_expires=int(time.time() * 1000) + 86400000,
+                credential=credential,
+                expected_login=contributor,
+            )
+
+
+@pytest.fixture
+def app_grant_provider(valid_app_configuration: rsa.RSAPrivateKey) -> AppGrantProvider:
+    """Provide valid synthetic App authority for public workflow tests.
+
+    Args:
+        valid_app_configuration: Complete isolated App configuration.
+
+    Returns:
+        Stateful provider for installation and user-token checks.
+    """
+    return AppGrantProvider()
 
 
 @pytest.fixture
