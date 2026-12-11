@@ -66,17 +66,35 @@ def expected_scope(
     version = _canonical_version(euroeval_version)
     policy = _load_policy()
     entries = t.cast(list[object], policy["policies"])
-    match = next(
-        (
-            item
-            for item in entries
-            if isinstance(item, dict)
-            and item.get("euroeval_version") == version
-            and item.get("model_type") == model_type
-            and item.get("language") == language
-        ),
-        None,
-    )
+    matches = [
+        item
+        for item in entries
+        if isinstance(item, dict)
+        and item.get("model_type") == model_type
+        and item.get("language") == language
+    ]
+    match = matches[0] if matches else None
+    if len(matches) > 1:
+        scopes = {
+            json.dumps(
+                {
+                    "allowed_identity_suffix_sets": item.get(
+                        "allowed_identity_suffix_sets"
+                    ),
+                    "identity_suffixes": item.get("identity_suffixes"),
+                    "task_groups": item.get("task_groups"),
+                    "language_group": item.get("language_group"),
+                },
+                sort_keys=True,
+            )
+            for item in matches
+        }
+        if len(scopes) > 1:
+            raise HTTPException(
+                status_code=503,
+                detail="Trusted scope has ambiguous model and language entries.",
+            )
+        match = matches[0]
     if match is None:
         raise HTTPException(
             status_code=422,
@@ -247,24 +265,11 @@ def language_group(language: str) -> str | None:
 
 
 def validate_scope_policy_version(euroeval_version: str) -> None:
-    """Ensure trusted configuration contains entries for the EuroEval version.
+    """Validate trusted scope configuration without requiring a release label.
 
     Args:
         euroeval_version:
             Installed or requested EuroEval version.
 
-    Raises:
-        HTTPException:
-            Configuration is invalid or version is unsupported.
     """
-    policy = _load_policy()
-    version = _canonical_version(euroeval_version)
-    entries = t.cast(list[object], policy["policies"])
-    if not any(
-        isinstance(item, dict) and item.get("euroeval_version") == version
-        for item in entries
-    ):
-        raise HTTPException(
-            status_code=503,
-            detail=f"Trusted scope policy has no entries for EuroEval {version}.",
-        )
+    _load_policy()

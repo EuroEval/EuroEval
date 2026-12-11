@@ -92,13 +92,7 @@ def validate_record(
         """
         return re.sub(r"\.dev\d+$", "", value)
 
-    if (
-        library.get("name") != "euroeval"
-        or not isinstance(version, str)
-        or not version
-        or euroeval_version
-        and strip(version) != strip(euroeval_version)
-    ):
+    if library.get("name") != "euroeval" or not isinstance(version, str) or not version:
         _fail("record has an invalid eval_library name or version.")
     details = library.get("additional_details")
     if (
