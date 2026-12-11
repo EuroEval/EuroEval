@@ -7,6 +7,48 @@ import typing as t
 
 PROTOCOL_VERSION = "volunteer-worker/v1"
 
+
+ModelType: t.TypeAlias = t.Literal["encoder", "generative"]
+
+
+def parse_identity_suffixes(value: object) -> tuple[str, ...]:
+    """Validate a canonical, duplicate-free list of result identity suffixes.
+
+    Args:
+        value: JSON-compatible sequence supplied by the worker protocol.
+
+    Returns:
+        Canonical identity suffixes in input order.
+
+    Raises:
+        ValueError: If any suffix is malformed, non-canonical, duplicated, or a canary.
+    """
+    if not isinstance(value, list) or not value:
+        raise ValueError("identity suffixes must be a non-empty list")
+    suffixes: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError("identity suffix must be a string")
+        try:
+            parsed = json.loads(item)
+        except (ValueError, TypeError) as error:
+            raise ValueError("identity suffix is invalid JSON") from error
+        if (
+            not isinstance(parsed, list)
+            or len(parsed) != 3
+            or not isinstance(parsed[0], str)
+            or parsed[0] == "contamination-detection"
+            or (parsed[1] is not None and not isinstance(parsed[1], bool))
+            or (parsed[2] is not None and not isinstance(parsed[2], bool))
+            or json.dumps(parsed, ensure_ascii=False, separators=(",", ":")) != item
+        ):
+            raise ValueError("identity suffix is not canonical")
+        suffixes.append(item)
+    if len(set(suffixes)) != len(suffixes):
+        raise ValueError("identity suffixes contain duplicates")
+    return tuple(suffixes)
+
+
 JsonValue: t.TypeAlias = (
     None | bool | int | float | str | list["JsonValue"] | dict[str, "JsonValue"]
 )

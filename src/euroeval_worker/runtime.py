@@ -17,6 +17,7 @@ import urllib.error
 from pathlib import Path
 
 from euroeval.canary_evidence import CANARY_CORPUS_PATH_ENV
+from euroeval.data_models import ResultIdentity
 from leaderboards.result_identity import identity_from_eee_record
 
 from .auth import authenticate
@@ -801,8 +802,32 @@ class Worker:
                     )
                     if streamed:
 
-                        def persist_plan(suffixes: c.Sequence[str]) -> None:
-                            self.state.save_plan(tuple(suffixes))
+                        def persist_plan(
+                            suffixes: c.Sequence[str],
+                        ) -> c.Sequence[ResultIdentity]:
+                            plan = tuple(suffixes)
+                            register = getattr(self.client, "register_plan", None)
+                            if callable(register):
+                                covered = register(
+                                    credential=self._credential,
+                                    lease_id=lease.lease_id,
+                                    applicable_identity_suffixes=plan,
+                                )
+                            else:
+                                covered = ()
+                            self.state.save_plan(plan)
+                            return [
+                                ResultIdentity(
+                                    model=lease.model_id,
+                                    dataset=dataset,
+                                    validation_split=validation_split,
+                                    few_shot=few_shot,
+                                )
+                                for suffix in covered
+                                for dataset, validation_split, few_shot in [
+                                    json.loads(suffix)
+                                ]
+                            ]
 
                         def persist_result(record: EEERecord) -> None:
                             self.state.add_record(record)

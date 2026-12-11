@@ -9,6 +9,7 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Added resumable benchmark plan callbacks for broker-covered results.
 - Added Schibsted-sv as an official Swedish summarisation dataset.
 
 ### Removed

@@ -372,7 +372,10 @@ class Benchmarker:
         served_model: str | None = None,
         tokenizer: str | None = None,
         completed_identities: c.Collection[ResultIdentity] | None = None,
-        on_plan: c.Callable[[c.Sequence[ResultIdentity]], None] | None = None,
+        on_plan: c.Callable[
+            [c.Sequence[ResultIdentity]], c.Iterable[ResultIdentity] | None
+        ]
+        | None = None,
         on_result: c.Callable[[BenchmarkResult], None] | None = None,
     ) -> c.Sequence[BenchmarkResult]:
         """Benchmarks models on datasets.
@@ -707,7 +710,7 @@ class Benchmarker:
                         few_shot=few_shot_value,
                     )
                 if on_plan is not None:
-                    on_plan(
+                    callback_completions = on_plan(
                         [
                             planned_identities[(mode, config.name)]
                             for mode, config in pending_benchmarks
@@ -720,6 +723,10 @@ class Benchmarker:
                             )
                         ]
                     )
+                    if callback_completions is not None:
+                        if completed is None:
+                            completed = set()
+                        completed.update(callback_completions)
                 if completed:
                     pending_benchmarks = [
                         item
