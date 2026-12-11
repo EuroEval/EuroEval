@@ -259,9 +259,19 @@ class GitHub:
                     logger.warning(
                         "Volunteer assignment pending for issue %s", issue["number"]
                     )
-            except Exception:
+            except Exception as exc:
+                status = (
+                    exc.status_code
+                    if isinstance(exc, HTTPException)
+                    else exc.response.status_code
+                    if isinstance(exc, httpx.HTTPStatusError)
+                    else None
+                )
                 logger.warning(
-                    "Volunteer assignment pending for issue %s", issue["number"]
+                    "Volunteer assignment pending for issue %s: %s (HTTP %s)",
+                    issue["number"],
+                    type(exc).__name__,
+                    status if status is not None else "n/a",
                 )
         for key, login in list(tracked.items()):
             if key in desired or key in protected:

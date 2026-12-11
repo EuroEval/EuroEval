@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import typing as t
@@ -9,6 +10,7 @@ from urllib.parse import unquote
 
 import httpx
 import pytest
+from conftest import AppGrantProvider
 from huggingface_hub import HfApi
 from redis.asyncio import Redis
 
@@ -36,14 +38,17 @@ from euroeval_api.state import record_worker_decline
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("outcome", "managed"), [("accepted", False), ("rejected", True)]
+    ("outcome", "managed", "repair_stalls"),
+    [("accepted", False, False), ("rejected", True, False), ("accepted", False, True)],
 )
 async def test_upload_finalise_and_review(
     monkeypatch: pytest.MonkeyPatch,
     native_redis_client: Redis,
     valid_app_configuration: None,
+    app_grant_provider: AppGrantProvider,
     outcome: str,
     managed: bool,
+    repair_stalls: bool,
 ) -> None:
     """Preserve exact uploaded bytes, idempotent receipts and immutable decisions.
 
@@ -54,10 +59,14 @@ async def test_upload_finalise_and_review(
             Native client connected to disposable Redis.
         valid_app_configuration:
             Complete synthetic GitHub App settings for issued credentials.
+        app_grant_provider:
+            Synthetic installation and retained user-authority provider.
         outcome:
             Reviewer terminal decision.
         managed:
             Whether the worker uses launcher-managed image validation.
+        repair_stalls:
+            Whether the initial assignment exceeds the claim response deadline.
     """
     for name, value in {
         "GITHUB_TOKEN": "test-github",
@@ -117,10 +126,8 @@ async def test_upload_finalise_and_review(
         ),
     )
     credential = "test-worker-credential"
-    await native_redis_client.set(
-        name="euroeval:worker:credential:"
-        + hashlib.sha256(credential.encode()).hexdigest(),
-        value=json.dumps({"contributor": "Alice", "grant_mode": "app"}),
+    await app_grant_provider.retain(
+        redis=native_redis_client, credential=credential, contributor="Alice"
     )
     marker = sign_volunteer_marker(
         issue_number=42,
@@ -157,7 +164,7 @@ async def test_upload_finalise_and_review(
         for content, path in add:
             uploads[path] = content
 
-    def provider(request: httpx.Request) -> httpx.Response:
+    async def provider(request: httpx.Request) -> httpx.Response:
         """Apply GitHub mutations and expose private-bucket metadata.
 
         Args:
@@ -166,11 +173,8 @@ async def test_upload_finalise_and_review(
 
         Returns:
             Contract-specific provider response.
-
-        Raises:
-            AssertionError:
-                If the application attempts an unexpected provider operation.
         """
+        nonlocal repair_stalls
         path = request.url.path
         payload = json.loads(request.content) if request.content else {}
         if request.url.host == "huggingface.co":
@@ -224,6 +228,9 @@ async def test_upload_finalise_and_review(
             assert request.method == "GET"
             return httpx.Response(200, json=[issue])
         if path.endswith("/assignees") and request.method == "POST":
+            if repair_stalls:
+                repair_stalls = False
+                await asyncio.sleep(24)
             issue["assignees"] = [{"login": login} for login in payload["assignees"]]
             return httpx.Response(200, json=issue)
         if path == "/repos/EuroEval/EuroEval/issues/42":
@@ -251,9 +258,7 @@ async def test_upload_finalise_and_review(
                 item for item in issue.get("labels", []) if item["name"] != name
             ]
             return httpx.Response(204)
-        raise AssertionError(
-            f"Unexpected provider operation: {request.method} {request.url}"
-        )
+        return app_grant_provider(request)
 
     monkeypatch.setattr(HfApi, "batch_bucket_files", upload)
     record_json = json.dumps(
@@ -370,10 +375,8 @@ async def test_upload_finalise_and_review(
                 assert declined.json().get("status") == "no_work"
                 assert issue["body"] == original_body
                 alternate = "another-worker-credential"
-                await native_redis_client.set(
-                    name="euroeval:worker:credential:"
-                    + hashlib.sha256(alternate.encode()).hexdigest(),
-                    value=json.dumps({"contributor": "Alice", "grant_mode": "app"}),
+                await app_grant_provider.retain(
+                    redis=native_redis_client, credential=alternate, contributor="Alice"
                 )
                 worker = {"Authorization": f"Bearer {alternate}"}
             expected_image = claim_request["image_digest"] if managed else "unattested"

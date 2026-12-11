@@ -7,6 +7,7 @@ import json
 
 import httpx
 import pytest
+from conftest import AppGrantProvider
 from redis.asyncio import Redis
 
 from euroeval_api.app import create_app
@@ -47,6 +48,7 @@ async def test_claim_preserves_no_work_and_affinity_priority(
     expected_order: list[str],
     native_redis_client: Redis,
     valid_app_configuration: None,
+    app_grant_provider: AppGrantProvider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Inspect candidates in signed own-work order without claiming diskless work."""
@@ -127,10 +129,8 @@ async def test_claim_preserves_no_work_and_affinity_priority(
             marker["signature"] = "forged"
         issue["body"] += "\n" + render_volunteer_marker(marker)
 
-    digest = hashlib.sha256(b"credential").hexdigest()
-    await native_redis_client.set(
-        name=f"euroeval:worker:credential:{digest}",
-        value=json.dumps({"contributor": "alice", "grant_mode": "app"}),
+    await app_grant_provider.retain(
+        redis=native_redis_client, credential="credential", contributor="alice"
     )
     inspected: list[str] = []
 
@@ -142,9 +142,6 @@ async def test_claim_preserves_no_work_and_affinity_priority(
 
         Returns:
             Mock provider response.
-
-        Raises:
-            AssertionError: If claim discovery makes an unexpected request.
         """
         if "/repos/EuroEval/EuroEval/issues?" in str(request.url):
             return httpx.Response(200, json=issues)
@@ -163,7 +160,7 @@ async def test_claim_preserves_no_work_and_affinity_priority(
                     ],
                 },
             )
-        raise AssertionError(f"Unexpected provider request: {request.url}")
+        return app_grant_provider(request)
 
     outbound = httpx.AsyncClient(transport=httpx.MockTransport(provider))
     app = create_app(http_client=outbound)
@@ -187,6 +184,60 @@ async def test_claim_preserves_no_work_and_affinity_priority(
         "status": "no_work",
     }
     assert inspected == expected_order
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("failure", "expected_status"),
+    [("revoked", 401), ("installation", 503), ("provider", 503)],
+)
+async def test_claim_rejects_unusable_authority_before_allocating_work(
+    native_redis_client: Redis,
+    app_grant_provider: AppGrantProvider,
+    failure: str,
+    expected_status: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Require renewed user authority without confusing provider/configuration errors.
+
+    Args:
+        native_redis_client: Isolated native authority store.
+        app_grant_provider: Stateful synthetic GitHub authority.
+        failure: Authority failure observed before claim discovery.
+        expected_status: Public response distinguishing user and maintainer remedies.
+        monkeypatch: Isolated broker signing and provenance settings.
+    """
+    monkeypatch.setenv("VOLUNTEER_MARKER_SECRET", "marker-secret")
+    monkeypatch.setenv("EUROEVAL_VERSION", "1.0.0")
+    await app_grant_provider.retain(
+        redis=native_redis_client, credential="credential", contributor="alice"
+    )
+    if failure == "revoked":
+        app_grant_provider.revoked.add("access-credential")
+    elif failure == "installation":
+        app_grant_provider.permissions = {"issues": "read", "metadata": "read"}
+    else:
+        app_grant_provider.user_status = 503
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(app_grant_provider)
+    ) as outbound:
+        app = create_app(http_client=outbound)
+        app.state.redis = native_redis_client
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://euroeval.test"
+        ) as client:
+            response = await client.post(
+                "/api/worker/claim",
+                headers={"Authorization": "Bearer credential"},
+                json={
+                    "protocol_version": PROTOCOL_VERSION,
+                    "worker_version": "1.0.0",
+                    "hardware": _HARDWARE,
+                },
+            )
+    assert response.status_code == expected_status, response.text
+    if failure == "revoked":
+        assert response.json()["code"] == "github_grant_invalid"
 
 
 @pytest.mark.anyio

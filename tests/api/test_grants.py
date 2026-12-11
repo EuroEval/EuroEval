@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import collections.abc as c
 import hashlib
@@ -20,7 +21,7 @@ from redis.asyncio import Redis
 from euroeval_api.app import create_app
 from euroeval_api.github import GitHub as GithubClient
 from euroeval_api.github import GithubIssue
-from euroeval_api.grants import UserGrants, WorkerIdentity
+from euroeval_api.grants import InvalidGrant, UserGrants, WorkerIdentity
 from euroeval_api.leases import Lease
 from euroeval_api.markers import (
     MarkerLease,
@@ -34,6 +35,10 @@ _USER = {"id": 4, "login": "volunteer"}
 _HASH = hashlib.sha256(b"credential").hexdigest()
 _CREDENTIAL_KEY = f"euroeval:worker:credential:{_HASH}"
 _GRANT_KEY = f"euroeval:worker:user-grant:{_HASH}"
+
+
+async def _completed() -> None:
+    """Complete an ownership assertion."""
 
 
 async def retain(
@@ -87,7 +92,13 @@ class GitHub:
         self.lost_comment = False
         self.rotated_verification_failures = 0
         self.refreshes = 0
+        self.refresh_error: str | None = None
+        self.refresh_status = 200
         self.revoked = False
+        self.token_user: dict[str, object] = dict(_USER)
+        self.comment_status: int | None = None
+        self.comment_message: str | None = None
+        self.comment_headers: dict[str, str] = {}
         self.on_refresh: c.Callable[[], c.Awaitable[None]] | None = None
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -165,7 +176,7 @@ class GitHub:
                     json={
                         "token": body["access_token"],
                         "app": {"client_id": "client", "id": 1},
-                        "user": _USER,
+                        "user": self.token_user,
                     },
                 )
             if method == "DELETE" and body.get("access_token") in {
@@ -185,6 +196,10 @@ class GitHub:
             and body.get("refresh_token") == "refresh.token"
         ):
             self.refreshes += 1
+            if self.refresh_error is not None:
+                return httpx.Response(
+                    self.refresh_status, json={"error": self.refresh_error}
+                )
             if self.on_refresh is not None:
                 await self.on_refresh()
             return httpx.Response(
@@ -209,18 +224,7 @@ class GitHub:
                         200, json=self.comments[(page - 1) * 100 : page * 100]
                     )
                 if method == "POST":
-                    comment = {
-                        "id": len(self.comments) + 1,
-                        "body": body["body"],
-                        "user": _USER,
-                    }
-                    self.comments.append(comment)
-                    if self.lost_comment:
-                        self.lost_comment = False
-                        raise httpx.ReadError(
-                            "Committed response lost", request=request
-                        )
-                    return httpx.Response(201, json=comment)
+                    return self.post_comment(request=request, body=body)
             if (
                 path.startswith("/repos/EuroEval/EuroEval/issues/comments/")
                 and method == "PATCH"
@@ -232,6 +236,43 @@ class GitHub:
                 comment["body"] = body["body"]
                 return httpx.Response(200, json=comment)
         return httpx.Response(401)
+
+    def post_comment(
+        self, request: httpx.Request, body: dict[str, object]
+    ) -> httpx.Response:
+        """Apply a comment write or expose the configured provider failure.
+
+        Args:
+            request: Original request for transport failure evidence.
+            body: Submitted comment payload.
+
+        Returns:
+            Confirmed comment or definitive rejection.
+
+        Raises:
+            httpx.ReadError: If a committed comment loses its response.
+        """
+        if self.comment_status is not None:
+            status = self.comment_status
+            self.comment_status = None
+            return httpx.Response(
+                status,
+                headers=self.comment_headers,
+                json={
+                    "message": self.comment_message
+                    or (
+                        "Bad credentials"
+                        if status == 401
+                        else "Resource not accessible by integration"
+                    )
+                },
+            )
+        comment = {"id": len(self.comments) + 1, "body": body["body"], "user": _USER}
+        self.comments.append(comment)
+        if self.lost_comment:
+            self.lost_comment = False
+            raise httpx.ReadError("Committed response lost", request=request)
+        return httpx.Response(201, json=comment)
 
     def valid_jwt(self, authorization: str) -> bool:
         """Verify the provider-facing RS256 assertion, rather than accepting a stub.
@@ -309,6 +350,74 @@ async def test_ambiguous_comment_write_is_confirmed_without_reposting(
         identity=identity, issue_number=7, assert_owned=assert_owned
     )
     assert len(github.comments) == 1
+
+
+@pytest.mark.anyio
+async def test_comment_installation_failure_does_not_invalidate_user_authority(
+    grants: UserGrants, github: GitHub, native_redis_client: Redis
+) -> None:
+    """Require maintainer repair rather than user consent for installation drift.
+
+    Args:
+        grants: Public retained-authority module.
+        github: Stateful synthetic installation.
+        native_redis_client: Isolated credential store.
+    """
+    identity = await retain(grants=grants, redis=native_redis_client)
+    repositories = github.repositories
+    github.repositories = []
+    github.comment_status = 403
+    with pytest.raises(HTTPException) as caught:
+        await grants.ensure_volunteer_comment(
+            identity=identity, issue_number=7, assert_owned=_completed
+        )
+    assert caught.value.status_code == 503
+    github.repositories = repositories
+    await grants.check_user_grant(identity=identity)
+    assert github.comments == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("status", "message", "headers"),
+    [
+        (403, "API rate limit exceeded", {"x-ratelimit-remaining": "0"}),
+        (403, "You have exceeded a secondary rate limit", {"retry-after": "1"}),
+        (403, "Forbidden", {}),
+        (403, "Resource not accessible by integration", {"x-ratelimit-remaining": "0"}),
+        (422, "Validation Failed", {}),
+        (503, "Service Unavailable", {}),
+    ],
+)
+async def test_comment_provider_failures_do_not_require_reauthorization(
+    grants: UserGrants,
+    github: GitHub,
+    native_redis_client: Redis,
+    status: int,
+    message: str,
+    headers: dict[str, str],
+) -> None:
+    """Keep healthy user authority when an intended comment fails operationally.
+
+    Args:
+        grants: Public retained-authority module.
+        github: Stateful provider failure adapter.
+        native_redis_client: Isolated credential store.
+        status: Comment rejection status.
+        message: Provider's error classification.
+        headers: Rate-limit evidence, if present.
+    """
+    identity = await retain(grants=grants, redis=native_redis_client)
+    github.comment_status = status
+    github.comment_message = message
+    github.comment_headers = headers
+    with pytest.raises(HTTPException) as caught:
+        await grants.ensure_volunteer_comment(
+            identity=identity, issue_number=7, assert_owned=_completed
+        )
+    assert caught.value.status_code == 502
+    await grants.check_user_grant(identity=identity)
+    assert github.comments == []
 
 
 @pytest.mark.anyio
@@ -448,6 +557,26 @@ async def test_invalid_repository_still_revokes_temporary_token(
     assert failure.value.status_code == 503
     assert await native_redis_client.get(_GRANT_KEY) is None
     assert not github.installation_tokens
+
+
+@pytest.mark.anyio
+async def test_malformed_token_identity_does_not_force_reauthorization(
+    grants: UserGrants, github: GitHub, native_redis_client: Redis
+) -> None:
+    """Treat incomplete verification data as provider failure, not revoked consent.
+
+    Args:
+        grants: Public retained-authority module.
+        github: Synthetic token-verification provider.
+        native_redis_client: Isolated credential store.
+    """
+    identity = await retain(grants=grants, redis=native_redis_client)
+    user_id = github.token_user.pop("id")
+    with pytest.raises(HTTPException) as caught:
+        await grants.check_user_grant(identity=identity)
+    assert caught.value.status_code == 503
+    github.token_user["id"] = user_id
+    await grants.check_user_grant(identity=identity)
 
 
 @pytest.mark.anyio
@@ -638,18 +767,22 @@ async def test_progress_recovery_refreshes_the_current_message(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("heartbeat", [False, True])
+@pytest.mark.parametrize(
+    ("heartbeat", "comment_status"), [(False, None), (True, None), (True, 403)]
+)
 async def test_reconciliation_assigns_missing_volunteer_after_comment(
     grants: UserGrants,
     github: GitHub,
     native_redis_client: Redis,
     monkeypatch: pytest.MonkeyPatch,
     heartbeat: bool,
+    comment_status: int | None,
 ) -> None:
     """Repair assignment only after the retained volunteer authors confirmation."""
     monkeypatch.setenv("VOLUNTEER_MARKER_SECRET", "fabricated-marker-secret")
     monkeypatch.setenv("GITHUB_TOKEN", "fabricated-github-token")
     identity = await retain(grants=grants, redis=native_redis_client)
+    github.comment_status = comment_status
 
     lease: Lease = {
         "issue_number": 7,
@@ -734,6 +867,8 @@ async def test_reconciliation_assigns_missing_volunteer_after_comment(
                     return httpx.Response(200, json=issue)
             if path == "/repos/EuroEval/EuroEval/issues/7/assignees":
                 if request.method == "POST" and github.comments:
+                    if heartbeat:
+                        await asyncio.sleep(3.1)
                     issue["assignees"] = [{"login": "volunteer"}]
                     return httpx.Response(200, json=issue)
             if path == "/repos/EuroEval/EuroEval/assignees/volunteer":
@@ -750,16 +885,46 @@ async def test_reconciliation_assigns_missing_volunteer_after_comment(
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://testserver"
             ) as worker:
-                for _ in range(2):
+                credential = "credential"
+                for attempt in range(2):
                     response = await worker.post(
                         "/api/worker/heartbeat",
-                        headers={"Authorization": "Bearer credential"},
+                        headers={"Authorization": f"Bearer {credential}"},
                         json={
                             "protocol_version": "volunteer-worker/v1",
                             "lease_id": lease["lease_id"],
                         },
                     )
-                    assert response.status_code == 200, response.text
+                    if comment_status is not None and attempt == 0:
+                        assert response.status_code == 401, response.text
+                        assert response.json()["code"] == "github_grant_invalid"
+                        with pytest.raises(InvalidGrant):
+                            await grants.check_user_grant(identity=identity)
+                        renewed_marker = parse_volunteer_marker(body=issue["body"])
+                        assert renewed_marker is not None
+                        assert any(
+                            item["lease_id"] == lease["lease_id"]
+                            for item in renewed_marker["leases"]
+                        )
+                        credential = "reauthorized"
+                        await native_redis_client.set(
+                            name="euroeval:worker:credential:"
+                            + hashlib.sha256(credential.encode()).hexdigest(),
+                            value=json.dumps(
+                                {"contributor": "volunteer", "grant_mode": "app"}
+                            ),
+                        )
+                        now = int(time.time() * 1000)
+                        await grants.retain_user_grant(
+                            access_token="access.rotated",
+                            refresh_token="refresh.rotated",
+                            access_expires=now + 3600000,
+                            refresh_expires=now + 86400000,
+                            credential=credential,
+                            expected_login="volunteer",
+                        )
+                    else:
+                        assert response.status_code == 200, response.text
         else:
             await GithubClient(http=client).reconcile_public_assignments(
                 redis=native_redis_client,
@@ -809,6 +974,94 @@ def github(monkeypatch: pytest.MonkeyPatch) -> GitHub:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("status", "error", "expected_status"),
+    [
+        (200, "bad_refresh_token", 401),
+        (400, "invalid_grant", 401),
+        (503, "temporarily_unavailable", 503),
+        (200, "incorrect_client_credentials", 503),
+    ],
+)
+async def test_refresh_failure_distinguishes_reauth_from_provider_errors(
+    grants: UserGrants,
+    github: GitHub,
+    native_redis_client: Redis,
+    status: int,
+    error: str,
+    expected_status: int,
+) -> None:
+    """Request user consent only for an explicitly rejected renewable grant.
+
+    Args:
+        grants: Public retained-authority module.
+        github: Synthetic OAuth and comment provider.
+        native_redis_client: Isolated credential store.
+        status: OAuth provider's HTTP status.
+        error: OAuth error, including errors returned in HTTP 200 responses.
+        expected_status: Public error classification.
+    """
+    identity = await retain(grants=grants, redis=native_redis_client, access_seconds=1)
+    github.refresh_status = status
+    github.refresh_error = error
+    with pytest.raises(HTTPException) as caught:
+        await grants.check_user_grant(identity=identity)
+    assert caught.value.status_code == expected_status
+    if expected_status == 401:
+        assert isinstance(caught.value, InvalidGrant)
+    assert github.comments == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("progress", [False, True])
+async def test_rejected_comment_authority_is_durable(
+    grants: UserGrants,
+    github: GitHub,
+    native_redis_client: Redis,
+    status: int,
+    progress: bool,
+) -> None:
+    """Rejected intended-comment authority remains invalid on later checks.
+
+    Args:
+        grants: Public retained-authority module.
+        github: Stateful synthetic comment provider.
+        native_redis_client: Isolated credential store.
+        status: Definitive rejection requiring user consent.
+        progress: Whether the intended write is a progress update.
+    """
+    identity = await retain(grants=grants, redis=native_redis_client)
+    github.comment_status = status
+
+    async def body() -> str:
+        """Return the ordinary progress message.
+
+        Returns:
+            Public progress text.
+        """
+        return "Evaluation is in progress."
+
+    with pytest.raises(InvalidGrant):
+        if progress:
+            await grants.ensure_progress_comment(
+                identity=identity,
+                issue_number=7,
+                progress_key="evaluation/da",
+                prepare_body=body,
+                assert_owned=_completed,
+            )
+        else:
+            await grants.ensure_volunteer_comment(
+                identity=identity, issue_number=7, assert_owned=_completed
+            )
+
+    with pytest.raises(InvalidGrant):
+        await grants.check_user_grant(identity=identity)
+    assert github.comments == []
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("revoke", [False, True])
 async def test_rotation_survives_verification_failure(
     grants: UserGrants, github: GitHub, native_redis_client: Redis, revoke: bool
@@ -844,3 +1097,55 @@ async def test_rotation_survives_verification_failure(
             )
             assert len(github.comments) == 1
     assert github.refreshes == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "outcome", ["lost", "cancelled", "malformed", "malformed-error"]
+)
+async def test_uncertain_refresh_is_not_replayed(
+    grants: UserGrants, github: GitHub, native_redis_client: Redis, outcome: str
+) -> None:
+    """Preserve an uncertain token rotation without resending its predecessor.
+
+    Args:
+        grants: Public grant module used to retain the initial authority.
+        github: Stateful synthetic rotating token provider.
+        native_redis_client: Isolated credential and reservation store.
+        outcome: Lost, cancelled or malformed refresh response.
+    """
+    identity = await retain(grants=grants, redis=native_redis_client, access_seconds=1)
+
+    async def provider(request: httpx.Request) -> httpx.Response:
+        """Lose returned rotated credentials after the provider accepted refresh.
+
+        Args:
+            request: Outbound provider operation.
+
+        Returns:
+            Ordinary provider response or malformed refresh result.
+
+        Raises:
+            httpx.ReadError: If the refresh response is lost.
+            asyncio.CancelledError: If the refresh request is cancelled.
+        """
+        response = await github(request)
+        if request.url.path == "/login/oauth/access_token":
+            if outcome == "lost":
+                raise httpx.ReadError("Refresh response lost", request=request)
+            if outcome == "cancelled":
+                raise asyncio.CancelledError()
+            if outcome == "malformed-error":
+                return httpx.Response(200, json={"error": []})
+            return httpx.Response(200, json={"access_token": "access.rotated"})
+        return response
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
+        checked = UserGrants(http=client, redis=native_redis_client)
+        with pytest.raises((httpx.ReadError, asyncio.CancelledError, HTTPException)):
+            await checked.check_user_grant(identity=identity)
+        with pytest.raises(HTTPException) as caught:
+            await checked.check_user_grant(identity=identity)
+        assert caught.value.status_code == 503
+    assert github.refreshes == 1
+    assert github.comments == []
