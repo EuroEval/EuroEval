@@ -1088,6 +1088,53 @@ do not make the root writable or `/tmp` executable to hide a cache failure.
 
 ### Local image deployment
 
+The Sparkie API and Redis are operated through the fixed Compose project. Deployment
+requires a private override at
+`~/.config/euroeval/api-compose/runtime.compose.json`, owned by the operator and mode
+`0600`. The orchestrator generates it from inspected runtime values; never print secret
+values or place them in shell history. Its `x-runtime` object contains only public
+settings: immutable `API_IMAGE` and `API_REDIS_IMAGE` IDs, plus `API_EGRESS_SUBNET`,
+`API_EGRESS_GATEWAY`, and the exact gateway address in `API_FORWARDED_ALLOW_IPS`.
+The private `services.api.environment` mapping contains the complete preserved API
+environment, including authenticated `REDIS_URL`, GitHub credentials, signing keys
+and release metadata. Generate it from Docker inspection without printing values.
+The Redis config remains at
+`/home/saattrupdan/.config/euroeval/redis-native/redis.conf`; keep it mode-restricted
+and never display it. Only private Compose environment mappings escape literal
+dollars once as `$$`; public `x-runtime` values remain unescaped. Before cutover,
+verify the resolved environment against the original inspected values in memory.
+
+The deployed files live under `~/.config/euroeval/api-compose/deployment/` on Sparkie.
+Synchronise `compose.api.yaml` and `src/scripts/api_compose.py` from this repository
+before an authorised deployment. From that deployed directory, use:
+
+```sh
+python3 src/scripts/api_compose.py validate
+python3 src/scripts/api_compose.py up redis
+python3 src/scripts/api_compose.py up api
+python3 src/scripts/api_compose.py status
+python3 src/scripts/api_compose.py stop api
+```
+
+`up api` uses `--no-deps` and requires the already-running Compose Redis service to
+be healthy; it never restarts Redis during API recreation. Every `up` checks that there
+is only one writer to the external data volume. The wrapper loads both Compose files,
+uses `/dev/null` as its env file, and rejects unsafe runtime permissions. Failed
+Compose output is suppressed because it may contain credentials. Do not use
+`docker compose down`, remove the external `euroeval-redis-data` volume, or start
+another Redis writer.
+
+The internal state subnet is `172.20.0.0/24`; egress is `172.19.0.0/24` with
+trusted gateway `172.19.0.1`. Preflight subnet conflicts before moving hosts.
+API health checks perform authenticated Redis PING and local HTTP requests.
+For initial migration, stop the legacy API, gracefully stop legacy Redis, and back up
+the stopped volume before starting Compose Redis and then the API. Retain the old
+containers with restart disabled. To roll back, stop and disable restart for both
+Compose containers, ensure no new Redis writer remains, then start legacy Redis and
+API against the current volume. Never restore a stale backup blindly.
+For deliberate Redis recreation, stop API first, run `up redis --force-recreate`,
+then `up api`. Routine `up api --force-recreate` does not restart Redis.
+
 Always update and promote the deployed volunteer image when deploying changes to
 EuroEval, the worker, its dependencies, or its image build configuration. A successful
 image workflow only publishes a candidate: it does not update the production broker
@@ -1113,7 +1160,7 @@ Both Production image variables must use the same combined index digest, not an
 architecture child digest.
 
 Using the existing production access, update only these public values in the deployed
-API container's environment:
+private runtime override's `services.api.environment` mapping:
 
 - `VOLUNTEER_WORKER_IMAGE_DIGEST`: the selected combined index digest.
 - `VOLUNTEER_WORKER_IMAGE_DIGEST_ARM64`: the same combined index digest.
@@ -1121,11 +1168,12 @@ API container's environment:
 - `EUROEVAL_VERSION`: the installed package version, normalised using PEP 440
   (`18.6.0.dev` is equivalent to `18.6.0.dev0`).
 
-Inspect the current container before changing it. Preserve its API image, credentials,
-unrelated environment values, network bindings, resource limits, restart policy and
-other runtime settings. Do not print secrets or edit `.env`. Recreate the API container
-with the updated environment; retain the old container and image digest for rollback.
-Align the deployed scope policy with the advertised EuroEval version.
+Preserve the current API image, credentials, unrelated environment, networks, limits
+and restart policy. Atomically update the private override without printing it or
+editing `.env`, then run `validate` and `up api --force-recreate` through the wrapper.
+Keep the prior runtime configuration and API image ID privately for rollback. Align
+the deployed scope policy with the advertised EuroEval version. A Compose-only
+migration does not change or promote the volunteer image.
 
 Verify the public release metadata for both architectures before promoting `latest`:
 
