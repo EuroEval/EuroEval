@@ -9,9 +9,10 @@ import typing as t
 from fastapi import HTTPException
 from redis.asyncio import Redis
 
+from euroeval_worker.types import ModelType
+
 from . import markers, state
 from .model import ModelMetadataEvidence
-from .policy import ModelType
 
 
 class LeaseScope(t.TypedDict):
@@ -44,7 +45,7 @@ class Lease(state.LeaseRecord):
     selected_gpu_uuid: str
     model_type: ModelType
     model_metadata: ModelMetadataEvidence
-    expected_scope: LeaseScope
+    expected_scope: t.NotRequired[LeaseScope]
     ownership_mode: t.NotRequired[t.Literal["assignee", "public"]]
     record_revision_required: t.NotRequired[bool]
     released: t.NotRequired[bool]
