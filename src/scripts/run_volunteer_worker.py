@@ -356,14 +356,9 @@ class _Lifecycle:
         inspector = prior or approved
         self.retry(lambda: self.call("pull", inspector))
         state = self.inspect(inspector)
-        current = self.resume(state, prior) or approved
+        current = self.resume(state, prior) or self.args.image or approved
         updates = 0
         while True:
-            if self.args.image and current == approved and self.args.image != approved:
-                raise ValueError(
-                    "Manual image pin is no longer approved; update --image "
-                    "or remove it"
-                )
             self.conflicts()
             self.retry(lambda: self.call("pull", current))
             self.save(current)

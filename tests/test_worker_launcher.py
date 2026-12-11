@@ -588,11 +588,11 @@ def test_legacy_and_inconsistent_cache_refused(
     assert journal.read_bytes() == original
 
 
-def test_manual_pin_cannot_advance(tmp_path: Path) -> None:
-    """An explicit obsolete pin cannot silently move to the approved image."""
+def test_manual_pin_runs_without_promotion(tmp_path: Path) -> None:
+    """An official immutable image can run before it is promoted."""
     host = FakeHost()
-    assert host.run(tmp_path, "--image", REPO + "@" + B) == 1
-    assert not host.work
+    assert host.run(tmp_path, "--image", REPO + "@" + B) == 0
+    assert host.work == [REPO + "@" + B]
 
 
 def test_manual_pin_stops_on_upgrade(tmp_path: Path) -> None:
