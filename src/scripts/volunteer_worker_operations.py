@@ -749,8 +749,6 @@ def check(
     diagnostics: list[Diagnostic] = []
     if "tools" in components:
         diagnostics.extend(check_tools())
-    if "policy" in components:
-        diagnostics.extend(check_policy(environment=environment))
     if "github" in components:
         diagnostics.extend(check_github(environment=environment))
     if "vercel" in components:
@@ -1012,83 +1010,6 @@ def check_hf(*, environment: dict[str, str]) -> list[Diagnostic]:
             Diagnostic("hf", "service failure", "bucket metadata is malformed", True)
         ]
     return _hf_metadata_diagnostics(data)
-
-
-def check_policy(*, environment: dict[str, str]) -> list[Diagnostic]:
-    """Check source metadata and the generated semantic scope policy.
-
-    Args:
-        environment:
-            Environment values available to the operation.
-
-    Returns:
-        Policy diagnostics.
-
-    Raises:
-        ValueError:
-            If generated policy JSON has an invalid schema.
-    """
-    euroeval_version, worker_version = source_versions()
-    result: list[Diagnostic] = [
-        Diagnostic(
-            "policy",
-            "ok",
-            f"source versions: EuroEval {euroeval_version}, worker {worker_version}",
-        )
-    ]
-    policy_path = Path("api/worker/scope-policy.json")
-    try:
-        policy = json.loads(policy_path.read_text(encoding="utf-8"))
-        if not isinstance(policy, dict) or not isinstance(policy.get("policies"), list):
-            raise ValueError("policies must be a list")
-    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
-        result.append(
-            Diagnostic(
-                "policy",
-                "missing config",
-                "generated scope policy is missing or invalid",
-                True,
-            )
-        )
-    freshness = run_command(
-        [
-            "uv",
-            "run",
-            "python",
-            "src/scripts/generate_volunteer_scope_policy.py",
-            "--check",
-        ]
-    )
-    if freshness.returncode:
-        result.append(
-            Diagnostic(
-                "policy",
-                "drift",
-                "generated scope policy files are stale or missing",
-                True,
-            )
-        )
-    return result
-
-
-def source_versions() -> tuple[str, str]:
-    """Read EuroEval and worker versions from tracked source files.
-
-    Returns:
-        EuroEval and worker versions.
-
-    Raises:
-        RuntimeError:
-            If the worker source version is missing.
-    """
-    project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
-    project_metadata = t.cast(dict[str, object], project["project"])
-    euroeval = str(project_metadata["version"])
-    worker_source = Path("src/euroeval_worker/__init__.py").read_text(encoding="utf-8")
-    match = re.search(r'__version__\s*=\s*["\']([^"\']+)', worker_source)
-    if match is None:
-        raise RuntimeError("worker source version is missing")
-    return euroeval, match.group(1)
 
 
 def check_redis(*, environment: dict[str, str]) -> list[Diagnostic]:
@@ -1450,16 +1371,7 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--component",
         action="append",
-        choices=(
-            "tools",
-            "policy",
-            "github",
-            "vercel",
-            "hf",
-            "redis",
-            "ghcr",
-            "routes",
-        ),
+        choices=("tools", "github", "vercel", "hf", "redis", "ghcr", "routes"),
         help="Limit check/apply to a component; may be repeated.",
     )
     parser.add_argument("--github", action="store_true", help="Apply GitHub labels.")
@@ -1516,7 +1428,7 @@ def print_plan(*, environment: dict[str, str]) -> None:
             Environment values available to the operation.
     """
     euroeval_version, worker_version = source_versions()
-    print("1. AUTOMATED CHECK: inspect tools, source versions, and generated policy.")
+    print("1. AUTOMATED CHECK: inspect tools and source versions.")
     print(
         "2. AUTOMATED CHECK: inspect GitHub, Vercel, HF, Redis, and GHCR configuration."
     )
@@ -1567,6 +1479,26 @@ def normalise_version(value: str) -> str:
     return f"{value}0" if value.endswith(".dev") else value
 
 
+def source_versions() -> tuple[str, str]:
+    """Read EuroEval and worker versions from tracked source files.
+
+    Returns:
+        EuroEval and worker versions.
+
+    Raises:
+        RuntimeError:
+            If the worker source version is missing.
+    """
+    project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    project_metadata = t.cast(dict[str, object], project["project"])
+    euroeval = str(project_metadata["version"])
+    worker_source = Path("src/euroeval_worker/__init__.py").read_text(encoding="utf-8")
+    match = re.search(r'__version__\s*=\s*["\']([^"\']+)', worker_source)
+    if match is None:
+        raise RuntimeError("worker source version is missing")
+    return euroeval, match.group(1)
+
+
 def selected_components(
     arguments: argparse.Namespace, *, explicit: bool = False
 ) -> set[str]:
@@ -1586,7 +1518,7 @@ def selected_components(
     requested = set(arguments.component or ()) | flags
     if explicit:
         return requested
-    return requested or {"tools", "policy", "github", "vercel", "hf", "redis", "ghcr"}
+    return requested or {"tools", "github", "vercel", "hf", "redis", "ghcr"}
 
 
 if __name__ == "__main__":

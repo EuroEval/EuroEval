@@ -28,9 +28,9 @@ def add_dev_version() -> bool:
         RuntimeError:
             If the version is missing or is not a supported release/development form.
         subprocess.CalledProcessError:
-            If locking, policy generation, or a git command fails.
+            If locking or a git command fails.
         OSError:
-            If a policy artifact cannot be generated or written.
+            If locking cannot start or version metadata cannot be read or written.
     """
     pyproject_path = Path("pyproject.toml")
     pyproject = pyproject_path.read_text(encoding="utf-8")
@@ -62,48 +62,17 @@ def add_dev_version() -> bool:
     pyproject_path.write_text(data=updated, encoding="utf-8")
     try:
         subprocess.run(args=["uv", "lock"], check=True)
-        regenerate_scope_policies(version=new_version)
     except (subprocess.CalledProcessError, OSError):
         pyproject_path.write_text(data=pyproject, encoding="utf-8")
         raise
 
-    subprocess.run(
-        args=[
-            "git",
-            "add",
-            "pyproject.toml",
-            "uv.lock",
-            "api/worker/scope-policy.json",
-        ],
-        check=True,
-    )
+    subprocess.run(args=["git", "add", "pyproject.toml", "uv.lock"], check=True)
     subprocess.run(
         args=["git", "commit", "-m", "chore: Add '.dev' suffix to the version number"],
         check=True,
     )
     subprocess.run(args=["git", "push"], check=True)
     return True
-
-
-def regenerate_scope_policies(*, version: str) -> None:
-    """Regenerate the tracked volunteer policy artifact for a package version.
-
-    Args:
-        version:
-            Exact stable or PEP 440 development version to encode.
-
-    """
-    subprocess.run(
-        args=[
-            "uv",
-            "run",
-            "python",
-            "src/scripts/generate_volunteer_scope_policy.py",
-            "--version",
-            version,
-        ],
-        check=True,
-    )
 
 
 def bump_major() -> None:
@@ -178,8 +147,6 @@ def set_new_version(major: int, minor: int, patch: int) -> None:
     )
     pyproject_path.write_text(data=pyproject, encoding="utf-8")
 
-    regenerate_scope_policies(version=version)
-
     # Install newest project. check=True so a failed step aborts before we tag
     # and push a release.
     subprocess.run(args=["make", "install"], check=True)
@@ -189,7 +156,6 @@ def set_new_version(major: int, minor: int, patch: int) -> None:
     subprocess.run(args=["git", "add", "CHANGELOG.md"], check=True)
     subprocess.run(args=["git", "add", "pyproject.toml"], check=True)
     subprocess.run(args=["git", "add", "uv.lock"], check=True)
-    subprocess.run(args=["git", "add", "api/worker/scope-policy.json"], check=True)
     subprocess.run(args=["git", "add", "src/euroeval/dataset_configs/"], check=True)
     subprocess.run(args=["git", "commit", "-m", f"feat: v{version}"], check=True)
     subprocess.run(args=["git", "tag", f"v{version}"], check=True)

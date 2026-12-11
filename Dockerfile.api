@@ -22,8 +22,8 @@ RUN pip install --no-cache-dir uv && \
     uv sync --frozen --only-group api --no-install-project
 
 COPY src/euroeval_api ./src/euroeval_api
-COPY src/euroeval_worker/__init__.py src/euroeval_worker/types.py ./src/euroeval_worker/
-COPY api/worker/scope-policy.json ./api/worker/scope-policy.json
+COPY src/euroeval_worker/__init__.py src/euroeval_worker/types.py \
+    src/euroeval_worker/languages.py ./src/euroeval_worker/
 COPY --from=index /index/dist/evaluated-models.json ./dist/evaluated-models.json
 
 USER 10001
