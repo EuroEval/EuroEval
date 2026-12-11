@@ -19,7 +19,7 @@ from euroeval_worker.types import parse_identity_suffixes
 from . import progress, state
 from .auth import authenticate, enforce_rate_limit
 from .canary import CANARY_RESULT_DATASET
-from .coverage import read_coverage
+from .coverage import read_coverage, remember_covered_plan
 from .dependencies import (
     PROTOCOL_VERSION,
     get_http,
@@ -110,6 +110,7 @@ async def plan(request: Request) -> JSONResponse:
             <= set(coverage["covered_identity_suffixes"])
             and not coverage["covered_records"]
         ):
+            await remember_covered_plan(redis=redis, lease=lease)
             raise HTTPException(
                 409,
                 detail={

@@ -795,7 +795,7 @@ def _reservation_entry(evidence: ResultEvidence) -> str:
 
 
 async def save_lease(redis: Redis, lease: LeaseRecord) -> bool:
-    """Update lease state only while its identity remains current.
+    """Update a current lease without erasing or changing its frozen runtime plan.
 
     Args:
         redis:
@@ -809,9 +809,20 @@ async def save_lease(redis: Redis, lease: LeaseRecord) -> bool:
     script = (
         "local current=redis.call('GET',KEYS[1]); if not current then "
         "return 0 end; local item=cjson.decode(current); if item.lease_id "
-        "~= ARGV[1] then return 0 end; "
-        "redis.call('SET',KEYS[1],ARGV[2],'EX',ARGV[3]); "
-        "redis.call('SET',KEYS[2],ARGV[2],'EX',ARGV[3]); return 1"
+        "~= ARGV[1] or item.released then return 0 end; "
+        "local raw=ARGV[2]; local proposed=cjson.decode(raw); "
+        "local frozen=item.applicable_identity_suffixes; "
+        "if frozen and frozen ~= cjson.null then "
+        "local plan=proposed.applicable_identity_suffixes; "
+        "if plan == cjson.null then return 0 end; if plan then "
+        "if #plan ~= #frozen then return 0 end; local seen={}; "
+        "for _,value in ipairs(frozen) do seen[value]=true end; "
+        "for _,value in ipairs(plan) do if not seen[value] then return 0 end; "
+        "seen[value]=nil end; "
+        "else raw=string.sub(raw,1,-2)..',\"applicable_identity_suffixes\":'"
+        "..cjson.encode(frozen)..'}' end end; "
+        "redis.call('SET',KEYS[1],raw,'EX',ARGV[3]); "
+        "redis.call('SET',KEYS[2],raw,'EX',ARGV[3]); return 1"
     )
     raw = json.dumps(lease, separators=(",", ":"), ensure_ascii=False)
     return (

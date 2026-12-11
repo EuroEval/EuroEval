@@ -1009,10 +1009,15 @@ def _validate_scope_snapshot(manifest: JsonObject) -> tuple[tuple[str, ...], ...
     Raises:
         ReviewError: If the plan, language group, or coverage snapshot is inconsistent.
     """
-    group = language_group(language=_required_string(manifest, "language"))
+    language = _required_string(manifest, "language")
+    group = language_group(language=language)
     if group is None:
         raise ReviewError("Manifest language has no supported language_group")
-    if "language_group" in manifest and manifest["language_group"] != group:
+    representations = (group, language)
+    if (
+        "language_group" in manifest
+        and manifest["language_group"] not in representations
+    ):
         raise ReviewError("Manifest language_group is inconsistent with language")
     if "applicable_identity_suffixes" in manifest:
         return (
@@ -1025,8 +1030,8 @@ def _validate_scope_snapshot(manifest: JsonObject) -> tuple[tuple[str, ...], ...
         raise ReviewError("Manifest requires a frozen plan or historical scope")
     scope = _required_object(manifest, "expected_scope")
     if (
-        _required_string(manifest, "language_group") != group
-        or scope.get("language_group") != group
+        _required_string(manifest, "language_group") not in representations
+        or scope.get("language_group") not in representations
     ):
         raise ReviewError("Manifest scope language_group is inconsistent")
     tasks = _string_list(scope.get("task_groups"), "Manifest task groups")

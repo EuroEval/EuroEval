@@ -21,6 +21,7 @@ from redis.asyncio import Redis
 from . import progress
 from .auth import authenticate, enforce_rate_limit
 from .canary import reserve_canary
+from .coverage import verified_covered_plan
 from .dependencies import (
     PROTOCOL_VERSION,
     get_http,
@@ -742,15 +743,26 @@ class _Claim:
         available = claimable_languages(
             selected=selected_languages(body=snapshot["body"]), marker=current
         )
-        language = next(
-            (
-                item
-                for item in available
-                if (not self.requested_language or item == self.requested_language)
-                and item not in blocked
-            ),
-            None,
-        )
+        language = None
+        for item in available:
+            if (
+                self.requested_language and item != self.requested_language
+            ) or item in blocked:
+                continue
+            if await verified_covered_plan(
+                redis=self.redis,
+                http=self.http,
+                model_id=model["id"],
+                revision=model["revision"],
+                language=item,
+                euroeval_version=self.euroeval_version,
+                worker_version=self.worker_version,
+                image_digest=self.image_digest,
+                model_type=model["model_type"],
+            ):
+                continue
+            language = item
+            break
         if language is None:
             return None
         stale = await get_lease_for_issue(
