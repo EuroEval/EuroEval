@@ -21,7 +21,7 @@ from redis.asyncio import Redis
 from euroeval_api.app import create_app
 from euroeval_api.github import GitHub as GithubClient
 from euroeval_api.github import GithubIssue
-from euroeval_api.grants import UserGrants, WorkerIdentity
+from euroeval_api.grants import InvalidGrant, UserGrants, WorkerIdentity
 from euroeval_api.leases import Lease
 from euroeval_api.markers import (
     MarkerLease,
@@ -89,6 +89,7 @@ class GitHub:
         self.rotated_verification_failures = 0
         self.refreshes = 0
         self.revoked = False
+        self.comment_status: int | None = None
         self.on_refresh: c.Callable[[], c.Awaitable[None]] | None = None
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -210,6 +211,17 @@ class GitHub:
                         200, json=self.comments[(page - 1) * 100 : page * 100]
                     )
                 if method == "POST":
+                    if self.comment_status is not None:
+                        status = self.comment_status
+                        self.comment_status = None
+                        return httpx.Response(
+                            status,
+                            json={
+                                "message": "Bad credentials"
+                                if status == 401
+                                else "Resource not accessible by integration"
+                            },
+                        )
                     comment = {
                         "id": len(self.comments) + 1,
                         "body": body["body"],
@@ -809,6 +821,29 @@ def github(monkeypatch: pytest.MonkeyPatch) -> GitHub:
     for name, value in values.items():
         monkeypatch.setenv(name=name, value=value)
     return GitHub(key=key)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", [401, 403])
+async def test_rejected_comment_authority_is_durable(
+    grants: UserGrants, github: GitHub, native_redis_client: Redis, status: int
+) -> None:
+    """Rejected normal-comment authority blocks later comment writes."""
+    identity = await retain(grants=grants, redis=native_redis_client)
+    github.comment_status = status
+
+    with pytest.raises(InvalidGrant):
+        await grants.ensure_volunteer_comment(
+            identity=identity, issue_number=7, assert_owned=lambda: _completed()
+        )
+
+    with pytest.raises(InvalidGrant):
+        await grants.check_user_grant(identity=identity)
+    assert github.comments == []
+
+
+async def _completed() -> None:
+    """Complete an ownership assertion."""
 
 
 @pytest.mark.anyio

@@ -316,6 +316,7 @@ class UserGrants:
 
         Raises:
             InvalidGrant: If refresh, identity, or persistence fencing fails.
+            HTTPException: If refresh is retryable or its response is malformed.
             asyncio.CancelledError: After preserving any returned token rotation.
         """
         key = f"{_PREFIX}{identity['hash']}"
@@ -347,14 +348,23 @@ class UserGrants:
             )
             try:
                 data = response.json()
+                if not response.is_success:
+                    if response.status_code in {429} or response.status_code >= 500:
+                        raise HTTPException(
+                            503, "GitHub user authority could not be renewed."
+                        )
+                    if data.get("error") in {"invalid_grant", "bad_refresh_token"}:
+                        raise InvalidGrant()
+                    raise HTTPException(
+                        503, "GitHub user authority could not be renewed."
+                    )
                 access, refresh = data["access_token"], data["refresh_token"]
                 access_life, refresh_life = (
                     data["expires_in"],
                     data["refresh_token_expires_in"],
                 )
                 if (
-                    not response.is_success
-                    or not all(
+                    not all(
                         type(value) in (int, float)
                         and math.isfinite(value)
                         and value > 0
@@ -366,8 +376,10 @@ class UserGrants:
                     or not refresh
                 ):
                     raise InvalidGrant()
-            except (ValueError, KeyError, TypeError):
-                raise InvalidGrant() from None
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise HTTPException(
+                    503, "GitHub user authority could not be renewed."
+                ) from None
             now = time.time() * 1000
             # The staging envelope remains bound to the predecessor generation.
             # It is never usable for comments until identity verification succeeds.
@@ -565,16 +577,25 @@ class UserGrants:
             ) from None
         if not isinstance(data, dict):
             raise HTTPException(503, "GitHub App authority could not be verified.")
-        app = data.get("app") or {}
-        matched_user = data.get("user") or {}
+        app = data.get("app")
+        matched_user = data.get("user")
         if (
-            not user.get("id")
-            or not user.get("login")
-            or data.get("token") != access
-            or app.get("client_id") != config.client_id
+            not isinstance(user.get("id"), int)
+            or not isinstance(user.get("login"), str)
+            or not user["login"]
+            or not isinstance(app, dict)
+            or not isinstance(matched_user, dict)
+            or not isinstance(matched_user.get("login"), str)
+            or not isinstance(data.get("token"), str)
+            or not isinstance(app.get("client_id"), str)
+        ):
+            raise HTTPException(503, "GitHub authority response was malformed.")
+        if (
+            data["token"] != access
+            or app["client_id"] != config.client_id
             or ("id" in app and str(app["id"]) != config.app_id)
             or matched_user.get("id") != user["id"]
-            or matched_user.get("login", "").lower() != user["login"].lower()
+            or matched_user["login"].casefold() != user["login"].casefold()
         ):
             raise InvalidGrant()
         return user["id"], user["login"]
@@ -848,7 +869,8 @@ class UserGrants:
                 raw=encrypted, config=config, credential_hash=hash_value
             )
             if (
-                grant["contributor"].lower() != identity["contributor"].lower()
+                grant.get("reauthorizationRequired")
+                or grant["contributor"].lower() != identity["contributor"].lower()
                 or grant["refreshExpires"] <= time.time() * 1000
             ):
                 raise InvalidGrant()
@@ -956,7 +978,24 @@ class UserGrants:
                             lock_token=comment_lock,
                             pending_key=pending_key,
                         )
-                        if response.status_code == 401:
+                        insufficient = False
+                        if response.status_code == 403:
+                            try:
+                                error_data = response.json()
+                                message = error_data.get("message", "")
+                                insufficient = (
+                                    isinstance(message, str)
+                                    and "resource not accessible by integration"
+                                    in message.lower()
+                                )
+                            except (ValueError, AttributeError):
+                                pass
+                        if response.status_code == 401 or insufficient:
+                            if insufficient:
+                                await self.verify_app_installation()
+                            await self._require_reauthorization(
+                                identity=identity, config=config, lock_token=grant_lock
+                            )
                             raise InvalidGrant()
                         raise HTTPException(502, "Unable to write progress comment.")
                     if not response.is_success:
@@ -975,6 +1014,44 @@ class UserGrants:
                     return True
                 except BaseException:
                     raise
+
+    async def _require_reauthorization(
+        self, identity: WorkerIdentity, config: _Config, lock_token: str
+    ) -> None:
+        """Durably mark retained authority rejected by a user-authority operation.
+
+        Raises:
+            InvalidGrant: If the grant cannot be safely fenced and updated.
+        """
+        key = f"{_PREFIX}{identity['hash']}"
+        encrypted = await self.redis.get(key)
+        if not isinstance(encrypted, str):
+            return
+        grant = self._unseal(
+            raw=encrypted, config=config, credential_hash=identity["hash"]
+        )
+        grant = t.cast(_Grant, {**grant, "reauthorizationRequired": True})
+        ttl = max(
+            1,
+            min(
+                2592000,
+                math.ceil((grant["refreshExpires"] - time.time() * 1000) / 1000),
+            ),
+        )
+        outcome = await self.redis.execute_command(
+            "EVAL",
+            _PERSIST,
+            "3",
+            f"{key}:lock",
+            f"{_CREDENTIAL}{identity['hash']}",
+            key,
+            lock_token,
+            grant["generation"],
+            self._seal(record=grant, config=config),
+            str(ttl),
+        )
+        if outcome != 1:
+            raise InvalidGrant()
 
     async def ensure_volunteer_comment(
         self,
@@ -1012,7 +1089,8 @@ class UserGrants:
                 raw=encrypted, config=config, credential_hash=hash_value
             )
             if (
-                grant["contributor"].lower() != identity["contributor"].lower()
+                grant.get("reauthorizationRequired")
+                or grant["contributor"].lower() != identity["contributor"].lower()
                 or grant["refreshExpires"] <= time.time() * 1000
             ):
                 raise InvalidGrant()
@@ -1109,6 +1187,8 @@ class UserGrants:
                             except (ValueError, AttributeError):
                                 pass
                         if posted.status_code == 401 or insufficient:
+                            if insufficient:
+                                await self.verify_app_installation()
                             await self._require_reauthorization(
                                 identity=identity, config=config, lock_token=grant_lock
                             )
@@ -1132,44 +1212,6 @@ class UserGrants:
                 except BaseException:
                     # Preserve the reservation after any potentially committed POST.
                     raise
-
-    async def _require_reauthorization(
-        self, identity: WorkerIdentity, config: _Config, lock_token: str
-    ) -> None:
-        """Durably mark retained authority rejected by a user-authority operation.
-
-        Raises:
-            InvalidGrant: If the grant cannot be safely fenced and updated.
-        """
-        key = f"{_PREFIX}{identity['hash']}"
-        encrypted = await self.redis.get(key)
-        if not isinstance(encrypted, str):
-            return
-        grant = self._unseal(
-            raw=encrypted, config=config, credential_hash=identity["hash"]
-        )
-        grant = t.cast(_Grant, {**grant, "reauthorizationRequired": True})
-        ttl = max(
-            1,
-            min(
-                2592000,
-                math.ceil((grant["refreshExpires"] - time.time() * 1000) / 1000),
-            ),
-        )
-        outcome = await self.redis.execute_command(
-            "EVAL",
-            _PERSIST,
-            "3",
-            f"{key}:lock",
-            f"{_CREDENTIAL}{identity['hash']}",
-            key,
-            lock_token,
-            grant["generation"],
-            self._seal(record=grant, config=config),
-            str(ttl),
-        )
-        if outcome != 1:
-            raise InvalidGrant()
 
     async def retain_user_grant(
         self,
