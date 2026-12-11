@@ -1159,9 +1159,6 @@ euroeval --model <model-id> --dataset goldenswag-sv
 
 ## Summarisation
 
-Swedish summarisation results are excluded from all leaderboards until enough
-Schibsted-sv evaluations have been collected.
-
 ### Schibsted-sv
 
 This dataset was published

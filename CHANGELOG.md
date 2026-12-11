@@ -9,12 +9,12 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Added Schibsted-sv as an official Swedish summarisation dataset. Swedish summarisation
-  remains excluded from leaderboards until enough evaluations are available.
+- Added Schibsted-sv as an official Swedish summarisation dataset.
 
 ### Removed
 
-- Retired the SweDN dataset following its copyright notice.
+- Removed the Swedish summarisation dataset SweDN following a copyright takedown
+  request concerning its Dagens Nyheter news articles. Use Schibsted-sv instead.
 
 ## [v18.6.0] - 2026-12-10
 
