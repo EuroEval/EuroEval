@@ -103,7 +103,7 @@ def test_swedish_summarisation_is_held_out_from_leaderboards() -> None:
     """Swedish summarisation remains held out pending enough evaluations."""
     datasets = official_datasets_for_language("swedish")
 
-    assert "summarisation" not in datasets
+    assert "summarization" not in datasets
     assert "swedn" not in all_dataset_names()
 
 

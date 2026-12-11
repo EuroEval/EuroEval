@@ -40,6 +40,23 @@ def test_builtin_hub_datasets_have_pinned_revisions() -> None:
     )
 
 
+def test_swedish_summarisation_uses_official_schibsted() -> None:
+    """Schibsted replaces the retired SweDN in official evaluations."""
+    configs = get_all_dataset_configs(
+        custom_datasets_file=Path("/nonexistent/custom_datasets.py"),
+        dataset_ids=[],
+        api_key=None,
+        cache_dir=Path(".euroeval_cache"),
+        trust_remote_code=False,
+        run_with_cli=False,
+    )
+
+    assert "swedn" not in configs
+    assert not configs["schibsted-sv"].unofficial
+    assert configs["schibsted-sv"].task.name == "summarization"
+    assert [language.code for language in configs["schibsted-sv"].languages] == ["sv"]
+
+
 def test_user_dataset_config_defaults_to_main_revision() -> None:
     """User-created configurations retain the conventional main revision default."""
     config = DatasetConfig(task=TOOL_CALLING, languages=[BULGARIAN])
