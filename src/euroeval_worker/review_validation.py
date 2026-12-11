@@ -9,7 +9,6 @@ import math
 import os
 import re
 import typing as t
-from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
 
@@ -23,64 +22,20 @@ from leaderboards.result_identity import (
     raise_on_collision,
 )
 
+from .languages import language_group
 from .review_models import JsonObject, ReviewError, ReviewReport, ValidatedRecord
 from .review_storage import BucketStore, content_digest
-from .types import PROTOCOL_VERSION
+from .types import PROTOCOL_VERSION, parse_identity_suffixes
 
 
-def load_scope_policy() -> JsonObject:
-    """Load the deployed override or generated volunteer scope policy.
-
-    Returns:
-        The trusted scope policy object.
-
-    Raises:
-        ReviewError:
-            If the configured policy is not valid JSON.
-    """
-    configured = os.environ.get("VOLUNTEER_SCOPE_POLICY_JSON")
-    if configured is not None:
-        return load_object(content=configured.encode("utf-8"), context="scope policy")
-    path = Path(__file__).parents[2] / "api" / "worker" / "scope-policy.json"
-    if not path.is_file():
-        raise ReviewError(f"Generated scope policy is missing: {path}")
-    return load_object(content=path.read_bytes(), context=str(path))
-
-
-def load_object(content: bytes, context: str) -> JsonObject:
-    """Decode UTF-8 JSON bytes and require a JSON object.
-
-    Args:
-        content: UTF-8 encoded JSON bytes.
-        context: Object description used in validation errors.
-
-    Returns:
-        The decoded JSON object.
-
-    Raises:
-        ReviewError: If the bytes are invalid UTF-8/JSON or decode to a non-object.
-    """
-    try:
-        value = json.loads(content.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ReviewError(f"{context} is not valid UTF-8 JSON") from error
-    if not isinstance(value, dict):
-        raise ReviewError(f"{context} must contain a JSON object")
-    return value
-
-
-def validate_manifest(
-    manifest: JsonObject, store: BucketStore, scope_policy: JsonObject
-) -> ReviewReport:
-    """Validate one manifest and select the exact alternative it matches.
+def validate_manifest(manifest: JsonObject, store: BucketStore) -> ReviewReport:
+    """Validate staged evidence against its frozen runtime plan or historical snapshot.
 
     Args:
         manifest:
             Candidate volunteer submission manifest.
         store:
             Storage backend containing staged result bytes.
-        scope_policy:
-            Maintainer-trusted volunteer scope policy.
 
     Returns:
         Independently validated review evidence.
@@ -97,17 +52,15 @@ def validate_manifest(
     model_id = _required_string(model, "id")
     revision = _required_string(model, "revision")
     euroeval_version = _required_string(manifest, "euroeval_version")
-    _required_string(manifest, "language_group")
     model_type = _required_string(manifest, "model_type")
     if model_type not in {"encoder", "generative"}:
         raise ReviewError("Manifest model_type is unsupported")
     for field in ("worker_version", "image_digest", "created_at"):
         _required_string(manifest, field)
-    expected_scope = _required_object(manifest, "expected_scope")
-    _required_string(expected_scope, "policy_version")
-    expected_sets = _validate_scope_policy(
-        manifest=manifest, expected_scope=expected_scope, scope_policy=scope_policy
-    )
+    expected_sets = _validate_scope_snapshot(manifest=manifest)
+    expected_scope = manifest.get("expected_scope", {})
+    if not isinstance(expected_scope, dict):
+        raise ReviewError("expected_scope must be an object")
     modern_mixed = isinstance(manifest.get("reused_results"), list)
     _validate_covered_records(manifest=manifest, scope=expected_scope, store=store)
     raw_count = expected_scope.get("count")
@@ -186,12 +139,7 @@ def validate_manifest(
         store=store,
     )
     actual_set = set(actual_suffixes) | set(canonical_covered)
-    matched = _match_actual_scope(
-        manifest=manifest,
-        expected_sets=expected_sets,
-        actual_set=actual_set,
-        modern_mixed=modern_mixed,
-    )
+    matched = _match_actual_scope(expected_sets=expected_sets, actual_set=actual_set)
     canary_instruction = manifest.get("contamination_canary")
     canary_required = (
         isinstance(canary_instruction, dict)
@@ -210,6 +158,13 @@ def validate_manifest(
         if canonical_covered
         else ()
     )
+    historical_covered = expected_scope.get("covered_identity_suffixes", [])
+    covered_identities = (
+        _expected_identities(value=historical_covered, model_id=model_id)
+        if historical_covered
+        else ()
+    )
+    raise_on_identity_collisions((*actual, *canonical_identities, *covered_identities))
     if set(ordinary_actual) | set(canonical_identities) != set(expected):
         raise ReviewError("Manifest expected and actual canonical identities differ")
     if raw_count is not None and raw_count != len(matched):
@@ -252,6 +207,7 @@ def validate_manifest(
         )
         if key in manifest
     }
+    provenance.setdefault("language_group", language_group(language=language))
     return ReviewReport(
         submission_id=submission_id,
         issue_number=issue_number,
@@ -288,68 +244,35 @@ def _expected_identities(value: object, model_id: str) -> tuple[ResultIdentity, 
     Returns:
         Canonical identities represented by the alternative.
 
-    Raises:
-        ReviewError:
-            If an identity suffix is malformed or duplicated.
     """
-    if not isinstance(value, list) or not value:
-        raise ReviewError(
-            "Manifest expected identity suffixes must be a non-empty list"
-        )
-    identities: list[ResultIdentity] = []
-    for suffix in value:
-        parsed = _json_value(suffix, "expected identity suffix")
-        if (
-            not isinstance(parsed, list)
-            or len(parsed) != 3
-            or not isinstance(parsed[0], str)
-        ):
-            raise ReviewError("Expected identity suffix is malformed")
-        split = _nullable_bool(parsed[1], "expected validation split")
-        shot = _nullable_bool(parsed[2], "expected few-shot value")
-        identities.append((model_id, parsed[0], split, shot))
-    if len(set(identities)) != len(identities):
-        raise ReviewError("Expected identities are not unique")
-    return tuple(identities)
+    suffixes = _parse_suffixes(value=value, context="Expected identity suffixes")
+    return tuple((model_id, *json.loads(suffix)) for suffix in suffixes)
 
 
-def _json_value(value: object, context: str) -> object:
-    """Decode a JSON string, leaving non-string values unchanged.
+def _parse_suffixes(value: object, context: str) -> tuple[str, ...]:
+    """Decode canonical ordinary identities, translating protocol errors.
 
     Args:
-        value: Value to decode when it is a string.
-        context: Description used in invalid-JSON errors.
+        value: Frozen runtime identities or a historical scope alternative.
+        context: Description of the identity collection.
 
     Returns:
-        The decoded JSON value, or ``value`` unchanged when it is not a string.
+        Canonical, distinct ordinary identity suffixes.
 
     Raises:
-        ReviewError: If a string is not valid JSON.
+        ReviewError: If any identity is malformed or represents a canary.
     """
-    if not isinstance(value, str):
-        return value
     try:
-        return json.loads(value)
-    except json.JSONDecodeError as error:
-        raise ReviewError(f"{context} contains invalid JSON") from error
-
-
-def _nullable_bool(value: object, context: str) -> bool | None:
-    """Validate and return a boolean or null value.
-
-    Args:
-        value: Value to validate.
-        context: Description used in the validation error.
-
-    Returns:
-        ``value`` when it is a boolean or ``None``.
-
-    Raises:
-        ReviewError: If ``value`` is neither a boolean nor ``None``.
-    """
-    if value is None or isinstance(value, bool):
-        return value
-    raise ReviewError(f"{context} must be boolean or null")
+        suffixes = parse_identity_suffixes(value=value)
+    except ValueError as error:
+        raise ReviewError(f"{context}: {error}") from error
+    if any(
+        json.loads(suffix)[0] == "contamination-canary"
+        or json.loads(suffix)[0].startswith("contamination-canary-")
+        for suffix in suffixes
+    ):
+        raise ReviewError(f"{context} cannot include contamination canaries")
+    return suffixes
 
 
 def _failed_instance_count(content: bytes) -> int:
@@ -420,6 +343,27 @@ def _failed_instance_count(content: bytes) -> int:
     return count
 
 
+def _json_value(value: object, context: str) -> object:
+    """Decode a JSON string, leaving non-string values unchanged.
+
+    Args:
+        value: Value to decode when it is a string.
+        context: Description used in invalid-JSON errors.
+
+    Returns:
+        The decoded JSON value, or ``value`` unchanged when it is not a string.
+
+    Raises:
+        ReviewError: If a string is not valid JSON.
+    """
+    if not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError as error:
+        raise ReviewError(f"{context} contains invalid JSON") from error
+
+
 def _nested_failure_counts(value: object) -> list[int]:
     """Collect raw failed-instance counts from nested iteration data.
 
@@ -455,6 +399,28 @@ def _nested_failure_counts(value: object) -> list[int]:
     return counts
 
 
+def load_object(content: bytes, context: str) -> JsonObject:
+    """Decode UTF-8 JSON bytes and require a JSON object.
+
+    Args:
+        content: UTF-8 encoded JSON bytes.
+        context: Object description used in validation errors.
+
+    Returns:
+        The decoded JSON object.
+
+    Raises:
+        ReviewError: If the bytes are invalid UTF-8/JSON or decode to a non-object.
+    """
+    try:
+        value = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ReviewError(f"{context} is not valid UTF-8 JSON") from error
+    if not isinstance(value, dict):
+        raise ReviewError(f"{context} must contain a JSON object")
+    return value
+
+
 def _identity_suffix_sets(
     value: object, context: str, *, allow_legacy: bool = False
 ) -> tuple[tuple[str, ...], ...]:
@@ -462,7 +428,7 @@ def _identity_suffix_sets(
 
     Args:
         value:
-            Expected-scope object or trusted policy entry.
+            Embedded expected-scope object.
         context:
             Human-readable validation context.
         allow_legacy (optional):
@@ -489,83 +455,34 @@ def _identity_suffix_sets(
     )
     if not isinstance(raw_sets, list) or not raw_sets:
         raise ReviewError(f"{context} identity alternatives are malformed")
-    alternatives: list[tuple[str, ...]] = []
-    for raw_set in raw_sets:
-        if not isinstance(raw_set, list) or not raw_set:
-            raise ReviewError(f"{context} identity alternatives are malformed")
-        if any(not isinstance(item, str) or not item for item in raw_set):
-            raise ReviewError(f"{context} identity suffix is malformed")
-        if len(set(raw_set)) != len(raw_set):
-            raise ReviewError(f"{context} identity alternatives contain duplicates")
-        for suffix in raw_set:
-            parsed = _json_value(value=suffix, context=f"{context} identity suffix")
-            if (
-                not isinstance(parsed, list)
-                or len(parsed) != 3
-                or not isinstance(parsed[0], str)
-                or not (parsed[1] is None or isinstance(parsed[1], bool))
-                or not (parsed[2] is None or isinstance(parsed[2], bool))
-                or json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
-                != suffix
-            ):
-                raise ReviewError(f"{context} identity suffix is not canonical")
-        alternatives.append(tuple(raw_set))
+    alternatives = [
+        _parse_suffixes(value=raw_set, context=context) for raw_set in raw_sets
+    ]
     if len({frozenset(item) for item in alternatives}) != len(alternatives):
         raise ReviewError(f"{context} identity alternatives are duplicated")
     return tuple(alternatives)
 
 
 def _match_actual_scope(
-    manifest: JsonObject,
-    expected_sets: tuple[tuple[str, ...], ...],
-    actual_set: set[str],
-    modern_mixed: bool,
+    expected_sets: tuple[tuple[str, ...], ...], actual_set: set[str]
 ) -> tuple[str, ...] | None:
-    """Match observed identities against the applicable trusted work plan.
-
-    Returns:
-        The matching suffix set, or ``None`` when observed identities differ.
-
-    Raises:
-        ReviewError: If modern applicable identities are malformed or untrusted.
-    """
-    if not modern_mixed:
-        return next(
-            (
-                alternative
-                for alternative in expected_sets
-                if set(alternative) == actual_set
-            ),
-            None,
-        )
-    applicable = _string_list(
-        manifest.get("applicable_identity_suffixes"), "Applicable identity suffixes"
-    )
-    if (
-        not applicable
-        or len(set(applicable)) != len(applicable)
-        or not any(set(applicable) == set(item) for item in expected_sets)
-    ):
-        raise ReviewError("Applicable identity suffixes are malformed or untrusted")
-    return tuple(applicable) if set(applicable) == actual_set else None
-
-
-def _string_list(value: object, context: str) -> list[str]:
-    """Validate and return a list containing only strings.
+    """Select the frozen plan or historical alternative with exact coverage.
 
     Args:
-        value: Value to validate.
-        context: Description used in the validation error.
+        expected_sets: Structurally validated embedded scope alternatives.
+        actual_set: Uploaded, reused and canonical-covered ordinary identities.
 
     Returns:
-        The input list, typed as a list of strings.
-
-    Raises:
-        ReviewError: If ``value`` is not a list of strings.
+        The matching alternative, or None when required work is missing.
     """
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise ReviewError(f"{context} must be a list of strings")
-    return t.cast(list[str], value)
+    return next(
+        (
+            alternative
+            for alternative in expected_sets
+            if set(alternative) == actual_set
+        ),
+        None,
+    )
 
 
 def _required_object(parent: JsonObject, key: str) -> JsonObject:
@@ -604,6 +521,24 @@ def _required_string(parent: JsonObject, key: str) -> str:
     if not isinstance(value, str) or not value:
         raise ReviewError(f"{key} must be a non-empty string")
     return value
+
+
+def _string_list(value: object, context: str) -> list[str]:
+    """Validate and return a list containing only strings.
+
+    Args:
+        value: Value to validate.
+        context: Description used in the validation error.
+
+    Returns:
+        The input list, typed as a list of strings.
+
+    Raises:
+        ReviewError: If ``value`` is not a list of strings.
+    """
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ReviewError(f"{context} must be a list of strings")
+    return t.cast(list[str], value)
 
 
 def _validate_covered_records(
@@ -799,6 +734,24 @@ def _identity_from_manifest(value: object) -> ResultIdentity:
         _nullable_bool(parsed[2], "validation split"),
         _nullable_bool(parsed[3], "few-shot value"),
     )
+
+
+def _nullable_bool(value: object, context: str) -> bool | None:
+    """Validate and return a boolean or null value.
+
+    Args:
+        value: Value to validate.
+        context: Description used in the validation error.
+
+    Returns:
+        ``value`` when it is a boolean or ``None``.
+
+    Raises:
+        ReviewError: If ``value`` is neither a boolean nor ``None``.
+    """
+    if value is None or isinstance(value, bool):
+        return value
+    raise ReviewError(f"{context} must be boolean or null")
 
 
 def _scores(
@@ -1023,7 +976,6 @@ def _validate_reused_entries(
         canonical_identity = identity_from_eee_record(record=record)
         if canonical_identity != identity:
             raise ReviewError("Reused result bytes differ from checkpoint identity")
-        # Reuse the full reviewer checks while preserving the original staged path.
         synthetic = dict(value)
         synthetic["path"] = f"volunteer/submissions/{source}/results/{digest}.json"
         validated.append(
@@ -1045,106 +997,57 @@ def _validate_reused_entries(
     return tuple(validated)
 
 
-def _validate_scope_policy(
-    manifest: JsonObject, expected_scope: JsonObject, scope_policy: JsonObject
-) -> tuple[tuple[str, ...], ...]:
-    """Verify manifest alternatives against the independently trusted policy.
+def _validate_scope_snapshot(manifest: JsonObject) -> tuple[tuple[str, ...], ...]:
+    """Validate the frozen plan, falling back only to an embedded historical scope.
 
     Args:
-        manifest:
-            Submission manifest containing model and language metadata.
-        expected_scope:
-            Broker-issued scope embedded in the manifest.
-        scope_policy:
-            Maintainer-trusted scope policy.
+        manifest: Submission with runtime identities or historical scope evidence.
 
     Returns:
-        The validated remaining identity-suffix alternatives.
+        Complete applicable alternatives for the submitted and reused records.
 
     Raises:
-        ReviewError:
-            If the manifest does not identify exactly one trusted policy entry
-            or its scope metadata differs from that entry.
+        ReviewError: If the plan, language group, or coverage snapshot is inconsistent.
     """
-    policies = scope_policy.get("policies")
-    if not isinstance(policies, list):
-        raise ReviewError("Trusted scope policy is malformed")
-    model_type = manifest.get("model_type")
-    language = manifest.get("language")
-    matching = [
-        item
-        for item in policies
-        if isinstance(item, dict)
-        and item.get("model_type") == model_type
-        and item.get("language") == language
-    ]
-    if not matching:
-        raise ReviewError("Manifest scope has no trusted policy entry")
-    trusted = t.cast(JsonObject, matching[0])
-    trusted_scope = {
-        (
-            frozenset(
-                frozenset(alternative)
-                for alternative in _identity_suffix_sets(
-                    value=item, context="Trusted policy"
-                )
+    group = language_group(language=_required_string(manifest, "language"))
+    if group is None:
+        raise ReviewError("Manifest language has no supported language_group")
+    if "language_group" in manifest and manifest["language_group"] != group:
+        raise ReviewError("Manifest language_group is inconsistent with language")
+    if "applicable_identity_suffixes" in manifest:
+        return (
+            _parse_suffixes(
+                value=manifest["applicable_identity_suffixes"],
+                context="Applicable identities",
             ),
-            frozenset(_string_list(item.get("task_groups"), "Trusted task groups")),
-            _required_string(item, "language_group"),
         )
-        for item in matching
-    }
-    if len(trusted_scope) != 1:
-        raise ReviewError("Manifest scope has ambiguous trusted policy entries")
-    manifest_language_group = _required_string(manifest, "language_group")
-    expected_language_group = _required_string(expected_scope, "language_group")
-    trusted_language_group = _required_string(trusted, "language_group")
-    if not (
-        manifest_language_group == expected_language_group == trusted_language_group
-    ):
-        raise ReviewError("Manifest language_group differs from trusted policy")
-    if isinstance(manifest.get("reused_results"), list):
-        _validate_modern_full_scope(
-            expected_scope=expected_scope, scope_policy=scope_policy
-        )
-    trusted_sets = _identity_suffix_sets(value=trusted, context="Trusted policy")
-    expected_sets = _identity_suffix_sets(
-        value=expected_scope, context="Manifest expected scope", allow_legacy=True
-    )
+    if "expected_scope" not in manifest:
+        raise ReviewError("Manifest requires a frozen plan or historical scope")
+    scope = _required_object(manifest, "expected_scope")
     if (
-        "original_identity_suffix_sets" in expected_scope
-        or "covered_identity_suffixes" in expected_scope
+        _required_string(manifest, "language_group") != group
+        or scope.get("language_group") != group
     ):
-        _validate_coverage_partition(scope=expected_scope, trusted_sets=trusted_sets)
-    elif {frozenset(item) for item in expected_sets} != {
-        frozenset(item) for item in trusted_sets
-    }:
-        raise ReviewError("Manifest scope differs from policy identity alternatives")
-    if set(
-        _string_list(expected_scope.get("task_groups"), "Manifest task groups")
-    ) != set(_string_list(trusted.get("task_groups"), "Trusted task groups")):
-        raise ReviewError("Manifest scope differs from policy field task_groups")
-    if "identity_suffixes" in expected_scope and expected_scope.get(
-        "count"
-    ) != trusted.get("count"):
-        raise ReviewError("Manifest scope differs from policy field count")
-    return expected_sets
+        raise ReviewError("Manifest scope language_group is inconsistent")
+    tasks = _string_list(scope.get("task_groups"), "Manifest task groups")
+    if not tasks or any(not task for task in tasks) or len(set(tasks)) != len(tasks):
+        raise ReviewError("Manifest task groups are malformed")
+    alternatives = _identity_suffix_sets(
+        value=scope, context="Manifest expected scope", allow_legacy=True
+    )
+    if "original_identity_suffix_sets" in scope or "covered_identity_suffixes" in scope:
+        _validate_coverage_partition(scope=scope)
+    return alternatives
 
 
-def _validate_coverage_partition(
-    scope: JsonObject, trusted_sets: tuple[tuple[str, ...], ...]
-) -> None:
-    """Require an exact partition of independently trusted official alternatives.
+def _validate_coverage_partition(scope: JsonObject) -> None:
+    """Require an exact partition of the embedded historical full alternatives.
 
     Args:
-        scope:
-            Manifest scope carrying original, covered, and remaining identities.
-        trusted_sets:
-            Complete alternatives from the maintainer-trusted policy.
+        scope: Snapshot of original, covered and remaining identity alternatives.
 
     Raises:
-        ReviewError:
-            If coverage proof fields are malformed or omit official work.
+        ReviewError: If coverage fields are malformed or omit snapshotted work.
     """
     original = _identity_suffix_sets(
         value={
@@ -1152,48 +1055,19 @@ def _validate_coverage_partition(
         },
         context="Original coverage scope",
     )
-    if {frozenset(item) for item in original} != {
-        frozenset(item) for item in trusted_sets
-    }:
-        raise ReviewError("Original coverage scope differs from trusted policy")
     if "identity_suffixes" in scope:
         raise ReviewError("Coverage scope requires allowed identity alternatives")
     covered = _string_list(scope.get("covered_identity_suffixes"), "Covered identities")
     if covered:
-        _identity_suffix_sets(
-            value={"allowed_identity_suffix_sets": [covered]}, context="Covered scope"
-        )
+        _parse_suffixes(value=covered, context="Covered identities")
     covered_set = set(covered)
-    official = {suffix for alternative in trusted_sets for suffix in alternative}
+    official = {suffix for alternative in original for suffix in alternative}
     if not covered_set <= official:
-        raise ReviewError("Covered scope contains identities outside trusted policy")
+        raise ReviewError("Covered identities are outside original coverage scope")
     remaining = _identity_suffix_sets(value=scope, context="Remaining coverage scope")
-    missing = {
-        frozenset(set(alternative) - covered_set) for alternative in trusted_sets
-    }
+    missing = {frozenset(set(alternative) - covered_set) for alternative in original}
     if frozenset() in missing or {frozenset(item) for item in remaining} != missing:
         raise ReviewError("Coverage scope is not an exact covered/missing partition")
-
-
-def _validate_modern_full_scope(
-    expected_scope: JsonObject, scope_policy: JsonObject
-) -> None:
-    """Require modern manifests to retain the complete trusted alternatives.
-
-    Raises:
-        ReviewError: If full trusted alternatives are absent or narrowed.
-    """
-    trusted = scope_policy.get("policies")
-    alternatives = expected_scope.get("allowed_identity_suffix_sets")
-    if not isinstance(trusted, list) or not isinstance(alternatives, list):
-        raise ReviewError("Modern manifest must expose complete expected scope")
-    # Full policy matching is performed by _validate_scope_policy; modern manifests
-    # must not use the historical covered/remaining narrowing representation.
-    if (
-        "original_identity_suffix_sets" in expected_scope
-        or "covered_identity_suffixes" in expected_scope
-    ):
-        raise ReviewError("Modern manifest cannot narrow the expected scope")
 
 
 def manifest_summary(manifest: JsonObject) -> tuple[str, int, str, str]:

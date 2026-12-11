@@ -48,7 +48,6 @@ from .review_models import (
 from .review_storage import BucketStore, content_digest
 from .review_validation import (
     load_object,
-    load_scope_policy,
     manifest_summary,
     raise_on_identity_collisions,
     validate_manifest,
@@ -85,7 +84,6 @@ __all__ = [
     "ReviewReport",
     "ValidatedRecord",
     "VolunteerReviewer",
-    "load_scope_policy",
     "bind_with_broker",
     "inspect_with_broker",
     "promote_with_broker",
@@ -568,7 +566,6 @@ class VolunteerReviewer:
         renewer: BrokerRenewer | None = None,
         binder: BrokerBinder | None = None,
         now: t.Callable[[], dt.datetime] | None = None,
-        scope_policy: JsonObject | None = None,
         publisher: CanonicalPublisher | None = None,
         publisher_factory: c.Callable[[], CanonicalPublisher] | None = None,
         status_checker: BrokerStatusChecker | None = None,
@@ -593,8 +590,6 @@ class VolunteerReviewer:
                 only when using the production promoter.
             now (optional):
                 Now.
-            scope_policy (optional):
-                Scope policy.
             publisher (optional):
                 Canonical publisher used to open publication sessions.
             publisher_factory (optional):
@@ -613,7 +608,6 @@ class VolunteerReviewer:
             inspect_with_broker if self._broker_promoter else None
         )
         self.now = now
-        self.scope_policy = scope_policy or load_scope_policy()
         self.publisher = publisher
         self.publisher_factory = publisher_factory
 
@@ -1417,9 +1411,7 @@ class VolunteerReviewer:
         )
         if manifest.get("submission_id") != submission_id:
             raise ReviewError("Manifest submission_id does not match its durable path")
-        report = validate_manifest(
-            manifest=manifest, store=self.store, scope_policy=self.scope_policy
-        )
+        report = validate_manifest(manifest=manifest, store=self.store)
         observations = self._canonical_plan(
             report=report, replace_existing=replace_existing
         )
