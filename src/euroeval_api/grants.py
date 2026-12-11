@@ -187,6 +187,7 @@ class _Grant(t.TypedDict):
     refresh: str
     accessExpires: int
     refreshExpires: int
+    reauthorizationRequired: t.NotRequired[bool]
 
 
 class UserGrants:
@@ -204,43 +205,39 @@ class UserGrants:
         self.http = http
         self.redis = redis
 
-    async def discard_user_access_token(self, access_token: str) -> None:
-        """Revoke a partially verified onboarding token before discarding it.
-
-        Args:
-            access_token:
-                App user access token.
+    async def check_user_grant(self, identity: WorkerIdentity) -> None:
+        """Confirm retained user authority is live and belongs to this worker.
 
         Raises:
-            HTTPException:
-                If remote cleanup remains unconfirmed.
+            InvalidGrant: If the user must complete device authorization again.
         """
         config = self._config()
-        response = await self._request(
-            url=f"https://api.github.com/applications/{config.client_id}/token",
-            method="DELETE",
-            authorization=self._basic(config=config),
-            body={"access_token": access_token},
-        )
-        if not response.is_success and response.status_code != 404:
-            raise HTTPException(503, "GitHub App token cleanup failed.")
-
-    def _basic(self, config: _Config) -> str:
-        """Create the App's OAuth token-management authorization.
-
-        Args:
-            config:
-                Exact App configuration.
-
-        Returns:
-            Basic authorization header.
-        """
-        return (
-            "Basic "
-            + base64.b64encode(
-                f"{config.client_id}:{config.client_secret}".encode()
-            ).decode()
-        )
+        await self.verify_app_installation()
+        key = f"{_PREFIX}{identity['hash']}"
+        async with self._lock(key=f"{key}:lock") as lock_token:
+            encrypted = await self.redis.get(key)
+            if not isinstance(encrypted, str):
+                raise InvalidGrant()
+            grant = self._unseal(
+                raw=encrypted, config=config, credential_hash=identity["hash"]
+            )
+            if (
+                grant.get("reauthorizationRequired")
+                or grant["contributor"].casefold() != identity["contributor"].casefold()
+                or grant["refreshExpires"] <= time.time() * 1000
+            ):
+                raise InvalidGrant()
+            renewed = await self._renew_live_grant(
+                identity=identity, config=config, grant=grant, lock_token=lock_token
+            )
+            user_id, login = await self._verify_user(
+                config=config, access=renewed["access"]
+            )
+            if (
+                user_id != renewed["userId"]
+                or login.casefold() != renewed["contributor"].casefold()
+            ):
+                raise InvalidGrant()
 
     def _config(self) -> _Config:
         """Resolve exact installation identity and encryption configuration.
@@ -263,6 +260,340 @@ class UserGrants:
             installation_id=values[4],
             repository_id=values[5],
             key=_decode(value=values[6]),
+        )
+
+    @asynccontextmanager
+    async def _lock(self, key: str) -> c.AsyncIterator[str]:
+        """Renew a token-owned grant/comment lock without deleting a successor.
+
+        Args:
+            key:
+                Grant or comment lock key.
+
+        Yields:
+            Opaque owner token used by Lua mutation fences.
+
+        Raises:
+            HTTPException:
+                If another operation owns this lock.
+        """
+        token = secrets.token_urlsafe(nbytes=18)
+        if not await self.redis.set(name=key, value=token, ex=30, nx=True):
+            raise HTTPException(409, "GitHub authorization is busy; retry.")
+
+        async def renew() -> None:
+            """Keep the owned lock alive; mutation scripts remain authoritative."""
+            while True:
+                await asyncio.sleep(10)
+                with suppress(Exception):
+                    await self.redis.execute_command(
+                        *["EVAL", _RENEW, "1", key, token, "30"]
+                    )
+
+        task = asyncio.create_task(renew())
+        try:
+            yield token
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+            with suppress(Exception):
+                await self.redis.execute_command(*["EVAL", _DELETE, "1", key, token])
+
+    async def _renew_live_grant(
+        self, identity: WorkerIdentity, config: _Config, grant: _Grant, lock_token: str
+    ) -> _Grant:
+        """Recover or refresh authority without losing returned rotated credentials.
+
+        Args:
+            identity: Authenticated worker identity.
+            config: Configured App and encryption authority.
+            grant: Existing verified grant.
+            lock_token: Held grant-lock owner.
+
+        Returns:
+            Verified, durably persisted authority.
+
+        Raises:
+            InvalidGrant: If refresh, identity, or persistence fencing fails.
+            asyncio.CancelledError: After preserving any returned token rotation.
+        """
+        key = f"{_PREFIX}{identity['hash']}"
+        rotation_key = f"{key}:rotation"
+        pending = await self.redis.get(rotation_key)
+        rotated: _Grant | None = None
+        if isinstance(pending, str):
+            candidate = self._unseal(
+                raw=pending, config=config, credential_hash=identity["hash"]
+            )
+            if candidate["generation"] == grant["generation"]:
+                rotated = candidate
+        if rotated is None and grant["accessExpires"] > time.time() * 1000 + 60_000:
+            return grant
+        if rotated is None:
+            response = await self.http.post(
+                "https://github.com/login/oauth/access_token",
+                headers={
+                    "accept": "application/json",
+                    "content-type": "application/json",
+                },
+                json={
+                    "client_id": config.client_id,
+                    "client_secret": config.client_secret,
+                    "grant_type": "refresh_token",
+                    "refresh_token": grant["refresh"],
+                },
+                follow_redirects=False,
+            )
+            try:
+                data = response.json()
+                access, refresh = data["access_token"], data["refresh_token"]
+                access_life, refresh_life = (
+                    data["expires_in"],
+                    data["refresh_token_expires_in"],
+                )
+                if (
+                    not response.is_success
+                    or not all(
+                        type(value) in (int, float)
+                        and math.isfinite(value)
+                        and value > 0
+                        for value in (access_life, refresh_life)
+                    )
+                    or not isinstance(access, str)
+                    or not access
+                    or not isinstance(refresh, str)
+                    or not refresh
+                ):
+                    raise InvalidGrant()
+            except (ValueError, KeyError, TypeError):
+                raise InvalidGrant() from None
+            now = time.time() * 1000
+            # The staging envelope remains bound to the predecessor generation.
+            # It is never usable for comments until identity verification succeeds.
+            rotated = {
+                **grant,
+                "access": access,
+                "refresh": refresh,
+                "accessExpires": int(now + access_life * 1000),
+                "refreshExpires": int(now + refresh_life * 1000),
+            }
+            operation = asyncio.create_task(
+                self.redis.execute_command(
+                    "EVAL",
+                    _STAGE_ROTATION,
+                    "4",
+                    f"{key}:lock",
+                    f"{_CREDENTIAL}{identity['hash']}",
+                    key,
+                    rotation_key,
+                    lock_token,
+                    grant["generation"],
+                    self._seal(record=rotated, config=config),
+                )
+            )
+            try:
+                outcome = await asyncio.shield(operation)
+            except asyncio.CancelledError:
+                # Finish the bounded Redis write before releasing its owner lock.
+                await operation
+                raise
+            if outcome != 1:
+                raise InvalidGrant()
+        user_id, login = await self._verify_user(
+            config=config, access=rotated["access"]
+        )
+        if (
+            user_id != grant["userId"]
+            or login.casefold() != grant["contributor"].casefold()
+        ):
+            raise InvalidGrant()
+        rotated = {**rotated, "generation": secrets.token_urlsafe(nbytes=18)}
+        now = time.time() * 1000
+        outcome = await self.redis.execute_command(
+            "EVAL",
+            _PERSIST,
+            "3",
+            f"{key}:lock",
+            f"{_CREDENTIAL}{identity['hash']}",
+            key,
+            lock_token,
+            grant["generation"],
+            self._seal(record=rotated, config=config),
+            str(
+                max(
+                    1, min(2592000, math.ceil((rotated["refreshExpires"] - now) / 1000))
+                )
+            ),
+        )
+        if outcome != 1:
+            raise InvalidGrant()
+        await self._clear_comment_pending(
+            lock_key=f"{key}:lock", lock_token=lock_token, pending_key=rotation_key
+        )
+        return rotated
+
+    async def _clear_comment_pending(
+        self, lock_key: str, lock_token: str, pending_key: str
+    ) -> None:
+        """Clear only this operation's reservation after a definitive rejection."""
+        await self.redis.execute_command(
+            *["EVAL", _CLEAR_PENDING, "2", lock_key, pending_key, lock_token]
+        )
+
+    def _seal(self, record: _Grant, config: _Config) -> str:
+        """Encrypt tokens with credential/generation-bound authenticated data.
+
+        Args:
+            record:
+                Verified token record.
+            config:
+                Encryption configuration.
+
+        Returns:
+            Compatible encrypted JSON envelope.
+        """
+        iv = secrets.token_bytes(nbytes=12)
+        plaintext = json.dumps(
+            record, separators=(",", ":"), ensure_ascii=False
+        ).encode()
+        encrypted = AESGCM(config.key).encrypt(
+            iv, plaintext, f"{record['credentialHash']}:{record['generation']}".encode()
+        )
+        return json.dumps(
+            {
+                "version": 1,
+                "generation": record["generation"],
+                "iv": _encode(value=iv),
+                "ciphertext": _encode(value=encrypted),
+            },
+            separators=(",", ":"),
+        )
+
+    def _unseal(self, raw: str, config: _Config, credential_hash: str) -> _Grant:
+        """Authenticate encrypted authority before making it available to any caller.
+
+        Args:
+            raw:
+                Persisted envelope.
+            config:
+                Current App identity and key.
+            credential_hash:
+                Required credential binding.
+
+        Returns:
+            Authenticated grant record.
+
+        Raises:
+            InvalidGrant:
+                If integrity, identity, or configuration binding fails.
+        """
+        try:
+            envelope = json.loads(raw)
+            if (
+                type(envelope["version"]) is not int
+                or envelope["version"] != 1
+                or not envelope["generation"]
+            ):
+                raise InvalidGrant()
+            plain = AESGCM(config.key).decrypt(
+                _decode(value=envelope["iv"]),
+                _decode(value=envelope["ciphertext"]),
+                f"{credential_hash}:{envelope['generation']}".encode(),
+            )
+            record = json.loads(plain)
+            if (
+                type(record["version"]) is not int
+                or record["version"] != 1
+                or record["credentialHash"] != credential_hash
+                or record["generation"] != envelope["generation"]
+                or record["clientId"] != config.client_id
+            ):
+                raise InvalidGrant()
+            return t.cast(_Grant, record)
+        except Exception as error:
+            raise InvalidGrant() from error
+
+    async def _verify_user(self, config: _Config, access: str) -> tuple[int, str]:
+        """Verify the token belongs to this App and the reported GitHub user.
+
+        Args:
+            config:
+                Exact App identity.
+            access:
+                User access token.
+
+        Returns:
+            Verified user ID and current login.
+
+        Raises:
+            InvalidGrant:
+                If the token is rejected or identity does not match.
+            HTTPException:
+                If GitHub cannot reliably verify the authority.
+        """
+        response = await self._request(
+            url="https://api.github.com/user", authorization=f"Bearer {access}"
+        )
+        if response.status_code == 401:
+            raise InvalidGrant()
+        if not response.is_success:
+            raise HTTPException(503, "GitHub user authority could not be verified.")
+        try:
+            user = response.json()
+        except ValueError:
+            raise HTTPException(
+                503, "GitHub user authority could not be verified."
+            ) from None
+        if not isinstance(user, dict):
+            raise HTTPException(503, "GitHub user authority could not be verified.")
+        checked = await self._request(
+            url=f"https://api.github.com/applications/{config.client_id}/token",
+            method="POST",
+            authorization=self._basic(config=config),
+            body={"access_token": access},
+        )
+        if checked.status_code == 404:
+            raise InvalidGrant()
+        if not checked.is_success:
+            raise HTTPException(503, "GitHub App authority could not be verified.")
+        try:
+            data = checked.json()
+        except ValueError:
+            raise HTTPException(
+                503, "GitHub App authority could not be verified."
+            ) from None
+        if not isinstance(data, dict):
+            raise HTTPException(503, "GitHub App authority could not be verified.")
+        app = data.get("app") or {}
+        matched_user = data.get("user") or {}
+        if (
+            not user.get("id")
+            or not user.get("login")
+            or data.get("token") != access
+            or app.get("client_id") != config.client_id
+            or ("id" in app and str(app["id"]) != config.app_id)
+            or matched_user.get("id") != user["id"]
+            or matched_user.get("login", "").lower() != user["login"].lower()
+        ):
+            raise InvalidGrant()
+        return user["id"], user["login"]
+
+    def _basic(self, config: _Config) -> str:
+        """Create the App's OAuth token-management authorization.
+
+        Args:
+            config:
+                Exact App configuration.
+
+        Returns:
+            Basic authorization header.
+        """
+        return (
+            "Basic "
+            + base64.b64encode(
+                f"{config.client_id}:{config.client_secret}".encode()
+            ).decode()
         )
 
     async def _request(
@@ -297,6 +628,155 @@ class UserGrants:
         return await fetch_with_retry(
             http=self.http, method=method, url=url, headers=headers, body=body
         )
+
+    async def verify_app_installation(self) -> None:
+        """Verify exact selected-repository permissions and revoke temporary access.
+
+        Raises:
+            HTTPException:
+                If installation identity, scope, or token cleanup fails.
+        """
+        config = self._config()
+        authorization = f"Bearer {self._jwt(config=config)}"
+        response = await self._request(
+            url=f"https://api.github.com/app/installations/{config.installation_id}",
+            authorization=authorization,
+        )
+        if not response.is_success:
+            raise HTTPException(503, "GitHub App installation could not be verified.")
+        installation = response.json()
+        if (
+            str(installation.get("id")) != config.installation_id
+            or installation.get("account", {}).get("login", "").lower() != "euroeval"
+            or installation.get("repository_selection") != "selected"
+            or installation.get("permissions") != _PERMISSIONS
+        ):
+            raise HTTPException(
+                503, "GitHub App installation permissions or owner are invalid."
+            )
+        minted = await self._request(
+            url=f"https://api.github.com/app/installations/{config.installation_id}/access_tokens",
+            method="POST",
+            authorization=authorization,
+            body={"permissions": _PERMISSIONS},
+        )
+        data = minted.json()
+        token = data.get("token")
+        if not minted.is_success or not isinstance(token, str) or not token:
+            raise HTTPException(
+                503, "GitHub App repository access could not be verified."
+            )
+        try:
+            if data.get("permissions") != _PERMISSIONS:
+                raise HTTPException(
+                    503, "GitHub App installation permissions are invalid."
+                )
+            repositories = []
+            url = (
+                data.get("repositories_url")
+                or "https://api.github.com/installation/repositories"
+            )
+            for page in range(1, 101):
+                listed = await self._request(
+                    url=f"{url}{'&' if '?' in url else '?'}per_page=100&page={page}",
+                    authorization=f"Bearer {token}",
+                )
+                if not listed.is_success:
+                    raise HTTPException(
+                        503, "GitHub App repository access could not be verified."
+                    )
+                batch = listed.json().get("repositories", [])
+                repositories.extend(batch)
+                if len(batch) < 100:
+                    break
+            else:
+                raise HTTPException(
+                    503, "GitHub App repository history is too large to verify."
+                )
+            if (
+                len(repositories) != 1
+                or str(repositories[0].get("id")) != config.repository_id
+                or repositories[0].get("full_name", "").lower() != "euroeval/euroeval"
+            ):
+                raise HTTPException(
+                    503, "GitHub App installation must select only EuroEval/EuroEval."
+                )
+        finally:
+            try:
+                revoked = await self._request(
+                    url="https://api.github.com/installation/token",
+                    method="DELETE",
+                    authorization=f"Bearer {token}",
+                )
+            except httpx.HTTPError as error:
+                raise HTTPException(
+                    503, "Temporary GitHub App token could not be revoked."
+                ) from error
+            if not revoked.is_success and revoked.status_code != 404:
+                raise HTTPException(
+                    503, "Temporary GitHub App token could not be revoked."
+                )
+
+    def _jwt(self, config: _Config) -> str:
+        """Sign the short-lived GitHub App JWT using its PKCS8 RSA key.
+
+        Args:
+            config:
+                App issuer and private key.
+
+        Returns:
+            Signed RS256 assertion.
+
+        Raises:
+            HTTPException:
+                If the configured key is not a valid PKCS8 RSA key.
+        """
+        try:
+            if not config.private_key.strip().startswith("-----BEGIN PRIVATE KEY-----"):
+                raise HTTPException(
+                    503, "GitHub App private key must be a valid PKCS8 key."
+                )
+            key = serialization.load_pem_private_key(
+                config.private_key.encode(), password=None
+            )
+            if not isinstance(key, rsa.RSAPrivateKey):
+                raise HTTPException(503, "GitHub App private key must be RSA.")
+            now = int(time.time())
+            header = _encode(value=b'{"alg":"RS256","typ":"JWT"}')
+            payload = _encode(
+                value=json.dumps(
+                    {"iat": now - 30, "exp": now + 540, "iss": config.app_id},
+                    separators=(",", ":"),
+                ).encode()
+            )
+            content = f"{header}.{payload}"
+            signature = key.sign(content.encode(), padding.PKCS1v15(), hashes.SHA256())
+            return f"{content}.{_encode(value=signature)}"
+        except (ValueError, TypeError) as error:
+            raise HTTPException(
+                503, "GitHub App private key must be a valid PKCS8 key."
+            ) from error
+
+    async def discard_user_access_token(self, access_token: str) -> None:
+        """Revoke a partially verified onboarding token before discarding it.
+
+        Args:
+            access_token:
+                App user access token.
+
+        Raises:
+            HTTPException:
+                If remote cleanup remains unconfirmed.
+        """
+        config = self._config()
+        response = await self._request(
+            url=f"https://api.github.com/applications/{config.client_id}/token",
+            method="DELETE",
+            authorization=self._basic(config=config),
+            body={"access_token": access_token},
+        )
+        if not response.is_success and response.status_code != 404:
+            raise HTTPException(503, "GitHub App token cleanup failed.")
 
     async def ensure_progress_comment(
         self,
@@ -496,303 +976,6 @@ class UserGrants:
                 except BaseException:
                     raise
 
-    async def _clear_comment_pending(
-        self, lock_key: str, lock_token: str, pending_key: str
-    ) -> None:
-        """Clear only this operation's reservation after a definitive rejection."""
-        await self.redis.execute_command(
-            *["EVAL", _CLEAR_PENDING, "2", lock_key, pending_key, lock_token]
-        )
-
-    @asynccontextmanager
-    async def _lock(self, key: str) -> c.AsyncIterator[str]:
-        """Renew a token-owned grant/comment lock without deleting a successor.
-
-        Args:
-            key:
-                Grant or comment lock key.
-
-        Yields:
-            Opaque owner token used by Lua mutation fences.
-
-        Raises:
-            HTTPException:
-                If another operation owns this lock.
-        """
-        token = secrets.token_urlsafe(nbytes=18)
-        if not await self.redis.set(name=key, value=token, ex=30, nx=True):
-            raise HTTPException(409, "GitHub authorization is busy; retry.")
-
-        async def renew() -> None:
-            """Keep the owned lock alive; mutation scripts remain authoritative."""
-            while True:
-                await asyncio.sleep(10)
-                with suppress(Exception):
-                    await self.redis.execute_command(
-                        *["EVAL", _RENEW, "1", key, token, "30"]
-                    )
-
-        task = asyncio.create_task(renew())
-        try:
-            yield token
-        finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
-            with suppress(Exception):
-                await self.redis.execute_command(*["EVAL", _DELETE, "1", key, token])
-
-    async def _renew_live_grant(
-        self, identity: WorkerIdentity, config: _Config, grant: _Grant, lock_token: str
-    ) -> _Grant:
-        """Recover or refresh authority without losing returned rotated credentials.
-
-        Args:
-            identity: Authenticated worker identity.
-            config: Configured App and encryption authority.
-            grant: Existing verified grant.
-            lock_token: Held grant-lock owner.
-
-        Returns:
-            Verified, durably persisted authority.
-
-        Raises:
-            InvalidGrant: If refresh, identity, or persistence fencing fails.
-            asyncio.CancelledError: After preserving any returned token rotation.
-        """
-        key = f"{_PREFIX}{identity['hash']}"
-        rotation_key = f"{key}:rotation"
-        pending = await self.redis.get(rotation_key)
-        rotated: _Grant | None = None
-        if isinstance(pending, str):
-            candidate = self._unseal(
-                raw=pending, config=config, credential_hash=identity["hash"]
-            )
-            if candidate["generation"] == grant["generation"]:
-                rotated = candidate
-        if rotated is None and grant["accessExpires"] > time.time() * 1000 + 60_000:
-            return grant
-        if rotated is None:
-            response = await self.http.post(
-                "https://github.com/login/oauth/access_token",
-                headers={
-                    "accept": "application/json",
-                    "content-type": "application/json",
-                },
-                json={
-                    "client_id": config.client_id,
-                    "client_secret": config.client_secret,
-                    "grant_type": "refresh_token",
-                    "refresh_token": grant["refresh"],
-                },
-                follow_redirects=False,
-            )
-            try:
-                data = response.json()
-                access, refresh = data["access_token"], data["refresh_token"]
-                access_life, refresh_life = (
-                    data["expires_in"],
-                    data["refresh_token_expires_in"],
-                )
-                if (
-                    not response.is_success
-                    or not all(
-                        type(value) in (int, float)
-                        and math.isfinite(value)
-                        and value > 0
-                        for value in (access_life, refresh_life)
-                    )
-                    or not isinstance(access, str)
-                    or not access
-                    or not isinstance(refresh, str)
-                    or not refresh
-                ):
-                    raise InvalidGrant()
-            except (ValueError, KeyError, TypeError):
-                raise InvalidGrant() from None
-            now = time.time() * 1000
-            # The staging envelope remains bound to the predecessor generation.
-            # It is never usable for comments until identity verification succeeds.
-            rotated = {
-                **grant,
-                "access": access,
-                "refresh": refresh,
-                "accessExpires": int(now + access_life * 1000),
-                "refreshExpires": int(now + refresh_life * 1000),
-            }
-            operation = asyncio.create_task(
-                self.redis.execute_command(
-                    "EVAL",
-                    _STAGE_ROTATION,
-                    "4",
-                    f"{key}:lock",
-                    f"{_CREDENTIAL}{identity['hash']}",
-                    key,
-                    rotation_key,
-                    lock_token,
-                    grant["generation"],
-                    self._seal(record=rotated, config=config),
-                )
-            )
-            try:
-                outcome = await asyncio.shield(operation)
-            except asyncio.CancelledError:
-                # Finish the bounded Redis write before releasing its owner lock.
-                await operation
-                raise
-            if outcome != 1:
-                raise InvalidGrant()
-        user_id, login = await self._verify_user(
-            config=config, access=rotated["access"]
-        )
-        if (
-            user_id != grant["userId"]
-            or login.casefold() != grant["contributor"].casefold()
-        ):
-            raise InvalidGrant()
-        rotated = {**rotated, "generation": secrets.token_urlsafe(nbytes=18)}
-        now = time.time() * 1000
-        outcome = await self.redis.execute_command(
-            "EVAL",
-            _PERSIST,
-            "3",
-            f"{key}:lock",
-            f"{_CREDENTIAL}{identity['hash']}",
-            key,
-            lock_token,
-            grant["generation"],
-            self._seal(record=rotated, config=config),
-            str(
-                max(
-                    1, min(2592000, math.ceil((rotated["refreshExpires"] - now) / 1000))
-                )
-            ),
-        )
-        if outcome != 1:
-            raise InvalidGrant()
-        await self._clear_comment_pending(
-            lock_key=f"{key}:lock", lock_token=lock_token, pending_key=rotation_key
-        )
-        return rotated
-
-    def _seal(self, record: _Grant, config: _Config) -> str:
-        """Encrypt tokens with credential/generation-bound authenticated data.
-
-        Args:
-            record:
-                Verified token record.
-            config:
-                Encryption configuration.
-
-        Returns:
-            Compatible encrypted JSON envelope.
-        """
-        iv = secrets.token_bytes(nbytes=12)
-        plaintext = json.dumps(
-            record, separators=(",", ":"), ensure_ascii=False
-        ).encode()
-        encrypted = AESGCM(config.key).encrypt(
-            iv, plaintext, f"{record['credentialHash']}:{record['generation']}".encode()
-        )
-        return json.dumps(
-            {
-                "version": 1,
-                "generation": record["generation"],
-                "iv": _encode(value=iv),
-                "ciphertext": _encode(value=encrypted),
-            },
-            separators=(",", ":"),
-        )
-
-    def _unseal(self, raw: str, config: _Config, credential_hash: str) -> _Grant:
-        """Authenticate encrypted authority before making it available to any caller.
-
-        Args:
-            raw:
-                Persisted envelope.
-            config:
-                Current App identity and key.
-            credential_hash:
-                Required credential binding.
-
-        Returns:
-            Authenticated grant record.
-
-        Raises:
-            InvalidGrant:
-                If integrity, identity, or configuration binding fails.
-        """
-        try:
-            envelope = json.loads(raw)
-            if (
-                type(envelope["version"]) is not int
-                or envelope["version"] != 1
-                or not envelope["generation"]
-            ):
-                raise InvalidGrant()
-            plain = AESGCM(config.key).decrypt(
-                _decode(value=envelope["iv"]),
-                _decode(value=envelope["ciphertext"]),
-                f"{credential_hash}:{envelope['generation']}".encode(),
-            )
-            record = json.loads(plain)
-            if (
-                type(record["version"]) is not int
-                or record["version"] != 1
-                or record["credentialHash"] != credential_hash
-                or record["generation"] != envelope["generation"]
-                or record["clientId"] != config.client_id
-            ):
-                raise InvalidGrant()
-            return t.cast(_Grant, record)
-        except Exception as error:
-            raise InvalidGrant() from error
-
-    async def _verify_user(self, config: _Config, access: str) -> tuple[int, str]:
-        """Verify the token belongs to this App and the reported GitHub user.
-
-        Args:
-            config:
-                Exact App identity.
-            access:
-                User access token.
-
-        Returns:
-            Verified user ID and current login.
-
-        Raises:
-            InvalidGrant:
-                If the provider does not confirm the same token and user.
-        """
-        response = await self._request(
-            url="https://api.github.com/user", authorization=f"Bearer {access}"
-        )
-        if not response.is_success:
-            raise InvalidGrant()
-        user = response.json()
-        checked = await self._request(
-            url=f"https://api.github.com/applications/{config.client_id}/token",
-            method="POST",
-            authorization=self._basic(config=config),
-            body={"access_token": access},
-        )
-        if not checked.is_success:
-            raise InvalidGrant()
-        data = checked.json()
-        app = data.get("app") or {}
-        matched_user = data.get("user") or {}
-        if (
-            not user.get("id")
-            or not user.get("login")
-            or data.get("token") != access
-            or app.get("client_id") != config.client_id
-            or ("id" in app and str(app["id"]) != config.app_id)
-            or matched_user.get("id") != user["id"]
-            or matched_user.get("login", "").lower() != user["login"].lower()
-        ):
-            raise InvalidGrant()
-        return user["id"], user["login"]
-
     async def ensure_volunteer_comment(
         self,
         identity: WorkerIdentity,
@@ -913,11 +1096,24 @@ class UserGrants:
                             lock_token=comment_lock,
                             pending_key=pending_key,
                         )
-                        raise (
-                            InvalidGrant()
-                            if posted.status_code == 401
-                            else HTTPException(502, "Unable to post issue comment.")
-                        )
+                        insufficient = False
+                        if posted.status_code == 403:
+                            try:
+                                error_data = posted.json()
+                                message = error_data.get("message", "")
+                                insufficient = (
+                                    isinstance(message, str)
+                                    and "resource not accessible by integration"
+                                    in message.lower()
+                                )
+                            except (ValueError, AttributeError):
+                                pass
+                        if posted.status_code == 401 or insufficient:
+                            await self._require_reauthorization(
+                                identity=identity, config=config, lock_token=grant_lock
+                            )
+                            raise InvalidGrant()
+                        raise HTTPException(502, "Unable to post issue comment.")
                     if not posted.is_success:
                         raise HTTPException(502, "Unable to confirm issue comment.")
                     result = posted.json()
@@ -936,6 +1132,44 @@ class UserGrants:
                 except BaseException:
                     # Preserve the reservation after any potentially committed POST.
                     raise
+
+    async def _require_reauthorization(
+        self, identity: WorkerIdentity, config: _Config, lock_token: str
+    ) -> None:
+        """Durably mark retained authority rejected by a user-authority operation.
+
+        Raises:
+            InvalidGrant: If the grant cannot be safely fenced and updated.
+        """
+        key = f"{_PREFIX}{identity['hash']}"
+        encrypted = await self.redis.get(key)
+        if not isinstance(encrypted, str):
+            return
+        grant = self._unseal(
+            raw=encrypted, config=config, credential_hash=identity["hash"]
+        )
+        grant = t.cast(_Grant, {**grant, "reauthorizationRequired": True})
+        ttl = max(
+            1,
+            min(
+                2592000,
+                math.ceil((grant["refreshExpires"] - time.time() * 1000) / 1000),
+            ),
+        )
+        outcome = await self.redis.execute_command(
+            "EVAL",
+            _PERSIST,
+            "3",
+            f"{key}:lock",
+            f"{_CREDENTIAL}{identity['hash']}",
+            key,
+            lock_token,
+            grant["generation"],
+            self._seal(record=grant, config=config),
+            str(ttl),
+        )
+        if outcome != 1:
+            raise InvalidGrant()
 
     async def retain_user_grant(
         self,
@@ -1038,134 +1272,6 @@ class UserGrants:
                 raise InvalidGrant()
             if outcome != 1:
                 raise HTTPException(409, "GitHub authorization changed; retry.")
-
-    async def verify_app_installation(self) -> None:
-        """Verify exact selected-repository permissions and revoke temporary access.
-
-        Raises:
-            HTTPException:
-                If installation identity, scope, or token cleanup fails.
-        """
-        config = self._config()
-        authorization = f"Bearer {self._jwt(config=config)}"
-        response = await self._request(
-            url=f"https://api.github.com/app/installations/{config.installation_id}",
-            authorization=authorization,
-        )
-        if not response.is_success:
-            raise HTTPException(503, "GitHub App installation could not be verified.")
-        installation = response.json()
-        if (
-            str(installation.get("id")) != config.installation_id
-            or installation.get("account", {}).get("login", "").lower() != "euroeval"
-            or installation.get("repository_selection") != "selected"
-            or installation.get("permissions") != _PERMISSIONS
-        ):
-            raise HTTPException(
-                503, "GitHub App installation permissions or owner are invalid."
-            )
-        minted = await self._request(
-            url=f"https://api.github.com/app/installations/{config.installation_id}/access_tokens",
-            method="POST",
-            authorization=authorization,
-            body={"permissions": _PERMISSIONS},
-        )
-        data = minted.json()
-        token = data.get("token")
-        if not minted.is_success or not isinstance(token, str) or not token:
-            raise HTTPException(
-                503, "GitHub App repository access could not be verified."
-            )
-        try:
-            if data.get("permissions") != _PERMISSIONS:
-                raise HTTPException(
-                    503, "GitHub App installation permissions are invalid."
-                )
-            repositories = []
-            url = (
-                data.get("repositories_url")
-                or "https://api.github.com/installation/repositories"
-            )
-            for page in range(1, 101):
-                listed = await self._request(
-                    url=f"{url}{'&' if '?' in url else '?'}per_page=100&page={page}",
-                    authorization=f"Bearer {token}",
-                )
-                if not listed.is_success:
-                    raise HTTPException(
-                        503, "GitHub App repository access could not be verified."
-                    )
-                batch = listed.json().get("repositories", [])
-                repositories.extend(batch)
-                if len(batch) < 100:
-                    break
-            else:
-                raise HTTPException(
-                    503, "GitHub App repository history is too large to verify."
-                )
-            if (
-                len(repositories) != 1
-                or str(repositories[0].get("id")) != config.repository_id
-                or repositories[0].get("full_name", "").lower() != "euroeval/euroeval"
-            ):
-                raise HTTPException(
-                    503, "GitHub App installation must select only EuroEval/EuroEval."
-                )
-        finally:
-            try:
-                revoked = await self._request(
-                    url="https://api.github.com/installation/token",
-                    method="DELETE",
-                    authorization=f"Bearer {token}",
-                )
-            except httpx.HTTPError as error:
-                raise HTTPException(
-                    503, "Temporary GitHub App token could not be revoked."
-                ) from error
-            if not revoked.is_success and revoked.status_code != 404:
-                raise HTTPException(
-                    503, "Temporary GitHub App token could not be revoked."
-                )
-
-    def _jwt(self, config: _Config) -> str:
-        """Sign the short-lived GitHub App JWT using its PKCS8 RSA key.
-
-        Args:
-            config:
-                App issuer and private key.
-
-        Returns:
-            Signed RS256 assertion.
-
-        Raises:
-            HTTPException:
-                If the configured key is not a valid PKCS8 RSA key.
-        """
-        try:
-            if not config.private_key.strip().startswith("-----BEGIN PRIVATE KEY-----"):
-                raise HTTPException(
-                    503, "GitHub App private key must be a valid PKCS8 key."
-                )
-            key = serialization.load_pem_private_key(
-                config.private_key.encode(), password=None
-            )
-            if not isinstance(key, rsa.RSAPrivateKey):
-                raise HTTPException(503, "GitHub App private key must be RSA.")
-            now = int(time.time())
-            header = _encode(value=b'{"alg":"RS256","typ":"JWT"}')
-            payload = _encode(
-                value=json.dumps(
-                    {"iat": now - 30, "exp": now + 540, "iss": config.app_id},
-                    separators=(",", ":"),
-                ).encode()
-            )
-            content = f"{header}.{payload}"
-            signature = key.sign(content.encode(), padding.PKCS1v15(), hashes.SHA256())
-            return f"{content}.{_encode(value=signature)}"
-        except (ValueError, TypeError) as error:
-            raise HTTPException(
-                503, "GitHub App private key must be a valid PKCS8 key."
-            ) from error
 
     async def revoke_user_grant(self, identity: WorkerIdentity) -> None:
         """Remove local authority first and retain encrypted retryable remote cleanup.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
+import sys
 import typing as t
 
 import httpx
@@ -20,6 +21,7 @@ from .dependencies import (
     require_protocol,
 )
 from .github import GitHub, require_lease_ownership
+from .grants import UserGrants
 from .leases import require_live_lease
 from .markers import (
     VolunteerMarker,
@@ -175,3 +177,7 @@ async def heartbeat(request: Request) -> dict[str, object]:
         await progress.reconcile_evaluation_progress(
             http=get_http(request=request), redis=redis, identity=identity, lease=lease
         )
+        if sys.exc_info()[0] is None:
+            await UserGrants(
+                http=get_http(request=request), redis=redis
+            ).check_user_grant(identity=identity)
