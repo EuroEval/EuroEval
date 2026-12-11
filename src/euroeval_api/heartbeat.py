@@ -7,6 +7,7 @@ import datetime as dt
 import logging
 import typing as t
 
+import httpx
 from fastapi import APIRouter, HTTPException, Request
 
 from . import progress
@@ -143,7 +144,7 @@ async def heartbeat(request: Request) -> dict[str, object]:
         if lease.get("ownership_mode") == "public":
             worker_identity = identity
             try:
-                async with asyncio.timeout(3):
+                async with asyncio.timeout(30):
                     await github.reconcile_public_assignments(
                         redis=redis,
                         issue=fenced_issue,
@@ -154,8 +155,15 @@ async def heartbeat(request: Request) -> dict[str, object]:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                status = (
+                    exc.response.status_code
+                    if isinstance(exc, httpx.HTTPStatusError)
+                    else None
+                )
                 logger.warning(
-                    "Public assignment projection is pending: %s", type(exc).__name__
+                    "Public assignment projection is pending: %s (HTTP %s)",
+                    type(exc).__name__,
+                    status if status is not None else "n/a",
                 )
         return {
             "protocol_version": PROTOCOL_VERSION,
