@@ -1091,19 +1091,16 @@ do not make the root writable or `/tmp` executable to hide a cache failure.
 The Sparkie API and Redis are operated through the fixed Compose project. Deployment
 requires a private override at
 `~/.config/euroeval/api-compose/runtime.compose.json`, owned by the operator and mode
-`0600`. The orchestrator creates it from inspected runtime values; never print secret
-values or place them in shell history. It is a valid Compose JSON override with an
-`x-runtime` object containing these string keys:
-
-- `API_IMAGE`, `API_REDIS_IMAGE`: immutable `sha256:<64 lowercase hex>` image IDs.
-- `API_REDIS_PASSWORD`, `API_REDIS_URL`: Redis password and authenticated connection URL.
-- `API_FORWARDED_ALLOW_IPS`: explicit trusted proxy CIDR, never `*`.
-- `API_EGRESS_SUBNET`, `API_EGRESS_GATEWAY`: preflighted Docker bridge settings.
-
-JSON Compose interpolation treats `$` specially. Escape literal dollar signs in values
-as `$$` so Compose passes the intended values to containers. The Redis config remains
-at `/home/saattrupdan/.config/euroeval/redis-native/redis.conf` and supplies the same
-password through `requirepass`. Keep it mode-restricted and never display it.
+`0600`. The orchestrator generates it from inspected runtime values; never print secret
+values or place them in shell history. Its `x-runtime` object contains only public
+settings: immutable `API_IMAGE` and `API_REDIS_IMAGE` IDs, plus `API_EGRESS_SUBNET`,
+`API_EGRESS_GATEWAY`, and the exact gateway address in `API_FORWARDED_ALLOW_IPS`.
+The authenticated `REDIS_URL` is private and is taken from the complete existing API
+container environment by the orchestrator, never from this file or `.env`. The Redis
+config remains at `/home/saattrupdan/.config/euroeval/redis-native/redis.conf`; keep it
+mode-restricted and never display it. Generated JSON escapes literal dollar signs once
+as `$$`; the orchestrator verifies the resolved value against the original inspected
+environment in memory.
 
 Use only these fixed wrapper commands from the repository root:
 
@@ -1115,13 +1112,13 @@ uv run python src/scripts/api_compose.py status
 uv run python src/scripts/api_compose.py stop api
 ```
 
-`up api` also enforces Redis health before starting. `--force-recreate` is available on
-`up` for deliberate verification or configuration changes. The wrapper always loads
-both Compose files, uses `/dev/null` as its env file, and rejects unsafe runtime
-permissions. It suppresses failed Compose output because it may contain credentials.
-Do not use `docker compose down`, remove the external `euroeval-redis-data` volume, or
-start another Redis writer. Redis startup is refused when another running container
-mounts that volume.
+`up api` uses `--no-deps` and requires the already-running Compose Redis service to
+be healthy; it never restarts Redis during API recreation. Every `up` checks that there
+is only one writer to the external data volume. The wrapper loads both Compose files,
+uses `/dev/null` as its env file, and rejects unsafe runtime permissions. Failed
+Compose output is suppressed because it may contain credentials. Do not use
+`docker compose down`, remove the external `euroeval-redis-data` volume, or start
+another Redis writer.
 
 For a routine release, obtain the new API image ID and the existing Redis image ID from
 trusted inspection, then have the orchestrator atomically update the private override

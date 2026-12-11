@@ -22,6 +22,7 @@ services:
 
   api:
     image: ${API_IMAGE:?use api_compose.py}
+    user: "10001:10001"
     pull_policy: never
     restart: unless-stopped
     mem_limit: 512m
@@ -29,17 +30,18 @@ services:
     ports:
       - "127.0.0.1:3002:3000"
     environment:
-      REDIS_URL: ${API_REDIS_URL:?use api_compose.py}
+      REDIS_URL: ${REDIS_URL:?use api_compose.py}
       FORWARDED_ALLOW_IPS: ${API_FORWARDED_ALLOW_IPS:?use api_compose.py}
     networks:
       - state
-      - egress
+      egress:
+        gw_priority: 1
     depends_on:
       redis:
         condition: service_healthy
         restart: true
     healthcheck:
-      test: ["CMD", "python", "-c", "import os, urllib.request; from redis import Redis; Redis.from_url(os.environ['REDIS_URL']).ping(); r=urllib.request.urlopen('http://127.0.0.1:3000/api/worker/release-info?architecture=amd64'); assert r.status == 200"]
+      test: ["CMD", "/app/.venv/bin/python", "-c", "import os, socket, urllib.request; from urllib.parse import urlparse; u=urlparse(os.environ['REDIS_URL']); s=socket.create_connection((u.hostname, u.port or 6379), timeout=2); s.settimeout(2); s.sendall(b'*1\\r\\n$4\\r\\nPING\\r\\n'); assert s.recv(64).startswith(b'+PONG'); s.close(); r=urllib.request.urlopen('http://127.0.0.1:3000/api/worker/release-info?architecture=amd64', timeout=3); assert r.status == 200"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -49,13 +51,10 @@ networks:
     internal: true
   egress:
     driver: bridge
-    driver_opts:
-      com.docker.network.bridge.name: euroeval-api-egress
     ipam:
       config:
         - subnet: ${API_EGRESS_SUBNET:?use api_compose.py}
           gateway: ${API_EGRESS_GATEWAY:?use api_compose.py}
-    gw_priority: 1
 
 volumes:
   euroeval-redis-data:
