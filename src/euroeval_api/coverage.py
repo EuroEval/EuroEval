@@ -13,12 +13,15 @@ from urllib.parse import quote
 import httpx
 from fastapi import HTTPException
 from packaging.version import Version
+from redis.asyncio import Redis
 
 from euroeval_worker.types import parse_identity_suffixes
 
 from . import markers
 from .dependencies import require_env
 from .github import GitHub
+from .leases import Lease
+from .state import redis_get_json
 
 OBJECT_LIMIT_BYTES = 1_048_576
 COVERAGE_PARALLELISM = 6
@@ -31,6 +34,124 @@ class Coverage(t.TypedDict):
 
     covered_identity_suffixes: list[str]
     covered_records: list[dict[str, object]]
+
+
+async def remember_covered_plan(*, redis: Redis, lease: Lease) -> None:
+    """Retain a freshly verified canonical-only plan for at most 24 hours.
+
+    Args:
+        redis: Authoritative ephemeral queue state.
+        lease: Owned lease whose full plan was independently checked as canonical.
+    """
+    await redis.set(
+        name=_covered_plan_key(
+            model_id=lease["model_id"],
+            revision=lease["model_revision"],
+            language=lease["language"],
+            euroeval_version=lease["euroeval_version"],
+            worker_version=lease["worker_version"],
+            image_digest=lease["image_digest"],
+            model_type=lease["model_type"],
+        ),
+        value=json.dumps({"identities": lease["applicable_identity_suffixes"]}),
+        ex=24 * 3600,
+    )
+
+
+def _covered_plan_key(
+    *,
+    model_id: str,
+    revision: str,
+    language: str,
+    euroeval_version: str,
+    worker_version: str,
+    image_digest: str,
+    model_type: str,
+) -> str:
+    """Locate a bounded plan hint for exactly matching runtime provenance.
+
+    Args:
+        model_id: Exact model identity.
+        revision: Resolved model revision.
+        language: Candidate language code.
+        euroeval_version: Benchmark release provenance.
+        worker_version: Worker release provenance.
+        image_digest: Worker image provenance.
+        model_type: Resolved model capability family.
+
+    Returns:
+        Server-owned queue hint key.
+    """
+    context = [
+        model_id,
+        revision,
+        language,
+        euroeval_version,
+        worker_version,
+        image_digest,
+        model_type,
+    ]
+    digest = hashlib.sha256(
+        json.dumps(context, separators=(",", ":")).encode()
+    ).hexdigest()
+    return f"euroeval:worker:covered-plan:{digest}"
+
+
+async def verified_covered_plan(
+    *,
+    redis: Redis,
+    http: httpx.AsyncClient,
+    model_id: str,
+    revision: str,
+    language: str,
+    euroeval_version: str,
+    worker_version: str,
+    image_digest: str,
+    model_type: str,
+) -> bool:
+    """Skip a remembered plan only after checking its canonical coverage afresh.
+
+    Args:
+        redis: Authoritative ephemeral queue state.
+        http: Injected coverage provider client.
+        model_id: Candidate model identity.
+        revision: Resolved model revision.
+        language: Candidate language code.
+        euroeval_version: Installed benchmark release.
+        worker_version: Installed worker release.
+        image_digest: Worker image provenance.
+        model_type: Resolved model capability family.
+
+    Returns:
+        Whether matching, unexpired runtime work is still completely canonical.
+    """
+    key = _covered_plan_key(
+        model_id=model_id,
+        revision=revision,
+        language=language,
+        euroeval_version=euroeval_version,
+        worker_version=worker_version,
+        image_digest=image_digest,
+        model_type=model_type,
+    )
+    remembered = await redis_get_json(redis=redis, key=key)
+    if not isinstance(remembered, dict):
+        return False
+    try:
+        identities = list(parse_identity_suffixes(remembered.get("identities")))
+    except ValueError:
+        await redis.delete(key)
+        return False
+    coverage = await read_coverage(
+        http=http, model_id=model_id, identity_suffixes=identities
+    )
+    if (
+        set(identities) <= set(coverage["covered_identity_suffixes"])
+        and not coverage["covered_records"]
+    ):
+        return True
+    await redis.delete(key)
+    return False
 
 
 async def read_coverage(
