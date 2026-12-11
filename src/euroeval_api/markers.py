@@ -14,6 +14,8 @@ from datetime import UTC, datetime
 import rfc8785
 from pydantic_core import from_json
 
+from euroeval_worker.languages import GROUPS
+
 from .dependencies import PROTOCOL_VERSION, require_env
 
 TITLE_PREFIX = "[MODEL EVALUATION REQUEST]"
@@ -21,38 +23,6 @@ VM_MARKER_RE = re.compile(r"<!--[\s\S]*?vm-id:\s*([^\s>]+)\s*-->", re.I)
 VOLUNTEER_MARKER_RE = re.compile(
     r"<!--[ \t]*euroeval-volunteer-worker:v1[ \t]+([^<]*?)-->", re.I
 )
-GROUPS = {
-    "Baltic languages (Latvian, Lithuanian)": ["lv", "lt"],
-    "Finnic languages (Estonian, Finnish)": ["et", "fi"],
-    "Romance languages (Catalan, French, Italian, Portuguese, Romanian, Spanish)": [
-        "ca",
-        "fr",
-        "it",
-        "pt",
-        "ro",
-        "es",
-    ],
-    "Scandinavian languages (Danish, Faroese, Icelandic, Norwegian, Swedish)": [
-        "da",
-        "fo",
-        "is",
-        "no",
-        "sv",
-    ],
-    (
-        "Slavic languages (Belarusian, Bulgarian, Bosnian, Croatian, Czech, Polish, "
-        "Serbian, Slovak, Slovenian, Ukrainian)"
-    ): ["be", "bg", "bs", "hr", "cs", "pl", "sr", "sk", "sl", "uk"],
-    "West Germanic languages (Dutch, English, German, Luxembourgish)": [
-        "nl",
-        "en",
-        "de",
-        "lb",
-    ],
-    "Albanian": ["sq"],
-    "Greek": ["el"],
-    "Hungarian": ["hu"],
-}
 
 
 class MarkerLease(t.TypedDict):

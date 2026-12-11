@@ -55,25 +55,6 @@ async def test_claim_preserves_no_work_and_affinity_priority(
     monkeypatch.setenv("EUROEVAL_VERSION", "1.0.0")
     monkeypatch.setenv("VOLUNTEER_WORKER_VERSION", "1.0.0")
     monkeypatch.setenv("GITHUB_TOKEN", "github-token")
-    monkeypatch.setenv(
-        "VOLUNTEER_SCOPE_POLICY_JSON",
-        json.dumps(
-            {
-                "policy_version": "test-policy",
-                "policies": [
-                    {
-                        "euroeval_version": "1.0.0",
-                        "model_type": "encoder",
-                        "language": "da",
-                        "language_group": "Danish",
-                        "allowed_identity_suffix_sets": [['["test",false,false]']],
-                        "task_groups": ["classification"],
-                        "warnings": [],
-                    }
-                ],
-            }
-        ),
-    )
     issues = [
         {
             "number": number,
@@ -176,6 +157,7 @@ async def test_claim_preserves_no_work_and_affinity_priority(
             headers={"Authorization": "Bearer credential"},
             json={
                 "protocol_version": PROTOCOL_VERSION,
+                "capabilities": ["runtime_plan_v1"],
                 "worker_version": "1.0.0",
                 "hardware": _HARDWARE,
             },
@@ -227,6 +209,7 @@ async def test_partial_github_app_configuration_stops_claim_before_provider_muta
             headers={"Authorization": "Bearer credential"},
             json={
                 "protocol_version": PROTOCOL_VERSION,
+                "capabilities": ["runtime_plan_v1"],
                 "worker_version": "1.0.0",
                 "hardware": _HARDWARE,
             },

@@ -1,4 +1,4 @@
-"""Read canonical result coverage and narrow trusted identity alternatives."""
+"""Read trusted canonical and staged coverage for runtime result identities."""
 
 from __future__ import annotations
 
@@ -14,10 +14,11 @@ import httpx
 from fastapi import HTTPException
 from packaging.version import Version
 
+from euroeval_worker.types import parse_identity_suffixes
+
 from . import markers
 from .dependencies import require_env
 from .github import GitHub
-from .policy import TrustedScope
 
 OBJECT_LIMIT_BYTES = 1_048_576
 COVERAGE_PARALLELISM = 6
@@ -26,43 +27,29 @@ _BUCKET_URL = f"https://huggingface.co/buckets/{BUCKET_REPO}/resolve/"
 
 
 class Coverage(t.TypedDict):
-    """Coverage result for the supplied trusted alternatives."""
+    """Verified coverage for the supplied runtime identities."""
 
-    allowed_identity_suffix_sets: list[list[str]]
-    original_identity_suffix_sets: list[list[str]]
     covered_identity_suffixes: list[str]
     covered_records: list[dict[str, object]]
 
 
-async def narrow_coverage(
-    http: httpx.AsyncClient,
-    scope: TrustedScope,
-    model_id: str,
-    revision: str,
-    requested_version: str,
+async def read_coverage(
+    *, http: httpx.AsyncClient, model_id: str, identity_suffixes: list[str]
 ) -> Coverage:
-    """Narrow alternatives by checking canonical Hugging Face result objects.
-
-    Cancellation propagates to the caller.
+    """Read verified coverage without selecting or narrowing the runtime plan.
 
     Args:
-        http: HTTP client used for canonical bucket reads.
-        scope: Validated trusted evaluation scope.
+        http: Injected canonical and private evidence client.
         model_id: Exact model identifier.
-        revision: Pinned model revision.
-        requested_version: Minimum acceptable EuroEval version.
+        identity_suffixes: Canonical ordinary runtime identities.
 
     Returns:
-        Copied original alternatives, narrowed alternatives, and covered suffixes.
+        Covered identities and verified staged records with producer provenance.
 
     Raises:
-        HTTPException: If a canonical check fails or times out.
+        HTTPException: If coverage cannot be established reliably.
     """
-    suffixes = list(
-        dict.fromkeys(
-            item for group in scope["allowed_identity_suffix_sets"] for item in group
-        )
-    )
+    suffixes = list(parse_identity_suffixes(identity_suffixes))
     cache: dict[str, asyncio.Task[bool]] = {}
     covered: set[str] = set()
     staged_records: list[dict[str, object]] = []
@@ -78,9 +65,7 @@ async def narrow_coverage(
         )
         key = f"{model}/{dataset}__{split_label}__{shot_label}.json"
         if key not in cache:
-            cache[key] = asyncio.create_task(
-                _lookup(http, key, model_id, revision, requested_version, identity)
-            )
+            cache[key] = asyncio.create_task(_lookup(http, key, model_id, identity))
         return await cache[key]
 
     try:
@@ -106,11 +91,7 @@ async def narrow_coverage(
         raise HTTPException(
             status_code=503, detail="Canonical coverage unavailable"
         ) from error
-    original = [list(group) for group in scope["allowed_identity_suffix_sets"]]
-    narrowed = [list(group) for group in original]
     return {
-        "allowed_identity_suffix_sets": narrowed,
-        "original_identity_suffix_sets": original,
         "covered_identity_suffixes": [item for item in suffixes if item in covered],
         "covered_records": staged_records,
     }
@@ -145,8 +126,6 @@ async def _lookup(
     http: httpx.AsyncClient,
     key: str,
     model_id: str,
-    revision: str,
-    requested_version: str,
     identity: tuple[str, bool | None, bool | None],
 ) -> bool:
     """Check one canonical result object and its persisted identity.
