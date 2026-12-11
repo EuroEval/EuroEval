@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import typing as t
@@ -36,7 +37,8 @@ from euroeval_api.state import record_worker_decline
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("outcome", "managed"), [("accepted", False), ("rejected", True)]
+    ("outcome", "managed", "repair_stalls"),
+    [("accepted", False, False), ("rejected", True, False), ("accepted", False, True)],
 )
 async def test_upload_finalise_and_review(
     monkeypatch: pytest.MonkeyPatch,
@@ -44,6 +46,7 @@ async def test_upload_finalise_and_review(
     valid_app_configuration: None,
     outcome: str,
     managed: bool,
+    repair_stalls: bool,
 ) -> None:
     """Preserve exact uploaded bytes, idempotent receipts and immutable decisions.
 
@@ -58,6 +61,8 @@ async def test_upload_finalise_and_review(
             Reviewer terminal decision.
         managed:
             Whether the worker uses launcher-managed image validation.
+        repair_stalls:
+            Whether the initial assignment exceeds the claim response deadline.
     """
     for name, value in {
         "GITHUB_TOKEN": "test-github",
@@ -157,7 +162,7 @@ async def test_upload_finalise_and_review(
         for content, path in add:
             uploads[path] = content
 
-    def provider(request: httpx.Request) -> httpx.Response:
+    async def provider(request: httpx.Request) -> httpx.Response:
         """Apply GitHub mutations and expose private-bucket metadata.
 
         Args:
@@ -171,6 +176,7 @@ async def test_upload_finalise_and_review(
             AssertionError:
                 If the application attempts an unexpected provider operation.
         """
+        nonlocal repair_stalls
         path = request.url.path
         payload = json.loads(request.content) if request.content else {}
         if request.url.host == "huggingface.co":
@@ -224,6 +230,9 @@ async def test_upload_finalise_and_review(
             assert request.method == "GET"
             return httpx.Response(200, json=[issue])
         if path.endswith("/assignees") and request.method == "POST":
+            if repair_stalls:
+                repair_stalls = False
+                await asyncio.sleep(24)
             issue["assignees"] = [{"login": login} for login in payload["assignees"]]
             return httpx.Response(200, json=issue)
         if path == "/repos/EuroEval/EuroEval/issues/42":
