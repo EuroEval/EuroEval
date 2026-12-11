@@ -78,6 +78,11 @@ The launcher preserves the image's non-root user, read-only root, capability dro
 no-new-privileges, temporary filesystem, shared memory and persistent cache settings.
 Discovery and pull failures retry with visible bounded backoff, then stop without
 claiming new work. Repeated update-required responses also stop after bounded retries.
+New claims require a worker supporting `runtime_plan_v1`, which registers the evaluation
+plan derived from its installed runtime before evaluating. Active older leases can
+finish if they report a valid plan; older workers without plan reporting must update
+before uploading results or finalising. If an explicitly pinned image receives
+`worker_update_required`, select an updated official immutable image and retry.
 Ctrl-C forwards cancellation only to the owned container and waits; it never restarts
 following cancellation. Re-run the same command later to contribute again.
 

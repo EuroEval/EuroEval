@@ -338,25 +338,27 @@ a separately managed local token; do not grant the Vercel function write access 
 public results bucket unless there is a separately reviewed reason to do so. Never paste
 a token in this guide or commit it to Git.
 
-### 6. Generate and align the scope policy
+### 6. Verify runtime plan compatibility
 
-The checked-in `api/worker/scope-policy.json` is generated from official dataset and
-language contracts. Generate it from the current contracts:
+New claims require the `runtime_plan_v1` capability. The worker resolves its ordinary
+result identities from the installed benchmark runtime and registers that plan through
+`POST /plan` before evaluation. The broker freezes the plan for the lease; later
+uploads and finalisation cannot change it. There is no separate generated dataset list
+or deployment override to align with review.
 
-```bash
-uv run python src/scripts/generate_volunteer_scope_policy.py \
-  --version <euroeval-version>
-git diff --check
-```
+Active legacy leases that report a valid runtime plan remain accepted. Legacy leases
+without a plan receive `426 worker_update_required` before result acceptance or
+finalisation and require an updated worker. Release labels are provenance, not runtime
+attestation or plan selection keys.
 
-`--version` remains accepted for legacy callers but does not version the generated
-policy. Use `--check` to verify the generated JSON without writing, or `--dry-run` to
-preview changes. Trusted scope is selected by model type and language, then validated
-against semantic identities and task groups; release labels are diagnostic provenance,
-not scope identity. Do not hand-edit the policy. `VOLUNTEER_SCOPE_POLICY_JSON` is an
-optional complete override for an intentional, reviewed deployment policy, not a way to
-patch one entry. If the broker uses this override, the review tool must use the identical
-policy JSON override.
+Completeness is checked against the frozen runtime plan and verified canonical
+coverage, not an independently maintained dataset list. Ownership, revision, language,
+record identity, canary and immutable-byte validation remain required. See
+[ADR 0009](docs/adr/0009-volunteer-runtime-plans.md) for the trust boundary.
+
+This change authorises no production deployment. Coordinate API, worker image and
+review-tool rollout separately with explicit production approval; account for active
+leases before changing deployed components.
 
 ### 7. Publish a public GHCR package
 
@@ -484,8 +486,6 @@ These have safe code defaults and should be set only when the default is deliber
 changed:
 
 - `VOLUNTEER_LEASE_SECONDS` — bounded lease duration; the default is 1,800 seconds.
-- `VOLUNTEER_SCOPE_POLICY_JSON` — complete JSON policy override; normally leave unset so
-  the checked-in generated policy is used.
 - `COMMUNITY_REVIEW_LABEL` — review label override; default `community-review-ready`.
 - `RESULTS_READY_LABEL` — completion label override; default `results-ready`.
 - `COMMUNITY_MAINTAINER_LOGIN` — GitHub login mentioned in the finalisation comment and
@@ -511,10 +511,10 @@ operation.
    GitHub App device flow, Upstash database, private staging bucket, and scoped tokens.
    Check active leases and stop canonical writers before changing shared protocol,
    grant, or publication-lock configuration.
-2. Generate and commit `api/worker/scope-policy.json`. Check its dataset, split and
-   shot-mode definitions against the intended evaluation scope; release labels need
-   not match. Report the intended package/image versions through `EUROEVAL_VERSION`
-   and `VOLUNTEER_WORKER_VERSION` (currently `1.0.0`).
+2. Verify runtime plan compatibility across the broker, worker and review tool, including
+   the `runtime_plan_v1` requirement for new claims and active legacy lease handling.
+   Report intended package/image versions through `EUROEVAL_VERSION` and
+   `VOLUNTEER_WORKER_VERSION` (currently `1.0.0`).
 3. Build and publish the immutable GHCR commit-SHA candidate. Verify that it is public
    and that its exact digest can be pulled anonymously.
 4. Run the physical GPU canaries below for both architectures. Promote an index with
@@ -536,13 +536,9 @@ operation.
    uv run python src/scripts/verify_vercel_functions.py
    ```
 
-   The build helper refreshes actual Production configuration, generates matching scope
-   policies for the build, and restores checkout policy bytes afterward. Verify READY
-   status and the production alias; deployment alone does not validate external
-   services. Stable/development version bumps regenerate source policies, and
-   `make publish` synchronises and deploys the captured stable version before adding the
-   next development suffix. For a separate version rollout, use
-   `make sync-production-version version=<version>` after generating matching policies.
+   Verify READY status and the production alias; deployment alone does not validate
+   external services. For a separate version rollout, use
+   `make sync-production-version version=<version>`.
    That helper uses CLI `--type config`: recheck and correct the public API type before
    the final readiness check.
 
@@ -612,8 +608,10 @@ The live endpoint contract is:
   returns `202` while pending and `200` with a broker credential when authorised.
 - `POST /auth/revoke` — authenticated bearer credential; returns `200` with
   `status: "revoked"` and invalidates that credential.
-- `POST /claim` — bearer credential plus hardware report; returns `200` with a lease or
-  `200` with `status: "no_work"`.
+- `POST /claim` — bearer credential, hardware report and `runtime_plan_v1` capability;
+  returns `200` with a lease or `200` with `status: "no_work"`.
+- `POST /plan` — bearer credential, `lease_id` and `applicable_identity_suffixes`;
+  freezes the ordinary runtime plan and returns verified covered identities.
 - `POST /heartbeat` — bearer credential and `lease_id`; returns `200` with a renewed
   expiry.
 - `POST /result` — bearer credential and exact lease-bound record; returns `201` for an
@@ -651,19 +649,20 @@ validation.
 
 ## Canonical coverage and duplicate prevention
 
-Claim discovery checks canonical result identities for the exact immutable model
-revision at the requested or a newer EuroEval version. The broker narrows each trusted
-official scope alternative to missing identities, retaining the original scope and
-coverage proof in the lease. Fully covered work is skipped. Unknown revisions, invalid
-records, and unavailable coverage are not treated as proof that evaluation is complete.
-The reviewer independently checks the proof against the official scope and canonical
-records; workers must not choose arbitrary subsets.
+After claim admission, the worker registers its runtime-derived ordinary identities.
+The broker freezes the full plan and returns canonical coverage for those identities.
+Coverage reuse requires the exact immutable model revision and the requested or a newer
+EuroEval version. Unknown revisions, invalid records and unavailable coverage are not
+proof that evaluation is complete. Finalisation and review recheck coverage against
+canonical records; submitted records plus reusable coverage must account for the frozen
+plan, with no arbitrary post-registration omissions or out-of-plan uploads.
 
-Current workers advertise `canonical_coverage_v1`, evaluate the leased ordinary
-datasets, and run only `contamination-detection` for a required canary. The same
-benchmarker/model lifecycle is reused without letting a canary request pull in the
-ordinary tasks again. Clients without this capability receive `426` before GPU work when
-a narrowed scope is needed.
+Current workers advertise `runtime_plan_v1` and `canonical_coverage_v1`, evaluate the
+missing ordinary identities, and run only `contamination-detection` for a required
+canary. The same benchmarker/model lifecycle is reused without letting a canary request
+pull in the ordinary tasks again. New claims without `runtime_plan_v1` receive `426`
+when work would otherwise be admitted. Active legacy plan-reporting leases can finish;
+no-plan legacy workers must update before uploading or finalising.
 
 The broker persists the authoritative `record_revision_required` flag: modern leases
 require the expected revision in every record, while legacy full-scope leases can omit
@@ -792,10 +791,8 @@ test "$mode" = 600
 
 If `.env` is not the selected store, inject `HF_TOKEN` and `VOLUNTEER_PROMOTION_SECRET`,
 and `CANONICAL_PUBLICATION_SECRET` from a password manager or hidden prompts instead;
-never put their values in command arguments or shell history. If Vercel sets
-`VOLUNTEER_SCOPE_POLICY_JSON`, the review shell **must** use that exact same complete
-JSON value before validating or approving a submission. Do not print the contents of
-`.env` or any loaded secret while checking the setup.
+never put their values in command arguments or shell history. Do not print the contents
+of `.env` or any loaded secret while checking the setup.
 
 Listing and showing are non-mutating validation operations. `list` means pending
 submissions; use `--all` when historical terminal decisions are needed. The read-only
@@ -847,7 +844,7 @@ uv run python src/scripts/review_volunteer_results.py \
 ```
 
 Each decision re-downloads and validates immutable manifest/result bytes, model and
-language identity, generated scope, and coverage proof. Acceptance acquires the shared
+language identity, frozen runtime plan, and coverage proof. Acceptance acquires the shared
 publication lock, binds the immutable plan and decision, archives predecessors, writes
 only the approved ordinary records, verifies uploads, and completes the broker
 transition. Rejection uses a fenced terminal transition without canonical publication.
@@ -1163,9 +1160,9 @@ Preserve the current API image, credentials, unrelated environment, networks, li
 and restart policy. Atomically update the private override without printing it or
 editing `.env`, then run `validate` and `up api --force-recreate` through the wrapper.
 Keep the prior runtime configuration and API image ID privately for rollback. Check
-the deployed scope policy against the intended datasets and evaluation settings, not
-the advertised release label. A Compose-only migration does not change or promote the
-volunteer image.
+runtime plan registration and validation across the deployed broker, worker and review
+tool, not just the advertised release label. A Compose-only migration does not change or
+promote the volunteer image.
 
 Verify the public release metadata for both architectures before promoting `latest`:
 
@@ -1203,8 +1200,9 @@ decisions remain required.
 
 ### Per release
 
-- Update the EuroEval package and regenerate the semantic scope policy when trusted
-  dataset/language contracts change; policy generation is independent of release labels.
+- Update the EuroEval package/image when dataset or benchmark contracts change. Verify
+  runtime-derived plans and broker/review compatibility; no policy generation or
+  override alignment is required.
 - Update the worker package/image and `VOLUNTEER_WORKER_VERSION` independently when the
   worker protocol changes (the current worker version is `1.0.0`).
 - Run the API tests (`pnpm run test:api`) and the relevant Python tests/checks.
@@ -1212,7 +1210,7 @@ decisions remain required.
   dependency or image-build changes, even when the worker version has not changed.
 - Follow [local image deployment](#local-image-deployment) for managed image changes;
   preserve image consistency across unfinished active work. Release metadata and
-  semantic scope are independent.
+  runtime plans are independent.
 - Verify both public release-info responses, safe route probes and the `latest`
   multi-platform digest. Do not report deployment complete while any still uses the
   previous image.
