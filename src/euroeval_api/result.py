@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import time
 import typing as t
@@ -13,8 +14,12 @@ from fastapi.responses import JSONResponse
 from pydantic_core import from_json
 from redis.asyncio import Redis
 
+from euroeval_worker.types import parse_identity_suffixes
+
 from . import progress, state
 from .auth import authenticate, enforce_rate_limit
+from .canary import CANARY_RESULT_DATASET
+from .coverage import read_coverage, remember_covered_plan
 from .dependencies import (
     PROTOCOL_VERSION,
     get_http,
@@ -26,7 +31,6 @@ from .eee import validate_record
 from .github import GitHub, require_lease_ownership
 from .leases import Lease, require_live_lease
 from .markers import timestamp
-from .policy import expected_scope
 from .staging import upload_checkpoint, upload_staging
 from .state import (
     ResultEvidence,
@@ -41,6 +45,132 @@ from .state import (
 )
 
 router = APIRouter()
+
+
+@router.post("/api/worker/plan")
+async def plan(request: Request) -> JSONResponse:
+    """Register an immutable runtime plan and return freshly verified coverage.
+
+    Args:
+        request: Authenticated worker registration request.
+
+    Returns:
+        Frozen identities and currently reusable coverage.
+
+    Raises:
+        HTTPException: If admission, ownership or coverage validation fails.
+    """
+    identity = await authenticate(request=request)
+    redis = await get_redis(request=request)
+    await enforce_rate_limit(
+        redis=redis,
+        key=f"euroeval:worker:limit:plan:{identity['hash']}",
+        limit=60,
+        window_seconds=3600,
+    )
+    body = await read_json(request=request, limit=32 * 1024)
+    require_protocol(body=body)
+    lease_id = body.get("lease_id")
+    if not isinstance(lease_id, str):
+        raise HTTPException(400, "lease_id is required.")
+    if body.get("applicable_identity_suffixes") is None:
+        raise HTTPException(422, "applicable_identity_suffixes is required.")
+    lease = await require_live_lease(
+        redis=redis, lease_id=lease_id, contributor=identity["contributor"]
+    )
+    mutex = await acquire_renewable_issue_mutex(
+        redis=redis, issue=lease["issue_number"]
+    )
+    if mutex is None:
+        raise HTTPException(503, "Issue is busy.")
+    try:
+        github = GitHub(http=get_http(request=request))
+        await mutex.assert_owned()
+        require_lease_ownership(
+            issue=await github.get_issue(number=lease["issue_number"]), lease=lease
+        )
+        await mutex.assert_owned()
+        await accept_applicable_scope(
+            redis=redis, lease=lease, value=body["applicable_identity_suffixes"]
+        )
+        coverage = await read_coverage(
+            http=get_http(request=request),
+            model_id=lease["model_id"],
+            identity_suffixes=lease["applicable_identity_suffixes"],
+        )
+        await mutex.assert_owned()
+        await require_live_lease(
+            redis=redis, lease_id=lease_id, contributor=identity["contributor"]
+        )
+        require_lease_ownership(
+            issue=await github.get_issue(number=lease["issue_number"]), lease=lease
+        )
+        if (
+            set(lease["applicable_identity_suffixes"])
+            <= set(coverage["covered_identity_suffixes"])
+            and not coverage["covered_records"]
+        ):
+            await remember_covered_plan(redis=redis, lease=lease)
+            raise HTTPException(
+                409,
+                detail={
+                    "code": "already_covered",
+                    "error": "Canonical results already cover this runtime plan.",
+                },
+            )
+        return JSONResponse(
+            {
+                "protocol_version": PROTOCOL_VERSION,
+                "applicable_identity_suffixes": body["applicable_identity_suffixes"],
+                "covered_identity_suffixes": coverage["covered_identity_suffixes"],
+            }
+        )
+    finally:
+        await mutex.release()
+
+
+async def accept_applicable_scope(*, redis: Redis, lease: Lease, value: object) -> None:
+    """Freeze a canonical runtime plan while the caller owns the issue mutex.
+
+    Args:
+        redis: Authoritative lease store.
+        lease: Current owned lease, updated with its selected full plan.
+        value: Worker-selected ordinary result identities.
+
+    Raises:
+        HTTPException: If the plan is malformed, changed, or ownership was lost.
+    """
+    current = await require_live_lease(
+        redis=redis, lease_id=lease["lease_id"], contributor=lease["contributor"]
+    )
+    previous = current.get("applicable_identity_suffixes")
+    if value is None:
+        if not previous:
+            raise HTTPException(
+                426,
+                detail={
+                    "code": "worker_update_required",
+                    "error": "Register a runtime plan before uploading results.",
+                },
+            )
+        lease.update(current)
+        return
+    try:
+        plan = list(parse_identity_suffixes(value))
+    except ValueError as error:
+        raise HTTPException(422, "Malformed ordinary evaluation plan.") from error
+    if any(
+        not json.loads(item)[0]
+        or str(json.loads(item)[0]).startswith(CANARY_RESULT_DATASET)
+        for item in plan
+    ):
+        raise HTTPException(422, "Evaluation plan must contain ordinary identities.")
+    if previous is not None and set(previous) != set(plan):
+        raise HTTPException(409, "Applicable evaluation plan changed.")
+    current["applicable_identity_suffixes"] = previous or plan
+    if not await state.save_lease(redis=redis, lease=current):
+        raise HTTPException(409, "Lease ownership changed.")
+    lease.update(current)
 
 
 @router.post("/api/worker/result")
@@ -147,28 +277,6 @@ async def result(request: Request) -> JSONResponse:
         failed=checked["failed"],
         warnings=checked["warnings"],
     )
-    if existing and existing.get("status") == "uploaded":
-        warnings = existing.get("warnings")
-        if not isinstance(warnings, list):
-            warnings = checked["warnings"]
-        context.path = t.cast(str, existing.get("path") or path)
-        context.warnings = warnings
-        http = get_http(request=request)
-        await upload_checkpoint(
-            http=http,
-            lease=lease,
-            entry={
-                "path": context.path,
-                "digest": context.digest,
-                "identity": context.identity,
-                "failed": context.failed,
-            },
-        )
-        await track_result_upload(redis=redis, evidence=context)
-        await progress.reconcile_evaluation_progress(
-            http=http, redis=redis, identity=identity, lease=lease
-        )
-        return context.receipt(status="duplicate")
     mutex = await acquire_renewable_issue_mutex(
         redis=redis, issue=lease["issue_number"]
     )
@@ -185,12 +293,46 @@ async def result(request: Request) -> JSONResponse:
         require_lease_ownership(
             issue=await github.get_issue(number=lease["issue_number"]), lease=lease
         )
+        await mutex.assert_owned()
         await accept_applicable_scope(
             redis=redis, lease=lease, value=body.get("applicable_identity_suffixes")
         )
-        claim = await reserve_result_identity(redis=redis, evidence=context)
+        validate_planned_identity(lease=lease, identity=checked["identity"])
+        if existing and existing.get("status") == "uploaded":
+            warnings = existing.get("warnings")
+            if not isinstance(warnings, list):
+                warnings = checked["warnings"]
+            context.path = t.cast(str, existing.get("path") or path)
+            context.warnings = warnings
+            http = get_http(request=request)
+            await upload_checkpoint(
+                http=http,
+                lease=lease,
+                entry={
+                    "path": context.path,
+                    "digest": context.digest,
+                    "identity": context.identity,
+                    "failed": context.failed,
+                },
+            )
+            await mutex.assert_owned()
+            await require_live_lease(
+                redis=redis, lease_id=lease_id, contributor=identity["contributor"]
+            )
+            require_lease_ownership(
+                issue=await github.get_issue(number=lease["issue_number"]), lease=lease
+            )
+            await track_result_upload(redis=redis, evidence=context)
+            claim = "uploaded"
+        else:
+            claim = await reserve_result_identity(redis=redis, evidence=context)
     finally:
         await mutex.release()
+    if claim == "uploaded":
+        await progress.reconcile_evaluation_progress(
+            http=get_http(request=request), redis=redis, identity=identity, lease=lease
+        )
+        return context.receipt(status="duplicate")
     if claim in {"busy", "full", "duplicate"}:
         raise HTTPException(status_code=409, detail=f"Result reservation {claim}.")
     completed = False
@@ -323,46 +465,24 @@ def _verify_contract(body: dict[str, object], lease: Lease) -> None:
         )
 
 
-async def accept_applicable_scope(*, redis: Redis, lease: Lease, value: object) -> None:
-    """Freeze a full trusted plan while the caller owns the issue mutex.
+def validate_planned_identity(*, lease: Lease, identity: str) -> None:
+    """Require ordinary uploads to belong to the lease's frozen runtime plan.
 
     Args:
-        redis: Authoritative lease store.
-        lease: Current owned lease, updated with its selected full plan.
-        value: Worker-selected ordinary result identities.
+        lease: Authoritative lease with a registered ordinary plan.
+        identity: Validated canonical full result identity.
 
     Raises:
-        HTTPException: If the plan is untrusted, changed, or ownership was lost.
+        HTTPException: If a result is outside the plan or its canary instruction.
     """
-    if value is None:
-        return
-    trusted = expected_scope(
-        euroeval_version=lease["euroeval_version"],
-        model_type=lease["model_type"],
-        language=lease["language"],
-    )
-    if (
-        not isinstance(value, list)
-        or not all(isinstance(item, str) for item in value)
-        or len(value) != len(set(value))
-        or not any(
-            set(value) == set(group)
-            for group in trusted["allowed_identity_suffix_sets"]
-        )
+    parts = json.loads(identity)
+    dataset = parts[1]
+    if dataset == CANARY_RESULT_DATASET or dataset.startswith(
+        CANARY_RESULT_DATASET + "-"
     ):
-        raise HTTPException(
-            422, "Applicable evaluation plan is not a trusted complete scope."
-        )
-    current = t.cast(
-        Lease | None,
-        await state.get_lease_by_id(redis=redis, lease_id=lease["lease_id"]),
-    )
-    if current is None or current.get("released"):
-        raise HTTPException(409, "Lease ownership changed.")
-    previous = current.get("applicable_identity_suffixes")
-    if previous is not None and set(previous) != set(value):
-        raise HTTPException(409, "Applicable evaluation plan changed.")
-    current["applicable_identity_suffixes"] = value
-    if not await state.save_lease(redis=redis, lease=current):
-        raise HTTPException(409, "Lease ownership changed.")
-    lease.update(current)
+        if lease.get("contamination_canary", {}).get("status") != "required":
+            raise HTTPException(422, "The lease does not require a canary result.")
+        return
+    suffix = json.dumps(parts[1:], ensure_ascii=False, separators=(",", ":"))
+    if suffix not in lease.get("applicable_identity_suffixes", []):
+        raise HTTPException(422, "Uploaded work is outside the frozen runtime plan.")

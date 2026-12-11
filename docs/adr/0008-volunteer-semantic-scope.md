@@ -1,7 +1,8 @@
 # ADR 0008: Select volunteer scope by semantic identity
 
-- Status: Accepted
+- Status: Superseded
 - Date: 2026-12-11
+- Superseded by: [ADR 0010](0010-volunteer-runtime-plans.md)
 
 ## Context
 

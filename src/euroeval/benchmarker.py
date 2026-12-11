@@ -372,7 +372,10 @@ class Benchmarker:
         served_model: str | None = None,
         tokenizer: str | None = None,
         completed_identities: c.Collection[ResultIdentity] | None = None,
-        on_plan: c.Callable[[c.Sequence[ResultIdentity]], None] | None = None,
+        on_plan: c.Callable[
+            [c.Sequence[ResultIdentity]], c.Iterable[ResultIdentity] | None
+        ]
+        | None = None,
         on_result: c.Callable[[BenchmarkResult], None] | None = None,
     ) -> c.Sequence[BenchmarkResult]:
         """Benchmarks models on datasets.
@@ -457,6 +460,8 @@ class Benchmarker:
                 still included, so resumed progress can retain its original total.
                 Defaults to None, with no hook called. Exceptions from the hook
                 propagate and stop the benchmark after model resource cleanup.
+                The hook may return additional completed identities to skip before
+                evaluation; returning None leaves completion unchanged.
             on_result (optional):
                 User-supplied hook called immediately after each new evaluation
                 completes. Receives its ``BenchmarkResult``, including its
@@ -541,7 +546,7 @@ class Benchmarker:
             for identity in completed_identities
         ):
             raise TypeError("completed_identities must contain ResultIdentity objects")
-        completed = frozenset(completed_identities or ())
+        completed = set(completed_identities or ())
 
         # Determine verbose mode
         is_verbose = (
@@ -707,7 +712,7 @@ class Benchmarker:
                         few_shot=few_shot_value,
                     )
                 if on_plan is not None:
-                    on_plan(
+                    callback_completions = on_plan(
                         [
                             planned_identities[(mode, config.name)]
                             for mode, config in pending_benchmarks
@@ -720,6 +725,16 @@ class Benchmarker:
                             )
                         ]
                     )
+                    if callback_completions is not None:
+                        additions = set(callback_completions)
+                        if any(
+                            not isinstance(identity, ResultIdentity)
+                            for identity in additions
+                        ):
+                            raise TypeError(
+                                "on_plan must return ResultIdentity objects"
+                            )
+                        completed.update(additions)
                 if completed:
                     pending_benchmarks = [
                         item

@@ -1,4 +1,4 @@
-"""Read canonical result coverage and narrow trusted identity alternatives."""
+"""Read trusted canonical and staged coverage for runtime result identities."""
 
 from __future__ import annotations
 
@@ -13,11 +13,15 @@ from urllib.parse import quote
 import httpx
 from fastapi import HTTPException
 from packaging.version import Version
+from redis.asyncio import Redis
+
+from euroeval_worker.types import parse_identity_suffixes
 
 from . import markers
 from .dependencies import require_env
 from .github import GitHub
-from .policy import TrustedScope
+from .leases import Lease
+from .state import redis_get_json
 
 OBJECT_LIMIT_BYTES = 1_048_576
 COVERAGE_PARALLELISM = 6
@@ -26,43 +30,147 @@ _BUCKET_URL = f"https://huggingface.co/buckets/{BUCKET_REPO}/resolve/"
 
 
 class Coverage(t.TypedDict):
-    """Coverage result for the supplied trusted alternatives."""
+    """Verified coverage for the supplied runtime identities."""
 
-    allowed_identity_suffix_sets: list[list[str]]
-    original_identity_suffix_sets: list[list[str]]
     covered_identity_suffixes: list[str]
     covered_records: list[dict[str, object]]
 
 
-async def narrow_coverage(
-    http: httpx.AsyncClient,
-    scope: TrustedScope,
-    model_id: str,
-    revision: str,
-    requested_version: str,
-) -> Coverage:
-    """Narrow alternatives by checking canonical Hugging Face result objects.
-
-    Cancellation propagates to the caller.
+async def remember_covered_plan(*, redis: Redis, lease: Lease) -> None:
+    """Retain a freshly verified canonical-only plan for at most 24 hours.
 
     Args:
-        http: HTTP client used for canonical bucket reads.
-        scope: Validated trusted evaluation scope.
-        model_id: Exact model identifier.
-        revision: Pinned model revision.
-        requested_version: Minimum acceptable EuroEval version.
+        redis: Authoritative ephemeral queue state.
+        lease: Owned lease whose full plan was independently checked as canonical.
+    """
+    await redis.set(
+        name=_covered_plan_key(
+            model_id=lease["model_id"],
+            revision=lease["model_revision"],
+            language=lease["language"],
+            euroeval_version=lease["euroeval_version"],
+            worker_version=lease["worker_version"],
+            image_digest=lease["image_digest"],
+            model_type=lease["model_type"],
+        ),
+        value=json.dumps({"identities": lease["applicable_identity_suffixes"]}),
+        ex=24 * 3600,
+    )
+
+
+def _covered_plan_key(
+    *,
+    model_id: str,
+    revision: str,
+    language: str,
+    euroeval_version: str,
+    worker_version: str,
+    image_digest: str,
+    model_type: str,
+) -> str:
+    """Locate a bounded plan hint for exactly matching runtime provenance.
+
+    Args:
+        model_id: Exact model identity.
+        revision: Resolved model revision.
+        language: Candidate language code.
+        euroeval_version: Benchmark release provenance.
+        worker_version: Worker release provenance.
+        image_digest: Worker image provenance.
+        model_type: Resolved model capability family.
 
     Returns:
-        Copied original alternatives, narrowed alternatives, and covered suffixes.
+        Server-owned queue hint key.
+    """
+    context = [
+        model_id,
+        revision,
+        language,
+        euroeval_version,
+        worker_version,
+        image_digest,
+        model_type,
+    ]
+    digest = hashlib.sha256(
+        json.dumps(context, separators=(",", ":")).encode()
+    ).hexdigest()
+    return f"euroeval:worker:covered-plan:{digest}"
+
+
+async def verified_covered_plan(
+    *,
+    redis: Redis,
+    http: httpx.AsyncClient,
+    model_id: str,
+    revision: str,
+    language: str,
+    euroeval_version: str,
+    worker_version: str,
+    image_digest: str,
+    model_type: str,
+) -> bool:
+    """Skip a remembered plan only after checking its canonical coverage afresh.
+
+    Args:
+        redis: Authoritative ephemeral queue state.
+        http: Injected coverage provider client.
+        model_id: Candidate model identity.
+        revision: Resolved model revision.
+        language: Candidate language code.
+        euroeval_version: Installed benchmark release.
+        worker_version: Installed worker release.
+        image_digest: Worker image provenance.
+        model_type: Resolved model capability family.
+
+    Returns:
+        Whether matching, unexpired runtime work is still completely canonical.
+    """
+    key = _covered_plan_key(
+        model_id=model_id,
+        revision=revision,
+        language=language,
+        euroeval_version=euroeval_version,
+        worker_version=worker_version,
+        image_digest=image_digest,
+        model_type=model_type,
+    )
+    remembered = await redis_get_json(redis=redis, key=key)
+    if not isinstance(remembered, dict):
+        return False
+    try:
+        identities = list(parse_identity_suffixes(remembered.get("identities")))
+    except ValueError:
+        await redis.delete(key)
+        return False
+    coverage = await read_coverage(
+        http=http, model_id=model_id, identity_suffixes=identities
+    )
+    if (
+        set(identities) <= set(coverage["covered_identity_suffixes"])
+        and not coverage["covered_records"]
+    ):
+        return True
+    await redis.delete(key)
+    return False
+
+
+async def read_coverage(
+    *, http: httpx.AsyncClient, model_id: str, identity_suffixes: list[str]
+) -> Coverage:
+    """Read verified coverage without selecting or narrowing the runtime plan.
+
+    Args:
+        http: Injected canonical and private evidence client.
+        model_id: Exact model identifier.
+        identity_suffixes: Canonical ordinary runtime identities.
+
+    Returns:
+        Covered identities and verified staged records with producer provenance.
 
     Raises:
-        HTTPException: If a canonical check fails or times out.
+        HTTPException: If coverage cannot be established reliably.
     """
-    suffixes = list(
-        dict.fromkeys(
-            item for group in scope["allowed_identity_suffix_sets"] for item in group
-        )
-    )
+    suffixes = list(parse_identity_suffixes(identity_suffixes))
     cache: dict[str, asyncio.Task[bool]] = {}
     covered: set[str] = set()
     staged_records: list[dict[str, object]] = []
@@ -78,9 +186,7 @@ async def narrow_coverage(
         )
         key = f"{model}/{dataset}__{split_label}__{shot_label}.json"
         if key not in cache:
-            cache[key] = asyncio.create_task(
-                _lookup(http, key, model_id, revision, requested_version, identity)
-            )
+            cache[key] = asyncio.create_task(_lookup(http, key, model_id, identity))
         return await cache[key]
 
     try:
@@ -106,11 +212,7 @@ async def narrow_coverage(
         raise HTTPException(
             status_code=503, detail="Canonical coverage unavailable"
         ) from error
-    original = [list(group) for group in scope["allowed_identity_suffix_sets"]]
-    narrowed = [list(group) for group in original]
     return {
-        "allowed_identity_suffix_sets": narrowed,
-        "original_identity_suffix_sets": original,
         "covered_identity_suffixes": [item for item in suffixes if item in covered],
         "covered_records": staged_records,
     }
@@ -145,8 +247,6 @@ async def _lookup(
     http: httpx.AsyncClient,
     key: str,
     model_id: str,
-    revision: str,
-    requested_version: str,
     identity: tuple[str, bool | None, bool | None],
 ) -> bool:
     """Check one canonical result object and its persisted identity.

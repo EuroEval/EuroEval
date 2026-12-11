@@ -9,8 +9,10 @@ import typing as t
 
 from fastapi import HTTPException
 
+from euroeval_worker.languages import language_group
+from euroeval_worker.types import ModelType
+
 from .canary import CANARY_RESULT_DATASET, validate_canary_evidence
-from .policy import ModelType, language_group
 
 
 class CheckedRecord(t.TypedDict):

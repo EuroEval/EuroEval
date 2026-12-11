@@ -7,6 +7,48 @@ import typing as t
 
 PROTOCOL_VERSION = "volunteer-worker/v1"
 
+
+ModelType: t.TypeAlias = t.Literal["encoder", "generative"]
+
+
+def parse_identity_suffixes(value: object) -> tuple[str, ...]:
+    """Validate a canonical, duplicate-free list of result identity suffixes.
+
+    Args:
+        value: JSON-compatible sequence supplied by the worker protocol.
+
+    Returns:
+        Canonical identity suffixes in input order.
+
+    Raises:
+        ValueError: If any suffix is malformed, non-canonical, duplicated, or a canary.
+    """
+    if not isinstance(value, list) or not value:
+        raise ValueError("identity suffixes must be a non-empty list")
+    suffixes: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError("identity suffix must be a string")
+        try:
+            parsed = json.loads(item)
+        except (ValueError, TypeError) as error:
+            raise ValueError("identity suffix is invalid JSON") from error
+        if (
+            not isinstance(parsed, list)
+            or len(parsed) != 3
+            or not isinstance(parsed[0], str)
+            or parsed[0] == "contamination-detection"
+            or (parsed[1] is not None and not isinstance(parsed[1], bool))
+            or (parsed[2] is not None and not isinstance(parsed[2], bool))
+            or json.dumps(parsed, ensure_ascii=False, separators=(",", ":")) != item
+        ):
+            raise ValueError("identity suffix is not canonical")
+        suffixes.append(item)
+    if len(set(suffixes)) != len(suffixes):
+        raise ValueError("identity suffixes contain duplicates")
+    return tuple(suffixes)
+
+
 JsonValue: t.TypeAlias = (
     None | bool | int | float | str | list["JsonValue"] | dict[str, "JsonValue"]
 )
@@ -332,62 +374,6 @@ def _string(data: dict[str, object], key: str) -> str:
 
 
 @dataclasses.dataclass(frozen=True)
-class CanaryInstruction:
-    """Broker decision for one model-level contamination-canary collection."""
-
-    status: t.Literal["required", "not_applicable"]
-    protocol_version: str
-    corpus_revision: str
-    corpus_sha256: str
-    reason: str | None = None
-
-
-def _canary_instruction(value: object) -> CanaryInstruction | None:
-    """Canary instruction.
-
-    Args:
-            value:
-                Input value being decoded, validated, or serialised.
-
-    Returns:
-            Decoded canary instruction, or ``None`` when the field is absent.
-
-    Raises:
-    ValueError:
-            If the input does not have the required structure or value.
-            The input is malformed or cannot be converted to the required value.
-    """
-    if value is None:
-        return None
-    if not isinstance(value, dict):
-        raise ValueError("broker response contamination_canary is malformed")
-    status = value.get("status")
-    protocol = value.get("protocol_version")
-    revision = value.get("corpus_revision")
-    corpus_hash = value.get("corpus_sha256")
-    reason = value.get("reason")
-    if (
-        status not in {"required", "not_applicable"}
-        or not isinstance(protocol, str)
-        or not protocol
-        or not isinstance(revision, str)
-        or not revision
-        or not isinstance(corpus_hash, str)
-        or len(corpus_hash) != 64
-        or reason is not None
-        and not isinstance(reason, str)
-    ):
-        raise ValueError("broker response contamination_canary is malformed")
-    return CanaryInstruction(
-        status=t.cast(t.Literal["required", "not_applicable"], status),
-        protocol_version=protocol,
-        corpus_revision=revision,
-        corpus_sha256=corpus_hash,
-        reason=reason,
-    )
-
-
-@dataclasses.dataclass(frozen=True)
 class ExpectedScope:
     """Exact benchmark alternatives and task groups authorised by the broker.
 
@@ -416,12 +402,12 @@ class ExpectedScope:
     covered_identity_suffixes: tuple[str, ...] = ()
 
 
-def _expected_scope(value: object) -> ExpectedScope:
-    """Decode the broker's exact evaluation scope.
+def decode_expected_scope(value: object) -> ExpectedScope:
+    """Decode legacy restart scope metadata without using it for admission.
 
     Legacy persisted scopes containing ``identity_suffixes`` are normalised to
-    one allowed set. A scope containing both representations is rejected so a
-    worker cannot select whichever representation is more permissive.
+    one allowed set. A scope containing both representations is rejected as
+    ambiguous restart metadata.
 
     Args:
         value:
@@ -548,6 +534,62 @@ def _identity_suffix_sets(value: object) -> tuple[tuple[str, ...], ...]:
 
 
 @dataclasses.dataclass(frozen=True)
+class CanaryInstruction:
+    """Broker decision for one model-level contamination-canary collection."""
+
+    status: t.Literal["required", "not_applicable"]
+    protocol_version: str
+    corpus_revision: str
+    corpus_sha256: str
+    reason: str | None = None
+
+
+def _canary_instruction(value: object) -> CanaryInstruction | None:
+    """Canary instruction.
+
+    Args:
+            value:
+                Input value being decoded, validated, or serialised.
+
+    Returns:
+            Decoded canary instruction, or ``None`` when the field is absent.
+
+    Raises:
+    ValueError:
+            If the input does not have the required structure or value.
+            The input is malformed or cannot be converted to the required value.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("broker response contamination_canary is malformed")
+    status = value.get("status")
+    protocol = value.get("protocol_version")
+    revision = value.get("corpus_revision")
+    corpus_hash = value.get("corpus_sha256")
+    reason = value.get("reason")
+    if (
+        status not in {"required", "not_applicable"}
+        or not isinstance(protocol, str)
+        or not protocol
+        or not isinstance(revision, str)
+        or not revision
+        or not isinstance(corpus_hash, str)
+        or len(corpus_hash) != 64
+        or reason is not None
+        and not isinstance(reason, str)
+    ):
+        raise ValueError("broker response contamination_canary is malformed")
+    return CanaryInstruction(
+        status=t.cast(t.Literal["required", "not_applicable"], status),
+        protocol_version=protocol,
+        corpus_revision=revision,
+        corpus_sha256=corpus_hash,
+        reason=reason,
+    )
+
+
+@dataclasses.dataclass(frozen=True)
 class ModelEvidence:
     """Immutable Hub metadata copied into a broker-issued lease."""
 
@@ -591,7 +633,7 @@ class Lease:
         model_metadata:
             Immutable model metadata verified by the broker.
         expected_scope:
-            Exact result-identity alternatives authorised for this lease.
+            Legacy scope metadata retained only when loading old restart state.
     """
 
     lease_id: str
@@ -650,7 +692,6 @@ def lease_from_dict(data: dict[str, object]) -> Lease:
     model_metadata = _model_evidence(data.get("model_metadata"))
     if model_metadata.model_type != model_type:
         raise ValueError("broker response model metadata contradicts model_type")
-    expected_scope = _expected_scope(value=data.get("expected_scope"))
     contamination_canary = _canary_instruction(data.get("contamination_canary"))
     return Lease(
         lease_id=_string(data, "lease_id"),
@@ -667,7 +708,6 @@ def lease_from_dict(data: dict[str, object]) -> Lease:
         selected_gpu_uuid=selected_gpu_uuid,
         selected_gpu_index=_optional_integer(data, "selected_gpu_index"),
         model_metadata=model_metadata,
-        expected_scope=expected_scope,
         contamination_canary=contamination_canary,
     )
 

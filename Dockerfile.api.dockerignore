@@ -15,9 +15,7 @@
 !src/euroeval_worker/
 !src/euroeval_worker/__init__.py
 !src/euroeval_worker/types.py
-!api/
-!api/worker/
-!api/worker/scope-policy.json
+!src/euroeval_worker/languages.py
 **/.env
 **/.env.*
 **/auth.json

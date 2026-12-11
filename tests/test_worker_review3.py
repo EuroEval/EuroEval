@@ -10,7 +10,9 @@ from pathlib import Path
 import pytest
 from transformers import BertConfig, CTRLConfig, ViTConfig, XLNetConfig
 
-from euroeval_worker import runtime, safety
+from euroeval.data_models import DatasetConfig
+from euroeval.enums import TaskGroup
+from euroeval_worker import evaluator, runtime, safety
 from euroeval_worker.broker import BrokerError, BrokerProtocol
 from euroeval_worker.hardware import NoGpuError
 from euroeval_worker.safety import ModelMetadata, SafetyError, check_model_safety
@@ -39,61 +41,74 @@ def test_active_lease_persists_identity_and_gpu_selection(tmp_path: Path) -> Non
     )
 
 
-def test_encoder_backend_requires_all_combined_task_mappings() -> None:
-    """Reject encoder configs missing any mapping required by a combined scope."""
-    task_groups = ("sequence_classification", "token_classification")
-    assert not safety._installed_backend_supports(
-        model_type="encoder",
-        config=CTRLConfig(),
-        architectures=("CTRLModel",),
-        pipeline_tag="text-classification",
-        task_groups=task_groups,
-    )
-    assert safety._installed_backend_supports(
-        model_type="encoder",
-        config=BertConfig(),
-        architectures=("BertModel",),
-        pipeline_tag="text-classification",
-        task_groups=task_groups,
-    )
+@pytest.mark.parametrize("config", [BertConfig(), CTRLConfig(), ViTConfig()])
+def test_encoder_preflight_checks_actual_selected_tasks(
+    monkeypatch: pytest.MonkeyPatch, dataset_config: DatasetConfig, config: object
+) -> None:
+    """All selected tasks must load, irrespective of obsolete lease policy.
 
-
-def test_encoder_backend_requires_each_leased_task_mapping() -> None:
-    """Require task-specific Transformers mappings, not base-model membership."""
-    config = BertConfig()
-    for task_group in (
-        "sequence_classification",
-        "token_classification",
-        "question_answering",
-        "multiple_choice_classification",
-    ):
-        assert safety._installed_backend_supports(
-            model_type="encoder",
-            config=config,
-            architectures=("BertModel",),
+    Args:
+        monkeypatch: Fixture replacing the official dataset catalogue.
+        dataset_config: Base configuration for selected task definitions.
+        config: Installed Transformers model configuration.
+    """
+    classification = dataclasses.replace(
+        dataset_config.task, task_group=TaskGroup.SEQUENCE_CLASSIFICATION
+    )
+    tagging = dataclasses.replace(
+        dataset_config.task, task_group=TaskGroup.TOKEN_CLASSIFICATION
+    )
+    datasets = {
+        "classification": DatasetConfig(
+            name="classification",
+            task=classification,
+            languages=dataset_config.languages,
+        ),
+        "tagging": DatasetConfig(
+            name="tagging", task=tagging, languages=dataset_config.languages
+        ),
+    }
+    monkeypatch.setattr(evaluator, "get_all_dataset_configs", lambda **kwargs: datasets)
+    lease = dataclasses.replace(
+        LEASE,
+        language=dataset_config.languages[0].code,
+        expected_scope=None,
+        model_metadata=ModelEvidence(
             pipeline_tag="text-classification",
-            task_groups=(task_group,),
-        )
-    assert not safety._installed_backend_supports(
-        model_type="encoder",
-        config=ViTConfig(),
-        architectures=("ViTModel",),
-        pipeline_tag="image-classification",
-        task_groups=("sequence_classification",),
+            architectures=("TestModel",),
+            model_type="encoder",
+        ),
     )
-    assert not safety._installed_backend_supports(
+    metadata = ModelMetadata(
+        private=False,
+        gated=False,
+        auto_map=False,
+        files=("model.safetensors",),
+        safetensors=True,
+        estimated_bytes=20,
+        repository_bytes=20,
+        architectures=("TestModel",),
+        pipeline_tag="text-classification",
         model_type="encoder",
         config=config,
-        architectures=("BertModel",),
-        pipeline_tag="image-classification",
-        task_groups=("sequence_classification",),
+        backend_compatible=True,
     )
+    if isinstance(config, BertConfig):
+        assert (
+            check_model_safety(
+                lease=lease, gpus=(GPU,), metadata=metadata
+            ).estimated_bytes
+            == 20
+        )
+    else:
+        with pytest.raises(SafetyError, match="backend"):
+            check_model_safety(lease=lease, gpus=(GPU,), metadata=metadata)
 
 
-def test_full_encoder_preflight_uses_the_leased_task_scope(
+def test_full_encoder_preflight_uses_actual_selected_tasks(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Fetch broad metadata, then check only the broker-authorised tasks.
+    """Fetch broad metadata, then check actual tasks instead of removed policy.
 
     Args:
         monkeypatch:
@@ -157,13 +172,6 @@ def test_full_encoder_preflight_uses_the_leased_task_scope(
     )
 
     metadata = safety.HuggingFaceMetadata().fetch(model_id="org/model")
-    assert not safety._installed_backend_supports(
-        model_type="encoder",
-        config=XLNetConfig(),
-        architectures=("XLNetModel",),
-        pipeline_tag="text-classification",
-        task_groups=(*task_groups, "fill_mask"),
-    )
     assert LEASE.expected_scope is not None
     lease = dataclasses.replace(
         LEASE,
@@ -173,7 +181,7 @@ def test_full_encoder_preflight_uses_the_leased_task_scope(
             model_type="encoder",
         ),
         expected_scope=dataclasses.replace(
-            LEASE.expected_scope, task_groups=task_groups
+            LEASE.expected_scope, task_groups=(*task_groups, "fill_mask")
         ),
     )
     report = check_model_safety(

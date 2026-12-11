@@ -19,6 +19,7 @@ from transformers.models.auto.modeling_auto import (
 
 from euroeval.constants import GENERATIVE_PIPELINE_TAGS
 
+from .evaluator import official_dataset_configs
 from .types import Gpu, Lease
 
 _SUPPORTED_HOST_ARCHITECTURES = {"x86_64", "amd64", "aarch64", "arm64"}
@@ -442,10 +443,17 @@ def check_model_safety(
         raise SafetyError("broker model metadata does not match the Hub")
     if info.model_type != lease.model_type:
         raise SafetyError("model capability does not match its broker type")
-    scope = lease.expected_scope
-    if scope is None:
-        raise SafetyError("broker omitted expected evaluation scope")
-    if not _backend_compatible(info=info, task_groups=scope.task_groups):
+    task_groups = tuple(
+        sorted(
+            {
+                config.task.task_group.value
+                for config in official_dataset_configs(
+                    language=lease.language, model_type=lease.model_type
+                )
+            }
+        )
+    )
+    if not task_groups or not _backend_compatible(info=info, task_groups=task_groups):
         raise SafetyError("model backend compatibility was not verified")
     if any(path.lower().endswith(".py") for path in info.files):
         raise SafetyError("model repository contains Python files")

@@ -9,13 +9,13 @@ from euroeval.benchmarker import Benchmarker
 from euroeval.data_models import BenchmarkResult, DatasetConfig, ResultIdentity
 from euroeval.dataset_configs import get_all_dataset_configs
 from euroeval.eee_utils import benchmark_result_to_eee_dict
-from euroeval.enums import ShotMode
+from euroeval.enums import ModelType, ShotMode
 from euroeval.languages import get_all_languages, get_correct_language_codes
 
 from .types import EEERecord, Lease, canonical_json
 
 
-def _official_dataset_configs(language: str) -> list[DatasetConfig]:
+def official_dataset_configs(language: str, model_type: str) -> list[DatasetConfig]:
     """Return official datasets for the leased language.
 
     The public benchmark defaults now include the canary. A worker lease without a
@@ -25,6 +25,8 @@ def _official_dataset_configs(language: str) -> list[DatasetConfig]:
     Args:
         language:
             Language code for the leased evaluation.
+        model_type:
+            Model capability used to select supported tasks.
 
     Returns:
         Official dataset configurations supporting the requested language.
@@ -42,10 +44,14 @@ def _official_dataset_configs(language: str) -> list[DatasetConfig]:
         language_mapping[code]
         for code in get_correct_language_codes(language_codes=language)
     ]
+    selected_type = ModelType(model_type)
     return [
         config
         for config in configs.values()
-        if not config.unofficial and any(item in languages for item in config.languages)
+        if not config.unofficial
+        and any(item in languages for item in config.languages)
+        and selected_type in config.allowed_model_types
+        and selected_type.supports_task_group(task_group=config.task.task_group)
     ]
 
 
@@ -57,7 +63,8 @@ class Evaluator(t.Protocol):
         lease: Lease,
         output_path: Path,
         *,
-        on_plan: t.Callable[[t.Sequence[str]], None] | None = None,
+        on_plan: t.Callable[[t.Sequence[str]], t.Sequence[ResultIdentity] | None]
+        | None = None,
         on_result: t.Callable[[EEERecord], None] | None = None,
         completed_identities: set[str] | None = None,
     ) -> list[EEERecord]:
@@ -110,7 +117,8 @@ class EuroEvalEvaluator(Evaluator):
         output_path: Path,
         gpu_memory_utilisation: float | None = None,
         *,
-        on_plan: t.Callable[[t.Sequence[str]], None] | None = None,
+        on_plan: t.Callable[[t.Sequence[str]], t.Sequence[ResultIdentity] | None]
+        | None = None,
         on_result: t.Callable[[EEERecord], None] | None = None,
         completed_identities: set[str] | None = None,
     ) -> list[EEERecord]:
@@ -143,7 +151,9 @@ class EuroEvalEvaluator(Evaluator):
             lease.contamination_canary is not None
             and lease.contamination_canary.status == "required"
         )
-        datasets = _official_dataset_configs(lease.language)
+        datasets = official_dataset_configs(
+            language=lease.language, model_type=lease.model_type
+        )
         benchmarker = Benchmarker(
             progress_bar=self.progress_bar,
             save_results=False,
@@ -195,15 +205,20 @@ class EuroEvalEvaluator(Evaluator):
                 if on_result is not None:
                     on_result(record)
 
-            def report_plan(identities: t.Sequence[ResultIdentity]) -> None:
+            def report_plan(
+                identities: t.Sequence[ResultIdentity],
+            ) -> t.Sequence[ResultIdentity] | None:
                 """Adapt public identities to the durable volunteer protocol.
 
                 Args:
                     identities:
                         Applicable identities for the leased model.
+
+                Returns:
+                    Additional identities already completed by the broker.
                 """
                 if on_plan is not None:
-                    on_plan(
+                    return on_plan(
                         [
                             json.dumps(
                                 [
@@ -235,8 +250,6 @@ class EuroEvalEvaluator(Evaluator):
                 on_plan=report_plan if on_plan is not None else None,
                 on_result=checkpoint,
             )
-            # Keep compatibility with benchmarker implementations that return cached
-            # streaming callback results are already checkpointed.
             for result in results:
                 checkpoint(result)
             if canary_required:

@@ -23,7 +23,7 @@ from euroeval.enums import ShotMode
 from euroeval.languages import get_all_languages
 from euroeval_worker import cli, evaluator, hardware, runtime
 from euroeval_worker.auth import authenticate
-from euroeval_worker.broker import BrokerClient, BrokerError
+from euroeval_worker.broker import BrokerClient, BrokerError, PlanAlreadyCovered
 from euroeval_worker.hardware import (
     METAL_GPU_UUID,
     NoGpuError,
@@ -393,7 +393,9 @@ def test_broker_client_drives_canonical_http_lifecycle(
     state = StateStore(tmp_path)
     credential, login = authenticate(client, state, sleep=lambda _delay: None)
     assert (credential, login) == ("secret-credential", "volunteer")
-    assert client.claim(credential, HARDWARE).lease == LEASE
+    assert client.claim(credential, HARDWARE).lease == dataclasses.replace(
+        LEASE, expected_scope=None
+    )
     client.heartbeat(credential, LEASE.lease_id)
     record = EEERecord(record_json=canonical_json({"one": 1.0, "tiny": 1e-7}))
     client.submit_result(credential, LEASE, record)
@@ -531,53 +533,6 @@ def test_broker_error_preserves_optional_safe_metadata(
     assert BrokerError("legacy fake error").code is None
 
 
-def test_broker_normalises_legacy_scope_and_rejects_malformed_alternatives() -> None:
-    """Legacy scopes become one set while ambiguous alternatives fail closed."""
-    legacy = dataclasses.asdict(LEASE)
-    legacy["protocol_version"] = "volunteer-worker/v1"
-    legacy["contamination_canary"] = dataclasses.asdict(
-        CanaryInstruction(
-            status="required",
-            protocol_version="canary/v1",
-            corpus_revision="revision",
-            corpus_sha256="a" * 64,
-        )
-    )
-    legacy["expected_scope"] = {
-        "policy_version": "test-policy",
-        "language_group": "da",
-        "identity_suffixes": ['["test",false,true]'],
-        "count": 1,
-        "warnings": [],
-        "task_groups": ["sequence_classification"],
-    }
-    decoded = lease_from_dict(data=legacy)
-    assert decoded.expected_scope is not None
-    assert decoded.expected_scope.allowed_identity_suffix_sets == (
-        ('["test",false,true]',),
-    )
-    assert decoded.contamination_canary == CanaryInstruction(
-        status="required",
-        protocol_version="canary/v1",
-        corpus_revision="revision",
-        corpus_sha256="a" * 64,
-    )
-    malformed = dataclasses.asdict(LEASE)
-    malformed["protocol_version"] = "volunteer-worker/v1"
-    malformed["expected_scope"] = {
-        "policy_version": "test-policy",
-        "language_group": "da",
-        "allowed_identity_suffix_sets": [
-            ['["test",false,true]'],
-            ['["test",false,true]'],
-        ],
-        "warnings": [],
-        "task_groups": ["sequence_classification"],
-    }
-    with pytest.raises(ValueError, match="alternatives"):
-        lease_from_dict(data=malformed)
-
-
 def test_broker_normalises_truncated_http_response_as_transient(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -636,7 +591,9 @@ def test_broker_protocol_payload_is_canonical() -> None:
     assert calls[0][2]["protocol_version"] == "volunteer-worker/v1"
     assert calls[0][2]["worker_version"] == "worker-1"
     assert calls[0][2]["euroeval_version"] == importlib.metadata.version("euroeval")
-    assert calls[0][2]["capabilities"] == ["canonical_coverage_v1"]
+    capabilities = calls[0][2]["capabilities"]
+    assert isinstance(capabilities, list)
+    assert {"canonical_coverage_v1", "runtime_plan_v1"} <= set(capabilities)
     hardware_payload = calls[0][2]["hardware"]
     assert isinstance(hardware_payload, dict)
     assert set(hardware_payload) == {
@@ -897,6 +854,32 @@ def test_canary_corpus_outage_does_not_block_results(
     assert broker.submissions == 1
     assert broker.finalised
     assert not broker.releases
+
+
+@pytest.mark.parametrize("legacy_scope", [None, {"invalid": "obsolete policy"}])
+def test_claim_and_restart_do_not_require_scope_policy(
+    tmp_path: Path, legacy_scope: object
+) -> None:
+    """Claims ignore removed policy fields and persist a policy-free restart.
+
+    Args:
+        tmp_path: Isolated restart directory.
+        legacy_scope: Obsolete wire field, if any.
+    """
+    wire = dataclasses.asdict(LEASE)
+    wire["protocol_version"] = "volunteer-worker/v1"
+    wire.pop("expected_scope")
+    if legacy_scope is not None:
+        wire["expected_scope"] = legacy_scope
+    decoded = lease_from_dict(data=wire)
+    assert decoded.expected_scope is None
+    assert decoded.model_metadata == LEASE.model_metadata
+    state = StateStore(tmp_path)
+    state.save_active(lease=decoded, github_login="contributor")
+    restarted = StateStore(tmp_path).load_active()
+    assert restarted is not None
+    assert restarted.lease == decoded
+    assert restarted.github_login == "contributor"
 
 
 @pytest.mark.parametrize("status", [0, 10, 75, 130, 1])
@@ -1507,7 +1490,7 @@ def test_evaluator_runs_only_missing_scope_identities(
     lease = dataclasses.replace(LEASE, expected_scope=scope)
     monkeypatch.setattr(evaluator, "Benchmarker", FakeBenchmarker)
     monkeypatch.setattr(
-        evaluator, "_official_dataset_configs", lambda language: [dataset]
+        evaluator, "official_dataset_configs", lambda language, model_type: [dataset]
     )
     monkeypatch.setattr(
         evaluator,
@@ -1700,6 +1683,24 @@ class Broker:
             An approved authentication response for the test account.
         """
         return AuthPoll(False, "cred", "login")
+
+    def register_plan(
+        self,
+        credential: str,
+        lease_id: str,
+        applicable_identity_suffixes: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        """Accept runtime registration without canonical coverage.
+
+        Args:
+            credential: Worker credential.
+            lease_id: Active lease.
+            applicable_identity_suffixes: Runtime evaluation plan.
+
+        Returns:
+            No identities are covered by canonical results in this adapter.
+        """
+        return ()
 
     def release(self, credential: str, lease_id: str, reason: str) -> None:
         """Record lease release.
@@ -2456,6 +2457,94 @@ def test_apple_silicon_without_metal_cap_fails_closed(
         discover_hardware(state_dir=tmp_path)
 
 
+@pytest.mark.parametrize(
+    "covered,status,error_type",
+    [
+        ([], "already_covered", BrokerError),
+        (['["test",false,true]'], "already_covered", PlanAlreadyCovered),
+        (['["unplanned",false,true]'], "registered", BrokerError),
+        (["invalid"], "registered", BrokerError),
+    ],
+)
+def test_broker_plan_coverage_is_validated(
+    covered: list[str], status: str, error_type: type[BrokerError]
+) -> None:
+    """Only complete canonical coverage can signal a normal no-work release.
+
+    Args:
+        covered: Broker coverage evidence.
+        status: Broker plan status.
+        error_type: Required public outcome.
+    """
+    suffixes = ('["test",false,true]',)
+
+    def request(
+        method: str, url: str, headers: dict[str, str], body: dict[str, object] | None
+    ) -> dict[str, object]:
+        """Return the supplied coverage response.
+
+        Args:
+            method: HTTP method.
+            url: Broker URL.
+            headers: Request headers.
+            body: Plan request.
+
+        Returns:
+            Broker response for the test scenario.
+        """
+        return {
+            "protocol_version": "volunteer-worker/v1",
+            "status": status,
+            "applicable_identity_suffixes": list(suffixes),
+            "covered_identity_suffixes": covered,
+        }
+
+    client = BrokerClient(server="https://example.test", request=request)
+    with pytest.raises(error_type):
+        client.register_plan("cred", LEASE.lease_id, suffixes)
+
+
+@pytest.mark.parametrize("covered", [[], ['["test",false,true]']])
+def test_broker_registers_runtime_plan(covered: list[str]) -> None:
+    """Plan registration permits no coverage as well as a covered subset.
+
+    Args:
+        covered: Canonical coverage returned by the broker.
+    """
+    suffixes = ('["test",false,true]', '["other",false,false]')
+    requests: list[dict[str, object] | None] = []
+
+    def request(
+        method: str, url: str, headers: dict[str, str], body: dict[str, object] | None
+    ) -> dict[str, object]:
+        """Accept a registered plan and expose its coverage.
+
+        Args:
+            method: HTTP method.
+            url: Broker URL.
+            headers: Request headers.
+            body: Worker request envelope.
+
+        Returns:
+            Valid plan registration response.
+        """
+        assert method == "POST"
+        assert url.endswith("/plan")
+        assert headers["Authorization"] == "Bearer cred"
+        requests.append(body)
+        return {
+            "protocol_version": "volunteer-worker/v1",
+            "status": "registered",
+            "applicable_identity_suffixes": list(suffixes),
+            "covered_identity_suffixes": covered,
+        }
+
+    client = BrokerClient(server="https://example.test", request=request)
+    assert client.register_plan("cred", LEASE.lease_id, suffixes) == tuple(covered)
+    assert requests[0] is not None
+    assert requests[0]["applicable_identity_suffixes"] == list(suffixes)
+
+
 @pytest.mark.parametrize("expired", [False, True])
 def test_cancelled_release_retries_without_resuming_evaluation(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, expired: bool
@@ -2887,6 +2976,35 @@ def test_lease_loss_releases_without_finalising(
     assert broker.releases == []
     assert not broker.finalised
     assert list((tmp_path / "archive").glob("*.json"))
+
+
+def test_legacy_restart_scope_does_not_replace_runtime_plan(tmp_path: Path) -> None:
+    """Legacy scope metadata survives restart without prescribing a runtime plan.
+
+    Args:
+        tmp_path: Isolated restart directory.
+    """
+    state = StateStore(tmp_path)
+    state.save_active(LEASE, github_login="contributor")
+    persisted = json.loads(state.active_path.read_text(encoding="utf-8"))
+    persisted["lease"]["expected_scope"] = {
+        "policy_version": "old-release",
+        "language_group": "da",
+        "identity_suffixes": ['["legacy",false,true]'],
+        "count": 1,
+        "warnings": [],
+        "task_groups": ["fill_mask"],
+    }
+    state.active_path.write_text(json.dumps(persisted), encoding="utf-8")
+    restarted = StateStore(tmp_path)
+    plan = ('["actual",false,false]',)
+    restarted.save_plan(plan)
+    active = restarted.load_active()
+    assert active is not None
+    assert active.github_login == "contributor"
+    assert active.applicable_identity_suffixes == plan
+    assert active.lease.model_revision == LEASE.model_revision
+    assert active.lease.selected_gpu_uuid == LEASE.selected_gpu_uuid
 
 
 @pytest.mark.parametrize(
@@ -3647,7 +3765,9 @@ def test_required_canary_preserves_partial_ordinary_scope(
     )
 
     monkeypatch.setattr(
-        evaluator, "_official_dataset_configs", lambda language: [covered, missing]
+        evaluator,
+        "official_dataset_configs",
+        lambda language, model_type: [covered, missing],
     )
     output_path = tmp_path / "partial-canary.jsonl"
     records = evaluator.EuroEvalEvaluator(tmp_path).evaluate(
@@ -3677,6 +3797,25 @@ def test_required_canary_preserves_partial_ordinary_scope(
         json.loads(line)["evaluation_id"]
         for line in output_path.read_text(encoding="utf-8").splitlines()
     ] == [missing.name, "canary"]
+
+
+def test_restart_plan_cannot_be_replaced(tmp_path: Path) -> None:
+    """An interrupted lease cannot silently register a different runtime plan.
+
+    Args:
+        tmp_path: Isolated restart directory.
+    """
+    state = StateStore(tmp_path)
+    state.save_active(dataclasses.replace(LEASE, expected_scope=None))
+    plan = ('["test",false,true]',)
+    state.save_plan(plan)
+    restarted = StateStore(tmp_path)
+    restarted.save_plan(plan)
+    with pytest.raises(RuntimeError, match="plan changed"):
+        restarted.save_plan(('["new-dataset",false,true]',))
+    active = restarted.load_active()
+    assert active is not None
+    assert active.applicable_identity_suffixes == plan
 
 
 def test_restart_submits_durable_records_without_evaluation(

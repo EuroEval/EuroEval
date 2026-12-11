@@ -76,6 +76,9 @@ async def heartbeat(request: Request) -> dict[str, object]:
             detail={"error": "Issue is busy; retry heartbeat.", "code": "issue_busy"},
         )
     try:
+        lease = await require_live_lease(
+            redis=redis, lease_id=lease_id, contributor=identity["contributor"]
+        )
         github = GitHub(http=get_http(request=request))
         issue = await github.get_issue(number=lease["issue_number"])
         require_lease_ownership(issue=issue, lease=lease)

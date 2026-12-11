@@ -24,6 +24,7 @@ from .types import (
     auth_poll_from_dict,
     auth_start_from_dict,
     lease_from_dict,
+    parse_identity_suffixes,
 )
 
 logger = logging.getLogger(__name__)
@@ -82,11 +83,15 @@ class BrokerClient:
             "worker_version": self.worker_version,
             "euroeval_version": euroeval_version
             or importlib.metadata.version("euroeval"),
-            "capabilities": ["canonical_coverage_v1"],
+            "capabilities": ["canonical_coverage_v1", "runtime_plan_v1"],
             "hardware": _hardware_dict(hardware),
         }
         if image_digest is not None:
-            payload["capabilities"] = ["canonical_coverage_v1", "managed_image_v1"]
+            payload["capabilities"] = [
+                "canonical_coverage_v1",
+                "managed_image_v1",
+                "runtime_plan_v1",
+            ]
             payload["image_digest"] = image_digest
         result = self._post("claim", payload, credential=credential)
         if result.get("status") == "no_work":
@@ -250,6 +255,56 @@ class BrokerClient:
             )
         )
 
+    def register_plan(
+        self,
+        credential: str,
+        lease_id: str,
+        applicable_identity_suffixes: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        """Register the immutable plan and return broker-covered identities.
+
+        Repeating this operation is safe after a lost response.
+
+        Returns:
+            Result identity suffixes already covered by the broker.
+
+        Raises:
+            BrokerError: If the broker response is invalid or the request fails.
+            PlanAlreadyCovered: If canonical results cover the complete plan.
+        """
+        suffixes = parse_identity_suffixes(list(applicable_identity_suffixes))
+        try:
+            response = self._post(
+                "plan",
+                {
+                    "protocol_version": PROTOCOL_VERSION,
+                    "lease_id": lease_id,
+                    "applicable_identity_suffixes": list(suffixes),
+                },
+                credential=credential,
+            )
+        except BrokerError as error:
+            if error.code == "already_covered":
+                raise PlanAlreadyCovered(
+                    "evaluation plan is already covered"
+                ) from error
+            raise
+        try:
+            registered = parse_identity_suffixes(
+                response.get("applicable_identity_suffixes")
+            )
+            raw_covered = response.get("covered_identity_suffixes")
+            covered = () if raw_covered == [] else parse_identity_suffixes(raw_covered)
+        except ValueError as error:
+            raise BrokerError("broker returned an invalid evaluation plan") from error
+        if registered != suffixes or not set(covered).issubset(suffixes):
+            raise BrokerError("broker returned an inconsistent evaluation plan")
+        if response.get("status") == "already_covered":
+            if set(covered) != set(suffixes):
+                raise BrokerError("broker returned incomplete covered identities")
+            raise PlanAlreadyCovered("evaluation plan is already covered")
+        return covered
+
     def release(self, credential: str, lease_id: str, reason: str) -> None:
         """Release a lease without losing the broker's retry state.
 
@@ -397,6 +452,10 @@ def _redact(value: object) -> JsonObject:
         else:
             result[key] = item
     return result
+
+
+class PlanAlreadyCovered(BrokerError):
+    """The registered plan needs no further volunteer evaluation."""
 
 
 def _hardware_dict(hardware: HardwareReport) -> JsonObject:

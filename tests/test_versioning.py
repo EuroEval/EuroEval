@@ -64,15 +64,7 @@ def test_add_dev_version_is_idempotent_and_recovers_duplicate_suffix(
     if changed:
         assert commands == [
             ["uv", "lock"],
-            [
-                "uv",
-                "run",
-                "python",
-                "src/scripts/generate_volunteer_scope_policy.py",
-                "--version",
-                expected_version,
-            ],
-            ["git", "add", "pyproject.toml", "uv.lock", "api/worker/scope-policy.json"],
+            ["git", "add", "pyproject.toml", "uv.lock"],
             ["git", "commit", "-m", "chore: Add '.dev' suffix to the version number"],
             ["git", "push"],
         ]
@@ -128,45 +120,14 @@ def test_add_dev_version_restores_metadata_when_lock_fails(
     ("failure_command", "expected_commands"),
     [
         (
-            ["git", "add", "pyproject.toml", "uv.lock", "api/worker/scope-policy.json"],
-            [
-                ["uv", "lock"],
-                [
-                    "uv",
-                    "run",
-                    "python",
-                    "src/scripts/generate_volunteer_scope_policy.py",
-                    "--version",
-                    "1.2.3.dev",
-                ],
-                [
-                    "git",
-                    "add",
-                    "pyproject.toml",
-                    "uv.lock",
-                    "api/worker/scope-policy.json",
-                ],
-            ],
+            ["git", "add", "pyproject.toml", "uv.lock"],
+            [["uv", "lock"], ["git", "add", "pyproject.toml", "uv.lock"]],
         ),
         (
             ["git", "commit", "-m", "chore: Add '.dev' suffix to the version number"],
             [
                 ["uv", "lock"],
-                [
-                    "uv",
-                    "run",
-                    "python",
-                    "src/scripts/generate_volunteer_scope_policy.py",
-                    "--version",
-                    "1.2.3.dev",
-                ],
-                [
-                    "git",
-                    "add",
-                    "pyproject.toml",
-                    "uv.lock",
-                    "api/worker/scope-policy.json",
-                ],
+                ["git", "add", "pyproject.toml", "uv.lock"],
                 [
                     "git",
                     "commit",
@@ -179,21 +140,7 @@ def test_add_dev_version_restores_metadata_when_lock_fails(
             ["git", "push"],
             [
                 ["uv", "lock"],
-                [
-                    "uv",
-                    "run",
-                    "python",
-                    "src/scripts/generate_volunteer_scope_policy.py",
-                    "--version",
-                    "1.2.3.dev",
-                ],
-                [
-                    "git",
-                    "add",
-                    "pyproject.toml",
-                    "uv.lock",
-                    "api/worker/scope-policy.json",
-                ],
+                ["git", "add", "pyproject.toml", "uv.lock"],
                 [
                     "git",
                     "commit",
@@ -309,15 +256,6 @@ def test_set_new_version_stages_builtin_dataset_configs(
     versioning.set_new_version(major=1, minor=1, patch=0)
 
     assert ["git", "add", "src/euroeval/dataset_configs/"] in commands
-    assert [
-        "uv",
-        "run",
-        "python",
-        "src/scripts/generate_volunteer_scope_policy.py",
-        "--version",
-        "1.1.0",
-    ] in commands
-    assert ["git", "add", "api/worker/scope-policy.json"] in commands
     assert commands[-4:] == [
         ["git", "commit", "-m", "feat: v1.1.0"],
         ["git", "tag", "v1.1.0"],

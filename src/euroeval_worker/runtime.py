@@ -17,10 +17,11 @@ import urllib.error
 from pathlib import Path
 
 from euroeval.canary_evidence import CANARY_CORPUS_PATH_ENV
+from euroeval.data_models import ResultIdentity
 from leaderboards.result_identity import identity_from_eee_record
 
 from .auth import authenticate
-from .broker import BrokerError, BrokerProtocol
+from .broker import BrokerError, BrokerProtocol, PlanAlreadyCovered
 from .evaluator import EuroEvalEvaluator, Evaluator
 from .hardware import METAL_GPU_UUID, NoGpuError, discover_hardware, select_gpu
 from .safety import SafetyError, check_model_safety
@@ -801,8 +802,33 @@ class Worker:
                     )
                     if streamed:
 
-                        def persist_plan(suffixes: c.Sequence[str]) -> None:
-                            self.state.save_plan(tuple(suffixes))
+                        def persist_plan(
+                            suffixes: c.Sequence[str],
+                        ) -> c.Sequence[ResultIdentity]:
+                            plan = tuple(suffixes)
+                            self.state.save_plan(plan)
+                            register = getattr(self.client, "register_plan", None)
+                            if not callable(register):
+                                raise BrokerError(
+                                    "broker does not support runtime plan registration"
+                                )
+                            covered = register(
+                                credential=self._credential,
+                                lease_id=lease.lease_id,
+                                applicable_identity_suffixes=plan,
+                            )
+                            return [
+                                ResultIdentity(
+                                    model=lease.model_id,
+                                    dataset=dataset,
+                                    validation_split=validation_split,
+                                    few_shot=few_shot,
+                                )
+                                for suffix in covered
+                                for dataset, validation_split, few_shot in [
+                                    json.loads(suffix)
+                                ]
+                            ]
 
                         def persist_result(record: EEERecord) -> None:
                             self.state.add_record(record)
@@ -823,11 +849,7 @@ class Worker:
                             self.state.save_records(records_to_save)
                             heartbeat.check()
 
-                        completed_identities = set(
-                            lease.expected_scope.covered_identity_suffixes
-                            if lease.expected_scope is not None
-                            else ()
-                        )
+                        completed_identities: set[str] = set()
                         if active is not None:
                             completed_identities.update(
                                 self._record_identity_suffix(item.to_record())
@@ -847,7 +869,24 @@ class Worker:
                     )
                     callback_error: list[Exception] = []
                     if streamed:
+                        original_plan = evaluate_kwargs["on_plan"]
                         original_result = evaluate_kwargs["on_result"]
+
+                        def guarded_plan(
+                            suffixes: c.Sequence[str],
+                        ) -> c.Sequence[ResultIdentity]:
+                            try:
+                                return t.cast(
+                                    c.Callable[
+                                        [c.Sequence[str]], c.Sequence[ResultIdentity]
+                                    ],
+                                    original_plan,
+                                )(suffixes)
+                            except Exception as error:
+                                callback_error.append(error)
+                                raise
+
+                        evaluate_kwargs["on_plan"] = guarded_plan
 
                         def guarded_result(record: EEERecord) -> None:
                             try:
@@ -861,6 +900,15 @@ class Worker:
                         evaluate_kwargs["on_result"] = guarded_result
                     try:
                         evaluated = evaluate(**evaluate_kwargs)
+                    except PlanAlreadyCovered:
+                        self.client.release(
+                            credential=self._credential,
+                            lease_id=lease.lease_id,
+                            reason="already_covered",
+                        )
+                        self.state.archive_active()
+                        completed = True
+                        return
                     except Exception as error:
                         if callback_error:
                             raise callback_error[0]
