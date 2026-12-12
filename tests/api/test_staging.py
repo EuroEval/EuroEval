@@ -95,7 +95,9 @@ async def test_upload_failure_reports_safe_diagnostic(
         Raises:
             PermissionError: Simulated unwritable cache.
         """
-        raise PermissionError("cache is not writable; secret-token")
+        raise PermissionError(
+            13, "secret-token; xet-secret; https://private.test?signed=1"
+        )
 
     def provider(request: httpx.Request) -> httpx.Response:
         """Return private bucket metadata."""
@@ -110,6 +112,7 @@ async def test_upload_failure_reports_safe_diagnostic(
     assert error.value.status_code == 502
     assert error.value.detail == "Hugging Face bucket upload failed."
     assert "PermissionError" in caplog.text
-    assert "secret-token" not in error.value.detail
-    assert "secret-token" not in caplog.text
-    assert "cache is not writable" not in caplog.text
+    assert "errno=13" in caplog.text
+    for private_value in ("secret-token", "xet-secret", "https://private.test"):
+        assert private_value not in error.value.detail
+        assert private_value not in caplog.text

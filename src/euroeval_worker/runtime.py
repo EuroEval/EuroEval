@@ -244,6 +244,7 @@ class Worker:
         """Run the worker with the managed process handoff contract.
 
         Ctrl-C releases the active lease; other process exits propagate unchanged.
+        Legacy evaluation failures propagate after terminal lease cleanup.
 
         Args:
             once (optional):
@@ -259,8 +260,6 @@ class Worker:
                 If legacy execution is interrupted after attempting lease release.
             ValueError:
                 If legacy execution receives invalid configuration.
-            EvaluationFailure:
-                If evaluation fails in once mode.
         """
         self._launcher_managed = launcher_managed
         if not launcher_managed:
@@ -269,9 +268,9 @@ class Worker:
             except KeyboardInterrupt:
                 self._release_cancelled()
                 raise
-            except EvaluationFailure:
+            except EvaluationFailure as error:
                 self._release_terminal_failure()
-                raise
+                raise error.__cause__ or error
             except Exception as error:
                 if not _recoverable_broker_error(error):
                     self._release_terminal_failure()
@@ -288,10 +287,6 @@ class Worker:
                     "Unable to release cancelled worker lease", exc_info=True
                 )
             return 130
-        except EvaluationFailure:
-            self._release_terminal_failure()
-            logger.exception("Managed worker evaluation failed")
-            return 1
         except BrokerError as error:
             if error.status == 426 and error.code == "worker_update_required":
                 return 75
@@ -1276,7 +1271,7 @@ class Worker:
 
         """
         if once:
-            raise
+            raise error
         updated = self.state.record_evaluation_failure(
             lease_id=active.lease.lease_id, max_failures=self._max_evaluation_failures
         )
@@ -1578,7 +1573,7 @@ def _recoverable_broker_error(error: BaseException) -> bool:
         return (
             _submission_transient(error) or error.code == "ISSUE_BUSY"
         ) and not _lease_lost(error)
-    return isinstance(error, (OSError, urllib.error.URLError))
+    return isinstance(error, (urllib.error.URLError, TimeoutError))
 
 
 def _submission_transient(error: BrokerError) -> bool:

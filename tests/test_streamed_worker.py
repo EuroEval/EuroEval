@@ -10,9 +10,136 @@ import pytest
 from euroeval.data_models import ResultIdentity
 from euroeval_worker import runtime
 from euroeval_worker.broker import BrokerError, BrokerProtocol, PlanAlreadyCovered
-from euroeval_worker.state import StateStore
-from euroeval_worker.types import Claim, EEERecord, Lease
+from euroeval_worker.state import PendingRecord, StateStore
+from euroeval_worker.types import Claim, EEERecord, HardwareReport, Lease
 from tests.test_euroeval_worker import HARDWARE, LEASE, Broker
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_exhausted_upload_preserves_durable_results(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, managed: bool
+) -> None:
+    """Retry durable results after an outage without losing ownership or output.
+
+    Args:
+        monkeypatch: Replaces authentication and retry delays.
+        tmp_path: Private restart directory.
+        managed: Whether the launcher manages the worker process.
+    """
+    monkeypatch.setattr(
+        runtime, "authenticate", lambda client, state: ("cred", "login")
+    )
+    monkeypatch.setattr(runtime.time, "sleep", lambda seconds: None)
+    state = StateStore(directory=tmp_path)
+    state.save_auth(credential="cred", github_login="login")
+    records = tuple(
+        PendingRecord.from_record(record=EEERecord({"id": index})) for index in (1, 2)
+    )
+    plan = ('["dataset",false,false]', '["dataset",false,true]')
+    state.save_active(
+        lease=LEASE,
+        records=records,
+        github_login="login",
+        managed_image_digest=LEASE.image_digest if managed else None,
+        evaluation_complete=True,
+    )
+    state.save_plan(plan)
+
+    class OutageBroker(Broker):
+        """Reject the second upload until its bounded retries are exhausted."""
+
+        def __init__(self) -> None:
+            """Track accepted and attempted immutable uploads."""
+            super().__init__()
+            self.attempts: list[tuple[str, str]] = []
+            self.available = False
+
+        def submit_result(
+            self, credential: str, lease: Lease, result: EEERecord
+        ) -> None:
+            """Keep exact upload bytes across retries and recovery.
+
+            Args:
+                credential: Active authentication credential.
+                lease: Owned lease.
+                result: Durable immutable result.
+
+            Raises:
+                BrokerError: While the second result cannot be uploaded.
+            """
+            self.attempts.append((result.record_json, result.digest))
+            if result.digest == records[1].digest and not self.available:
+                raise BrokerError("bucket unavailable", status=502)
+
+    class NoEvaluation:
+        """Reject regeneration of already completed evaluation output."""
+
+        def evaluate(self, lease: Lease, output_path: Path) -> list[EEERecord]:
+            """Fail if durable evaluation is repeated.
+
+            Args:
+                lease: Owned lease.
+                output_path: Evaluation output path.
+
+            Raises:
+                AssertionError: Always, because evaluation is complete.
+            """
+            raise AssertionError("durable evaluation was repeated")
+
+    broker = OutageBroker()
+
+    def hardware() -> HardwareReport:
+        """Make the managed retry loop inspect the checkpoint after the outage.
+
+        Returns:
+            The worker hardware report.
+        """
+        if managed and len(broker.attempts) >= 4:
+            active = StateStore(directory=tmp_path).load_active()
+            assert active is not None
+            assert active.applicable_identity_suffixes == plan
+            assert active.records[0].acknowledged
+            assert not active.records[1].acknowledged
+            assert broker.releases == []
+            broker.available = True
+        return HARDWARE
+
+    worker = runtime.Worker(
+        client=broker,
+        state=state,
+        evaluator=NoEvaluation(),
+        hardware_factory=hardware,
+        image_digest=LEASE.image_digest if managed else None,
+    )
+    if managed:
+        assert worker.run(launcher_managed=True) == 0
+    else:
+        with pytest.raises(BrokerError, match="bucket unavailable"):
+            worker.run(once=True)
+        active = StateStore(directory=tmp_path).load_active()
+        assert active is not None
+        assert active.applicable_identity_suffixes == plan
+        assert active.records[0].acknowledged
+        assert not active.records[1].acknowledged
+        assert [(record.record_json, record.digest) for record in active.records] == [
+            (record.record_json, record.digest) for record in records
+        ]
+        assert broker.releases == []
+        broker.available = True
+        runtime.Worker(
+            client=broker,
+            state=StateStore(directory=tmp_path),
+            evaluator=NoEvaluation(),
+            hardware_factory=lambda: HARDWARE,
+        ).run(once=True)
+    first_upload = (records[0].record_json, records[0].digest)
+    remaining_upload = (records[1].record_json, records[1].digest)
+    assert broker.attempts.count(first_upload) == 1
+    assert len(broker.attempts) > 2
+    assert all(upload == remaining_upload for upload in broker.attempts[1:])
+    assert broker.releases == []
+    assert broker.finalised
+    assert StateStore(directory=tmp_path).load_active() is None
 
 
 @pytest.mark.parametrize("already_covered", [True, False])
