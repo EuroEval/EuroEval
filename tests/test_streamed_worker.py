@@ -100,10 +100,11 @@ def test_registration_outcome_does_not_become_evaluation_failure(
     else:
         with pytest.raises(BrokerError, match="registration unavailable"):
             worker.run(once=True)
-        assert broker.releases == ["worker_failed"]
+        assert broker.releases == []
+        assert worker.state.load_active() is not None
     assert broker.submissions == 0
     assert not broker.finalised
-    assert state.load_active() is None
+    assert (state.load_active() is not None) is (not already_covered)
 
 
 def test_worker_resumes_partial_streamed_evaluation(

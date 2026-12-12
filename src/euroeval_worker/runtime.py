@@ -267,8 +267,9 @@ class Worker:
             except KeyboardInterrupt:
                 self._release_cancelled()
                 raise
-            except Exception:
-                self._release_terminal_failure()
+            except Exception as error:
+                if not _recoverable_broker_error(error):
+                    self._release_terminal_failure()
                 raise
         try:
             if not self.image_digest:
@@ -285,11 +286,13 @@ class Worker:
         except BrokerError as error:
             if error.status == 426 and error.code == "worker_update_required":
                 return 75
-            self._release_terminal_failure()
+            if not _recoverable_broker_error(error):
+                self._release_terminal_failure()
             logger.exception("Managed worker failed")
             return 1
-        except Exception:
-            self._release_terminal_failure()
+        except Exception as error:
+            if not _recoverable_broker_error(error):
+                self._release_terminal_failure()
             logger.exception("Managed worker failed")
             return 1
 

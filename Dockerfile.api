@@ -14,7 +14,7 @@ RUN node --input-type=module -e 'import { promises as fs } from "node:fs"; \
 
 FROM python:3.12-slim
 
-ENV HOST=0.0.0.0 PORT=3000 UV_COMPILE_BYTECODE=1 PYTHONPATH=/app/src UV_NO_CACHE=1
+ENV HOST=0.0.0.0 PORT=3000 UV_COMPILE_BYTECODE=1 PYTHONPATH=/app/src UV_NO_CACHE=1 HF_HOME=/home/euroeval/.cache/huggingface
 WORKDIR /app
 
 COPY pyproject.toml uv.lock ./
@@ -25,6 +25,9 @@ COPY src/euroeval_api ./src/euroeval_api
 COPY src/euroeval_worker/__init__.py src/euroeval_worker/types.py \
     src/euroeval_worker/languages.py ./src/euroeval_worker/
 COPY --from=index /index/dist/evaluated-models.json ./dist/evaluated-models.json
+
+RUN mkdir -p /home/euroeval/.cache/huggingface && \\
+    chown -R 10001:10001 /home/euroeval
 
 USER 10001
 EXPOSE 3000

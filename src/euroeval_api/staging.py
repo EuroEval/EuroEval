@@ -143,4 +143,7 @@ async def upload_staging(http: httpx.AsyncClient, path: str, content: str) -> No
         await task
         raise
     except Exception as error:
-        raise HTTPException(502, "Hugging Face bucket upload failed.") from error
+        detail = str(error).replace(token, "[redacted]")
+        raise HTTPException(
+            502, f"Hugging Face bucket upload failed ({type(error).__name__}): {detail}"
+        ) from error

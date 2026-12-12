@@ -5,6 +5,7 @@ import threading
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from huggingface_hub import HfApi
 
 from euroeval_api.staging import upload_staging
@@ -71,3 +72,40 @@ async def test_cancelled_upload_waits_for_private_write(
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, timeout=3)
     assert written == {path: content.encode()}
+
+
+@pytest.mark.anyio
+async def test_upload_failure_reports_safe_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Expose the upload failure class without disclosing configured credentials.
+
+    Args:
+        monkeypatch:
+            Isolated bucket credentials and official SDK upload seam.
+    """
+    monkeypatch.setenv("HF_STAGING_BUCKET", "test/failure")
+    monkeypatch.setenv("HF_TOKEN", "secret-token")
+
+    def upload(api: HfApi, bucket_id: str, add: list[tuple[bytes, str]]) -> None:
+        """Simulate a local filesystem failure from the SDK.
+
+        Raises:
+            PermissionError: Simulated unwritable cache.
+        """
+        raise PermissionError("cache is not writable; secret-token")
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        """Return private bucket metadata."""
+        return httpx.Response(200, json={"private": True})
+
+    monkeypatch.setattr(HfApi, "batch_bucket_files", upload)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as http:
+        with pytest.raises(HTTPException) as error:
+            await upload_staging(
+                http=http, path="volunteer/manifests/failure.json", content="{}"
+            )
+    assert error.value.status_code == 502
+    assert "PermissionError" in error.value.detail
+    assert "cache is not writable" in error.value.detail
+    assert "secret-token" not in error.value.detail
