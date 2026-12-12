@@ -15,7 +15,6 @@ from leaderboards import (
     contamination_canary,
     core_models,
     leaderboard_generation,
-    leaderboard_visibility,
     result_loading,
     result_processing,
 )
@@ -266,7 +265,7 @@ def test_cli_replaces_empty_category_and_scope_outputs(
     Args:
         result_tree: Isolated result tree.
         tmp_path: Temporary directory for files created by the test.
-        monkeypatch: Fixture for isolating external effects and the ranking threshold.
+        monkeypatch: Fixture for isolating external effects.
     """
     encoder = _record(model_id="org/encoder")
     decoder = _record(model_id="org/decoder")
@@ -277,7 +276,6 @@ def test_cli_replaces_empty_category_and_scope_outputs(
     _store_record(root=result_tree, record=decoder)
     exclusions = _exclusion_file(root=tmp_path, monkeypatch=monkeypatch)
     _configure_cli(output=tmp_path, monkeypatch=monkeypatch)
-    monkeypatch.setattr(leaderboard_visibility, "MINIMUM_NUMBER_OF_RANKED_ENTRIES", 1)
     args = [
         "--skip-core-models-check",
         "--skip-results-processing",

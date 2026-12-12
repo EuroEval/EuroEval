@@ -3,23 +3,18 @@
 import csv
 from pathlib import Path
 
-from .constants import MINIMUM_NUMBER_OF_RANKED_ENTRIES
-
 
 def leaderboard_should_be_shown(simplified_csv_path: Path) -> bool:
-    """Return whether a leaderboard has enough ranked entries to be shown.
+    """Return whether a leaderboard has any ranked entries to be shown.
 
     Args:
         simplified_csv_path:
             Path to the ranked-only simplified leaderboard CSV.
 
     Returns:
-        Whether the leaderboard has at least the required number of ranked entries.
+        Whether the leaderboard has any ranked entries.
     """
-    return (
-        count_ranked_entries(simplified_csv_path=simplified_csv_path)
-        >= MINIMUM_NUMBER_OF_RANKED_ENTRIES
-    )
+    return count_ranked_entries(simplified_csv_path=simplified_csv_path) > 0
 
 
 def count_ranked_entries(simplified_csv_path: Path) -> int:

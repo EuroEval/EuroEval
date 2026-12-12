@@ -1337,12 +1337,12 @@ def verify_leaderboards() -> bool:
 
     Checks:
     - CSV files exist and are non-empty
-    - Leaderboards have at least 100 ranked entries
+    - Leaderboards have ranked entries
     - Required columns are present
     - No obvious data corruption (e.g., NaN in critical fields)
 
-    Leaderboards below the ranked-entry threshold are not published instead of
-    failing the entire validation.
+    Leaderboards without ranked entries are not published instead of failing the
+    entire validation.
 
     Returns:
         True if validation completed and at least one CSV is publishable,
@@ -1372,8 +1372,8 @@ def verify_leaderboards() -> bool:
 
         ranked_entries = count_ranked_entries(simplified_csv_path=simplified_csv_path)
         logger.warning(
-            f"{stem}: Only {ranked_entries} ranked entries. "
-            "Skipping publication (too few results)."
+            f"{stem}: {ranked_entries} ranked entries. "
+            "Skipping publication (no ranked results)."
         )
         for path in (
             output_dir / f"{stem}.csv",
@@ -1448,7 +1448,7 @@ def verify_leaderboards() -> bool:
     if skipped_count > 0:
         logger.info(
             f"Published {valid_count} leaderboard CSV(s), skipped {skipped_count} "
-            "leaderboard(s) with too few results."
+            "leaderboard(s) without ranked results."
         )
     else:
         logger.info(f"All {valid_count} leaderboard CSVs passed sanity checks.")
