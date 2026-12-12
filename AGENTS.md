@@ -5,6 +5,13 @@ robust evaluation of language models on European tasks. Can evaluate encoders, b
 decoders and instruction tuned decoders. The repo contains both the evaluation
 framework, frontend, and leaderboard generation.
 
+## Git workflow
+
+- Create a feature branch before making changes; do not work directly on `main`.
+- Commit all intended changes to the feature branch before finishing the task.
+- Do not leave staged, unstaged, or untracked task changes on `main`, or leave
+  uncommitted task changes on a feature branch. Preserve unrelated user changes.
+
 ## Project Overview
 
 ### Evaluation Framework
