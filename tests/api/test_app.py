@@ -113,6 +113,36 @@ def test_evaluated_index_is_cached_and_served() -> None:
 
 
 @pytest.mark.parametrize("action", ["claim", "result", "release", "heartbeat"])
+def test_native_worker_routes_support_harmless_smoke_probes() -> None:
+    """Registered worker routes reject GET and answer OPTIONS without mutation."""
+    routes = (
+        "auth/start",
+        "auth/poll",
+        "auth/revoke",
+        "claim",
+        "plan",
+        "canary-corpus",
+        "heartbeat",
+        "result",
+        "finalise",
+        "release",
+        "coordinator-lock",
+        "coordinator-renew",
+        "coordinator-release",
+        "promotion-lock",
+        "promotion-reserve",
+        "promotion-status",
+        "promote",
+    )
+    client = TestClient(create_app(evaluated_models={}))
+
+    for route in routes:
+        assert client.get(f"/api/worker/{route}").status_code == 405
+        response = client.options(f"/api/worker/{route}")
+        assert response.status_code == 204
+        assert response.content == b""
+
+
 def test_worker_actions_require_authentication(action: str) -> None:
     """Expose worker actions through the application without anonymous authority.
 

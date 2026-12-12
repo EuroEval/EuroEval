@@ -151,9 +151,19 @@ jobs:
             jq -e '.schema_version == "volunteer-worker-state/v1"
               and .active == false and .finalised == false'
 
+  production-routes:
+    name: Check production worker routes
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+      - name: Probe production worker routes
+        run: PYTHONPATH=src python src/scripts/volunteer_worker_operations.py smoke
+
   publish:
     name: Publish multi-architecture image
-    needs: [image, arm64]
+    needs: [image, arm64, production-routes]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     steps:
