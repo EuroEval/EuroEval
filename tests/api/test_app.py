@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from euroeval_api.app import create_app
 from euroeval_api.dependencies import read_json
+from scripts import volunteer_worker_operations as operations
 
 
 def test_cors_allows_public_sites_and_rejects_hostile_preflights(
@@ -112,9 +113,15 @@ def test_evaluated_index_is_cached_and_served() -> None:
     assert response.headers["cache-control"] == "public, max-age=300"
 
 
-@pytest.mark.parametrize("action", ["claim", "result", "release", "heartbeat"])
-def test_native_worker_routes_support_harmless_smoke_probes() -> None:
-    """Registered worker routes reject GET and answer OPTIONS without mutation."""
+def test_native_worker_routes_support_harmless_smoke_probes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The default deployment smoke accepts the real native route responses.
+
+    Args:
+        monkeypatch:
+            Route outbound probes through the native HTTP application.
+    """
     routes = (
         "auth/start",
         "auth/poll",
@@ -142,7 +149,32 @@ def test_native_worker_routes_support_harmless_smoke_probes() -> None:
         assert response.status_code == 204
         assert response.content == b""
 
+    def request(
+        url: str,
+        *,
+        method: str = "GET",
+        headers: dict[str, str] | None = None,
+        body: bytes | None = None,
+    ) -> operations.HttpResult:
+        """Send the smoke probe through the real application.
 
+        Args:
+            url: Target URL.
+            method: HTTP method.
+            headers: Probe headers.
+            body: Probe body.
+
+        Returns:
+            Status and unmodified HTTP response body.
+        """
+        response = client.request(method=method, url=url, headers=headers, content=body)
+        return operations.HttpResult(response.status_code, response.content)
+
+    monkeypatch.setattr(operations, "request_http", request)
+    assert operations.main(["smoke"]) == 0
+
+
+@pytest.mark.parametrize("action", ["claim", "result", "release", "heartbeat"])
 def test_worker_actions_require_authentication(action: str) -> None:
     """Expose worker actions through the application without anonymous authority.
 

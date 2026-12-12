@@ -1268,7 +1268,7 @@ def smoke(
         expected = (
             get.status == 405
             and isinstance(get_body, dict)
-            and get_body.get("error") == "Method not allowed"
+            and get_body.get("error") in {"Method not allowed", "Method Not Allowed"}
             and get_body.get("protocol_version", "volunteer-worker/v1")
             == "volunteer-worker/v1"
         )
