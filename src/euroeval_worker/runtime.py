@@ -259,6 +259,8 @@ class Worker:
                 If legacy execution is interrupted after attempting lease release.
             ValueError:
                 If legacy execution receives invalid configuration.
+            EvaluationFailure:
+                If evaluation fails in once mode.
         """
         self._launcher_managed = launcher_managed
         if not launcher_managed:
@@ -266,6 +268,9 @@ class Worker:
                 return self._run(once=once)
             except KeyboardInterrupt:
                 self._release_cancelled()
+                raise
+            except EvaluationFailure:
+                self._release_terminal_failure()
                 raise
             except Exception as error:
                 if not _recoverable_broker_error(error):
@@ -283,6 +288,10 @@ class Worker:
                     "Unable to release cancelled worker lease", exc_info=True
                 )
             return 130
+        except EvaluationFailure:
+            self._release_terminal_failure()
+            logger.exception("Managed worker evaluation failed")
+            return 1
         except BrokerError as error:
             if error.status == 426 and error.code == "worker_update_required":
                 return 75
@@ -366,6 +375,8 @@ class Worker:
         Raises:
                     ValueError:
                         If managed mode is combined with once mode.
+                    EvaluationFailure:
+                        If evaluation fails in once mode.
                     BrokerError:
                         If the broker rejects an operation.
                     AuthenticationIdentityError:
@@ -465,7 +476,7 @@ class Worker:
                 self._process_fresh_lease(lease=lease, hardware=hardware, once=once)
             except EvaluationFailure as error:
                 if once:
-                    raise error.__cause__ or error
+                    raise
                 failed = self.state.load_active()
                 if failed is None:
                     raise RuntimeError(
@@ -1265,7 +1276,7 @@ class Worker:
 
         """
         if once:
-            raise error.__cause__ or error
+            raise
         updated = self.state.record_evaluation_failure(
             lease_id=active.lease.lease_id, max_failures=self._max_evaluation_failures
         )
