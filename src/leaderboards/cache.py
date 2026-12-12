@@ -28,6 +28,8 @@ class Cache:
             A mapping from model IDs to their generative type.
         merge:
             A mapping from model IDs to whether they are merges of other models.
+        merge_checked:
+            Model IDs whose merge status has been resolved during this run.
         commercially_licensed:
             A mapping from model IDs to whether they are commercially licensed.
         open:
@@ -114,9 +116,9 @@ class Cache:
             if "generative_type" in additional:
                 cache.generative_type[model_id] = additional["generative_type"]
             if "merge" in additional:
-                cache.merge[model_id] = (
-                    additional["merge"] is True or additional["merge"] == "true"
-                )
+                merge_value = additional["merge"]
+                is_merge = merge_value is True or merge_value == "true"
+                cache.merge[model_id] = cache.merge.get(model_id, False) or is_merge
             if "commercially_licensed" in additional:
                 cache.commercially_licensed[model_id] = additional[
                     "commercially_licensed"
