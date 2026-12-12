@@ -13,11 +13,16 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 import httpx
 import pytest
-from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
+from huggingface_hub.errors import (
+    GatedRepoError,
+    HFValidationError,
+    RepositoryNotFoundError,
+)
 
 from leaderboards import model_metadata
 from leaderboards.cache import Cache, _is_hf_url_for_model
@@ -831,6 +836,23 @@ class TestValSuffixMetadataLookup:
 
         assert result["model_info"]["additional_details"]["merge"] is True
 
+    def test_cached_positive_parent_survives_unavailable_lookup(self) -> None:
+        """A known merge ancestor remains positive even if its Hub lookup fails."""
+        api = MagicMock()
+        api.model_info.side_effect = [
+            SimpleNamespace(
+                tags=[],
+                card_data=SimpleNamespace(
+                    base_model="example/known", base_model_relation="fine-tune"
+                ),
+            ),
+            HFValidationError("missing"),
+        ]
+        cache = Cache(merge={"example/known": True})
+        with patch("leaderboards.model_metadata.HfApi", return_value=api):
+            assert is_merge(record=_record(model_name="example/child"), cache=cache)
+        assert cache.merge["example/child"] is True
+
     def test_combined_zero_shot_val_suffix(self) -> None:
         """Combined (zero-shot, val) suffix should also normalise correctly."""
         cache = Cache()
@@ -858,6 +880,20 @@ class TestValSuffixMetadataLookup:
 
         assert result is False
         assert cache.trained_from_scratch["kurakurai/Luth-2-0.8B"] is False
+
+    @pytest.mark.parametrize("evidence", ["relation", "prefix"])
+    def test_direct_and_ancestor_merge_evidence(self, evidence: str) -> None:
+        """Card relation and base_model merge tags both signal merge lineage."""
+        tags = ["base_model:merge:example/base"] if evidence == "prefix" else []
+        relation = "merge" if evidence == "relation" else "fine-tune"
+        api = MagicMock()
+        api.model_info.return_value = SimpleNamespace(
+            tags=tags,
+            card_data=SimpleNamespace(base_model=None, base_model_relation=relation),
+        )
+        with patch("leaderboards.model_metadata.HfApi", return_value=api):
+            assert is_merge(record=_record(model_name="example/model"), cache=Cache())
+        api.model_info.assert_called_once_with(repo_id="example/model")
 
     def test_is_commercially_licensed_uses_base_model_cache(self) -> None:
         """A model with (val) suffix should use cached metadata from base model.
@@ -1075,6 +1111,33 @@ class TestValSuffixMetadataLookup:
             repo_id="microsoft/Phi-3-mini-4k-instruct"
         )
 
+    def test_merge_detection_walks_all_ancestors_and_relations(self) -> None:
+        """Merge evidence at any point in model lineage classifies descendants."""
+        api = MagicMock()
+        infos = {
+            "example/descendant": SimpleNamespace(
+                tags=[],
+                card_data=SimpleNamespace(
+                    base_model="example/intermediate", base_model_relation="fine-tune"
+                ),
+            ),
+            "example/intermediate": SimpleNamespace(
+                tags=[],
+                card_data=SimpleNamespace(
+                    base_model="example/merged", base_model_relation="fine-tune"
+                ),
+            ),
+            "example/merged": SimpleNamespace(
+                tags=[],
+                card_data=SimpleNamespace(base_model=None, base_model_relation="merge"),
+            ),
+        }
+        api.model_info.side_effect = lambda repo_id: infos[repo_id]
+        with patch("leaderboards.model_metadata.HfApi", return_value=api):
+            assert is_merge(
+                record=_record(model_name="example/descendant"), cache=Cache()
+            )
+
     @patch("leaderboards.model_metadata.HfApi")
     @patch("builtins.input", return_value="n")
     def test_missing_base_model_still_prompts(
@@ -1091,6 +1154,94 @@ class TestValSuffixMetadataLookup:
         )
         assert result is False
         mock_input.assert_called_once()
+
+    def test_missing_parent_does_not_hide_merge_in_another_parent(self) -> None:
+        """An unavailable branch does not prevent checking other parents."""
+        api = MagicMock()
+        api.model_info.side_effect = [
+            SimpleNamespace(
+                tags=[],
+                card_data=SimpleNamespace(
+                    base_model=["example/missing", "example/merged"],
+                    base_model_relation="fine-tune",
+                ),
+            ),
+            HFValidationError("missing"),
+            SimpleNamespace(tags=["mergekit"], card_data=None),
+        ]
+        with patch("leaderboards.model_metadata.HfApi", return_value=api):
+            result = is_merge(record=_record(model_name="example/child"), cache=Cache())
+        assert result is True
+
+    @patch("leaderboards.model_metadata.HfApi")
+    def test_repairs_boolean_and_string_merge_false_across_suffix_records(
+        self, mock_hf_api_class: MagicMock
+    ) -> None:
+        """Repair serialized false values once for suffixed records."""
+        api = mock_hf_api_class.return_value
+        api.model_info.return_value.tags = ["merge"]
+        cache = Cache(merge={"example/model": False})
+        outputs = []
+        for merge_value, suffix in [(False, " (val)"), ("false", " (zero-shot)")]:
+            record = _record(model_name=f"example/model{suffix}")
+            details = record["model_info"]["additional_details"]
+            details.update(
+                {
+                    "merge": merge_value,
+                    "generative_type": "base",
+                    "commercially_licensed": False,
+                    "open": True,
+                    "trained_from_scratch": False,
+                    "model_url": "https://hf.co/example/model",
+                    "release_date": "2025-01-01",
+                }
+            )
+            outputs.append(
+                add_missing_entries(
+                    record=record, trained_from_scratch_patterns=[], cache=cache
+                )["model_info"]["additional_details"]["merge"]
+            )
+        assert outputs == [True, True]
+        api.model_info.assert_called_once_with(repo_id="example/model")
+
+    def test_shared_ancestor_is_queried_once_and_cycles_terminate(self) -> None:
+        """Shared graph nodes are fetched once and cyclic lineages terminate."""
+        api = MagicMock()
+        infos = {
+            "example/root": SimpleNamespace(
+                tags=[],
+                card_data=SimpleNamespace(
+                    base_model=["example/left", "example/right"],
+                    base_model_relation="fine-tune",
+                ),
+            ),
+            "example/left": SimpleNamespace(
+                tags=[],
+                card_data=SimpleNamespace(
+                    base_model="example/shared", base_model_relation="fine-tune"
+                ),
+            ),
+            "example/right": SimpleNamespace(
+                tags=[],
+                card_data=SimpleNamespace(
+                    base_model="example/shared", base_model_relation="fine-tune"
+                ),
+            ),
+            "example/shared": SimpleNamespace(
+                tags=[],
+                card_data=SimpleNamespace(
+                    base_model="example/root", base_model_relation="fine-tune"
+                ),
+            ),
+        }
+        api.model_info.side_effect = lambda repo_id: infos[repo_id]
+        with patch("leaderboards.model_metadata.HfApi", return_value=api):
+            assert not is_merge(
+                record=_record(model_name="example/root"), cache=Cache()
+            )
+        assert [call.kwargs["repo_id"] for call in api.model_info.call_args_list].count(
+            "example/shared"
+        ) == 1
 
 
 @patch("leaderboards.model_metadata.get_model_release_date")
