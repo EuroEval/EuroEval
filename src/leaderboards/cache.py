@@ -43,6 +43,7 @@ class Cache:
 
     generative_type: dict[str, str | None] = field(default_factory=dict)
     merge: dict[str, bool] = field(default_factory=dict)
+    merge_checked: set[str] = field(default_factory=set)
     commercially_licensed: dict[str, bool] = field(default_factory=dict)
     open: dict[str, bool] = field(default_factory=dict)
     trained_from_scratch: dict[str, bool] = field(default_factory=dict)
@@ -113,7 +114,9 @@ class Cache:
             if "generative_type" in additional:
                 cache.generative_type[model_id] = additional["generative_type"]
             if "merge" in additional:
-                cache.merge[model_id] = additional["merge"] == "true"
+                cache.merge[model_id] = (
+                    additional["merge"] is True or additional["merge"] == "true"
+                )
             if "commercially_licensed" in additional:
                 cache.commercially_licensed[model_id] = additional[
                     "commercially_licensed"

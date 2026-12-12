@@ -805,6 +805,22 @@ class TestTrainedFromScratchPatterns:
 class TestValSuffixMetadataLookup:
     """Tests that validation/zero-shot suffixes do not break metadata lookups."""
 
+    @patch("leaderboards.model_metadata.HfApi")
+    def test_add_missing_entries_repairs_cached_false_merge_from_hub_tags(
+        self, mock_hf_api_class: MagicMock
+    ) -> None:
+        """Repair stale false status using current Hub merge evidence."""
+        record = _record(model_name="example/merged-model")
+        record["model_info"]["additional_details"]["merge"] = False
+        cache = Cache(merge={"example/merged-model": False})
+        mock_hf_api_class.return_value.model_info.return_value.tags = ["mergekit"]
+
+        result = add_missing_entries(
+            record=record, trained_from_scratch_patterns=[], cache=cache
+        )
+
+        assert result["model_info"]["additional_details"]["merge"] is True
+
     def test_combined_zero_shot_val_suffix(self) -> None:
         """Combined (zero-shot, val) suffix should also normalise correctly."""
         cache = Cache()
@@ -852,7 +868,6 @@ class TestValSuffixMetadataLookup:
         # The cache key should be the normalised model ID, not the suffixed one
         assert "Qwen/Qwen3.6-27B-FP8" in cache.commercially_licensed
 
-    @patch("leaderboards.model_metadata.HfApi")
     def test_is_merge_looks_up_base_model_on_hf(
         self, mock_hf_api_class: MagicMock
     ) -> None:
