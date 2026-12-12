@@ -244,6 +244,7 @@ class Worker:
         """Run the worker with the managed process handoff contract.
 
         Ctrl-C releases the active lease; other process exits propagate unchanged.
+        Legacy evaluation failures propagate after terminal lease cleanup.
 
         Args:
             once (optional):
@@ -267,8 +268,12 @@ class Worker:
             except KeyboardInterrupt:
                 self._release_cancelled()
                 raise
-            except Exception:
+            except EvaluationFailure as error:
                 self._release_terminal_failure()
+                raise error.__cause__ or error
+            except Exception as error:
+                if not _recoverable_broker_error(error):
+                    self._release_terminal_failure()
                 raise
         try:
             if not self.image_digest:
@@ -285,11 +290,13 @@ class Worker:
         except BrokerError as error:
             if error.status == 426 and error.code == "worker_update_required":
                 return 75
-            self._release_terminal_failure()
+            if not _recoverable_broker_error(error):
+                self._release_terminal_failure()
             logger.exception("Managed worker failed")
             return 1
-        except Exception:
-            self._release_terminal_failure()
+        except Exception as error:
+            if not _recoverable_broker_error(error):
+                self._release_terminal_failure()
             logger.exception("Managed worker failed")
             return 1
 
@@ -363,6 +370,8 @@ class Worker:
         Raises:
                     ValueError:
                         If managed mode is combined with once mode.
+                    EvaluationFailure:
+                        If evaluation fails in once mode.
                     BrokerError:
                         If the broker rejects an operation.
                     AuthenticationIdentityError:
@@ -462,7 +471,7 @@ class Worker:
                 self._process_fresh_lease(lease=lease, hardware=hardware, once=once)
             except EvaluationFailure as error:
                 if once:
-                    raise error.__cause__ or error
+                    raise
                 failed = self.state.load_active()
                 if failed is None:
                     raise RuntimeError(
@@ -1262,7 +1271,7 @@ class Worker:
 
         """
         if once:
-            raise error.__cause__ or error
+            raise error
         updated = self.state.record_evaluation_failure(
             lease_id=active.lease.lease_id, max_failures=self._max_evaluation_failures
         )

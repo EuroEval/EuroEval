@@ -4,6 +4,7 @@ import asyncio
 import collections.abc as c
 import hashlib
 import json
+import logging
 import re
 import time
 
@@ -16,6 +17,7 @@ from .dependencies import fetch_with_retry, require_env
 _BUCKET_PATTERN = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 _CACHE_SECONDS = 60
 _bucket_cache: dict[str, tuple[bool, float]] = {}
+logger = logging.getLogger(__name__)
 
 
 async def upload_checkpoint(
@@ -143,4 +145,14 @@ async def upload_staging(http: httpx.AsyncClient, path: str, content: str) -> No
         await task
         raise
     except Exception as error:
+        errno = (
+            error.errno
+            if isinstance(error, OSError) and isinstance(error.errno, int)
+            else None
+        )
+        logger.error(
+            "Hugging Face bucket upload failed (exception_type=%s, errno=%s)",
+            type(error).__name__,
+            errno,
+        )
         raise HTTPException(502, "Hugging Face bucket upload failed.") from error
