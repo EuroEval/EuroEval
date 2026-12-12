@@ -26,7 +26,7 @@ COPY src/euroeval_worker/__init__.py src/euroeval_worker/types.py \
     src/euroeval_worker/languages.py ./src/euroeval_worker/
 COPY --from=index /index/dist/evaluated-models.json ./dist/evaluated-models.json
 
-RUN mkdir -p /home/euroeval/.cache/huggingface && \\
+RUN mkdir -p /home/euroeval/.cache/huggingface && \
     chown -R 10001:10001 /home/euroeval
 
 USER 10001

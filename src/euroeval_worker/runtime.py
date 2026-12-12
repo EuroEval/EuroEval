@@ -1567,7 +1567,7 @@ def _recoverable_broker_error(error: BaseException) -> bool:
         return (
             _submission_transient(error) or error.code == "ISSUE_BUSY"
         ) and not _lease_lost(error)
-    return isinstance(error, (urllib.error.URLError, TimeoutError))
+    return isinstance(error, (OSError, urllib.error.URLError))
 
 
 def _submission_transient(error: BrokerError) -> bool:

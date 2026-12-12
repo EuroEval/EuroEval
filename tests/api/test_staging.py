@@ -76,13 +76,15 @@ async def test_cancelled_upload_waits_for_private_write(
 
 @pytest.mark.anyio
 async def test_upload_failure_reports_safe_diagnostic(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Expose the upload failure class without disclosing configured credentials.
+    """Log safe failure classification without exposing SDK error contents.
 
     Args:
         monkeypatch:
             Isolated bucket credentials and official SDK upload seam.
+        caplog:
+            Captured diagnostics.
     """
     monkeypatch.setenv("HF_STAGING_BUCKET", "test/failure")
     monkeypatch.setenv("HF_TOKEN", "secret-token")
@@ -106,6 +108,8 @@ async def test_upload_failure_reports_safe_diagnostic(
                 http=http, path="volunteer/manifests/failure.json", content="{}"
             )
     assert error.value.status_code == 502
-    assert "PermissionError" in error.value.detail
-    assert "cache is not writable" in error.value.detail
+    assert error.value.detail == "Hugging Face bucket upload failed."
+    assert "PermissionError" in caplog.text
     assert "secret-token" not in error.value.detail
+    assert "secret-token" not in caplog.text
+    assert "cache is not writable" not in caplog.text
