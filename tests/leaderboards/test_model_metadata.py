@@ -64,7 +64,7 @@ class TestCachePriority:
                 "additional_details": {"validation_split": False, "few_shot": True}
             },
         }
-        cache = Cache()
+        cache = Cache(merge={"Qwen/Qwen3-32B": True})
 
         with patch("leaderboards.model_metadata.HfApi") as mock_hf_api_class:
             result = add_missing_entries(
@@ -101,7 +101,7 @@ class TestCachePriority:
                 "additional_details": {"validation_split": False, "few_shot": True}
             },
         }
-        cache = Cache()
+        cache = Cache(merge={"Qwen/Qwen3-32B": True})
 
         with patch("leaderboards.model_metadata.HfApi") as mock_hf_api_class:
             result = add_missing_entries(
@@ -811,6 +811,16 @@ class TestValSuffixMetadataLookup:
     ) -> None:
         """Repair stale false status using current Hub merge evidence."""
         record = _record(model_name="example/merged-model")
+        record["model_info"]["additional_details"].update(
+            {
+                "generative_type": "base",
+                "commercially_licensed": False,
+                "open": True,
+                "trained_from_scratch": False,
+                "model_url": "https://hf.co/example/merged-model",
+                "release_date": "2025-01-01",
+            }
+        )
         record["model_info"]["additional_details"]["merge"] = False
         cache = Cache(merge={"example/merged-model": False})
         mock_hf_api_class.return_value.model_info.return_value.tags = ["mergekit"]
@@ -868,6 +878,7 @@ class TestValSuffixMetadataLookup:
         # The cache key should be the normalised model ID, not the suffixed one
         assert "Qwen/Qwen3.6-27B-FP8" in cache.commercially_licensed
 
+    @patch("leaderboards.model_metadata.HfApi")
     def test_is_merge_looks_up_base_model_on_hf(
         self, mock_hf_api_class: MagicMock
     ) -> None:

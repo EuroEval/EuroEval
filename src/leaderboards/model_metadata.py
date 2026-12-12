@@ -92,12 +92,16 @@ def add_missing_entries(
     model_id = split_model_id(
         model_id=plain_model_id(_model_id_from_record(record=record))
     ).model_id
-    if "merge" not in model_additional or (
-        model_additional["merge"] is False and model_id not in cache.merge_checked
-    ):
-        cache.merge.pop(model_id, None)
-        model_additional["merge"] = is_merge(record=record, cache=cache)
-        cache.merge_checked.add(model_id)
+    if "merge" not in model_additional or model_additional["merge"] is False:
+        if model_id not in cache.merge_checked:
+            if cache.merge.get(model_id) is not True:
+                cache.merge.pop(model_id, None)
+                is_merge(record=record, cache=cache)
+            cache.merge_checked.add(model_id)
+        if model_id in cache.merge:
+            model_additional["merge"] = cache.merge[model_id]
+        else:
+            model_additional["merge"] = is_merge(record=record, cache=cache)
 
     if "commercially_licensed" not in model_additional:
         model_additional["commercially_licensed"] = is_commercially_licensed(
@@ -564,7 +568,6 @@ def is_merge(record: dict, cache: Cache) -> bool:
         base_models = [base_models]
     has_merge_ancestry = bool(
         base_models
-        and "base_model:finetune" in tags
         and any(_has_merge_ancestor(parent, api, {model_id}) for parent in base_models)
     )
     result = has_merge_tag or has_merge_ancestry
@@ -573,6 +576,7 @@ def is_merge(record: dict, cache: Cache) -> bool:
 
 
 def _has_merge_ancestor(model_id: str, api: HfApi, visited: set[str]) -> bool:
+    """Return whether a model or its card lineage is marked as a merge."""
     if model_id in visited:
         return False
     visited.add(model_id)
@@ -587,9 +591,7 @@ def _has_merge_ancestor(model_id: str, api: HfApi, visited: set[str]) -> bool:
     if isinstance(parents, str):
         parents = [parents]
     return bool(
-        parents
-        and "base_model:finetune" in (info.tags or [])
-        and any(_has_merge_ancestor(parent, api, visited) for parent in parents)
+        parents and any(_has_merge_ancestor(parent, api, visited) for parent in parents)
     )
 
 
