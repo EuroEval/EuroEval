@@ -1235,10 +1235,10 @@ class TestValSuffixMetadataLookup:
             ),
         }
         api.model_info.side_effect = lambda repo_id: infos[repo_id]
+        cache = Cache()
         with patch("leaderboards.model_metadata.HfApi", return_value=api):
-            assert not is_merge(
-                record=_record(model_name="example/root"), cache=Cache()
-            )
+            assert not is_merge(record=_record(model_name="example/root"), cache=cache)
+            assert not is_merge(record=_record(model_name="example/left"), cache=cache)
         assert [call.kwargs["repo_id"] for call in api.model_info.call_args_list].count(
             "example/shared"
         ) == 1

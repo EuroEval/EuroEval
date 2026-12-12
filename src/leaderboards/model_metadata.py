@@ -567,11 +567,15 @@ def is_merge(record: dict, cache: Cache) -> bool:
         if cache.merge.get(current) is True:
             cache.merge[model_id] = True
             return True
+        if current in cache.merge_parents:
+            pending.extend(cache.merge_parents[current])
+            continue
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", category=UserWarning)
                 info = api.model_info(repo_id=current)
         except (RepositoryNotFoundError, HFValidationError):
+            cache.merge_parents[current] = []
             continue
         tags = set(info.tags or [])
         card_data = info.card_data
@@ -588,6 +592,7 @@ def is_merge(record: dict, cache: Cache) -> bool:
         parents = getattr(card_data, "base_model", None) if card_data else None
         if isinstance(parents, str):
             parents = [parents]
+        cache.merge_parents[current] = list(parents or [])
         pending.extend(parent for parent in parents or [] if parent not in visited)
     cache.merge[model_id] = False
     return False

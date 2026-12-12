@@ -30,6 +30,8 @@ class Cache:
             A mapping from model IDs to whether they are merges of other models.
         merge_checked:
             Model IDs whose merge status has been resolved during this run.
+        merge_parents:
+            Model lineage fetched during this run, including unavailable models.
         commercially_licensed:
             A mapping from model IDs to whether they are commercially licensed.
         open:
@@ -46,6 +48,7 @@ class Cache:
     generative_type: dict[str, str | None] = field(default_factory=dict)
     merge: dict[str, bool] = field(default_factory=dict)
     merge_checked: set[str] = field(default_factory=set)
+    merge_parents: dict[str, list[str]] = field(default_factory=dict)
     commercially_licensed: dict[str, bool] = field(default_factory=dict)
     open: dict[str, bool] = field(default_factory=dict)
     trained_from_scratch: dict[str, bool] = field(default_factory=dict)
