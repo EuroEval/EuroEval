@@ -89,8 +89,15 @@ def add_missing_entries(
         model_additional["generative_type"] = _get_generative_type(
             record=record, cache=cache
         )
-    if "merge" not in model_additional:
+    model_id = split_model_id(
+        model_id=plain_model_id(_model_id_from_record(record=record))
+    ).model_id
+    if "merge" not in model_additional or (
+        model_additional["merge"] is False and model_id not in cache.merge_checked
+    ):
+        cache.merge.pop(model_id, None)
         model_additional["merge"] = is_merge(record=record, cache=cache)
+        cache.merge_checked.add(model_id)
 
     if "commercially_licensed" not in model_additional:
         model_additional["commercially_licensed"] = is_commercially_licensed(
@@ -548,11 +555,42 @@ def is_merge(record: dict, cache: Cache) -> bool:
         cache.merge[model_id] = False
         return False
 
-    # A model is a merge model if it has merge-related tags
-    merge_tags = ["merge", "mergekit"]
-    has_merge_tag = any(tag in (model_info.tags or []) for tag in merge_tags)
-    cache.merge[model_id] = has_merge_tag
-    return has_merge_tag
+    merge_tags = {"merge", "mergekit"}
+    tags = set(model_info.tags or [])
+    card_data = model_info.card_data
+    has_merge_tag = bool(tags & merge_tags)
+    base_models = getattr(card_data, "base_model", None) if card_data else None
+    if isinstance(base_models, str):
+        base_models = [base_models]
+    has_merge_ancestry = bool(
+        base_models
+        and "base_model:finetune" in tags
+        and any(_has_merge_ancestor(parent, api, {model_id}) for parent in base_models)
+    )
+    result = has_merge_tag or has_merge_ancestry
+    cache.merge[model_id] = result
+    return result
+
+
+def _has_merge_ancestor(model_id: str, api: HfApi, visited: set[str]) -> bool:
+    if model_id in visited:
+        return False
+    visited.add(model_id)
+    try:
+        info = api.model_info(repo_id=model_id)
+    except (RepositoryNotFoundError, HFValidationError):
+        return False
+    if set(info.tags or []) & {"merge", "mergekit"}:
+        return True
+    card_data = info.card_data
+    parents = getattr(card_data, "base_model", None) if card_data else None
+    if isinstance(parents, str):
+        parents = [parents]
+    return bool(
+        parents
+        and "base_model:finetune" in (info.tags or [])
+        and any(_has_merge_ancestor(parent, api, visited) for parent in parents)
+    )
 
 
 def is_open(record: dict, cache: Cache) -> bool:
