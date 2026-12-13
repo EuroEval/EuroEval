@@ -14,6 +14,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Enable RNG-preserving gradient checkpointing automatically for supported finetuning
+  models to reduce activation memory.
 - Transfer encoder ownership to finetuning so prior encoder instances can be released
   before subsequent iterations or out-of-memory retries.
 - Release encoder models after alignment instead of retaining them in argument caches.
