@@ -54,7 +54,7 @@ repos:
   -   id: nbstripout
 
 - repo: https://github.com/syv-ai/slopo-pre-commit
-  rev: v0.1.0
+  rev: v0.9.1
   hooks:
   -   id: slopo
       args:
