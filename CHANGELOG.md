@@ -17,6 +17,12 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - Removed the Swedish summarisation dataset SweDN following a copyright takedown
   request concerning its Dagens Nyheter news articles. Use Schibsted-sv instead.
 
+### Fixed
+
+- JSON extraction from generated output, used by token classification, logic puzzles
+  and LLM-as-a-judge, now skips brace-delimited text that is not a JSON dictionary
+  (such as a placeholder in the reasoning) instead of giving up on the sample.
+
 ## [v18.6.0] - 2026-12-10
 
 ### Added
