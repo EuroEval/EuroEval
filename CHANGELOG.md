@@ -12,6 +12,10 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - Added resumable benchmark plan callbacks for broker-covered results.
 - Added Schibsted-sv as an official Swedish summarisation dataset.
 
+### Fixed
+
+- Release encoder models after alignment instead of retaining them in argument caches.
+
 ### Removed
 
 - Removed the Swedish summarisation dataset SweDN following a copyright takedown
