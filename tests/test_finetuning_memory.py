@@ -2,6 +2,7 @@
 
 import collections.abc as c
 import gc
+import typing as t
 import weakref
 from dataclasses import replace
 from pathlib import Path
@@ -24,30 +25,45 @@ from transformers import (
 )
 from transformers.trainer_utils import TrainOutput
 
+from euroeval.benchmark_modules import BenchmarkModule
 from euroeval.benchmarker import Benchmarker
 from euroeval.data_models import BenchmarkConfig, DatasetConfig, ModelConfig
-from euroeval.enums import Device, InferenceBackend, ModelType
+from euroeval.enums import DataType, Device, InferenceBackend, ModelType
+from euroeval.finetuning import finetune_single_iteration, get_training_args
 from euroeval.tasks import SPEED
 
 
-@pytest.mark.parametrize("fail_first_train", [False, True])
-def test_public_benchmark_releases_encoder_weights(
+@pytest.mark.parametrize(
+    ("supported", "checkpointing_kwargs"),
+    [(True, None), (True, {"debug": True}), (False, None)],
+)
+def test_finetuning_checkpointing_preserves_training(
+    benchmark_config: BenchmarkConfig,
     dataset_config: DatasetConfig,
     model_config: ModelConfig,
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    fail_first_train: bool,
+    supported: bool,
+    checkpointing_kwargs: dict[str, object] | None,
 ) -> None:
-    """Release earlier real weights across repetitions and an optional OOM retry.
+    """Recompute activations without changing dropout training or unsupported models.
 
     Args:
-        dataset_config: Classification dataset configuration.
-        model_config: Model configuration fixture.
-        monkeypatch: Dependency replacement fixture.
-        tmp_path: Isolated cache and result directory.
-        fail_first_train: Whether to exercise batch-size reduction after OOM.
+        benchmark_config: Benchmark settings to specialise for CPU training.
+        dataset_config: Classification metric configuration.
+        model_config: Model cache configuration.
+        tmp_path: Isolated training outputs.
+        supported: Whether the model advertises checkpointing support.
+        checkpointing_kwargs: Optional caller-provided checkpointing options.
     """
-    factory = EncoderFactory(fail_first_train=fail_first_train)
+    baseline = TinyEncoder(trainer_class=Trainer)
+    candidate = TinyEncoder(trainer_class=Trainer)
+    candidate.module.load_state_dict(state_dict=baseline.module.state_dict())
+    baseline.module.supports_gradient_checkpointing = False
+    candidate.module.supports_gradient_checkpointing = supported
+    initial = {
+        name: parameter.detach().clone()
+        for name, parameter in baseline.module.named_parameters()
+    }
     dataset = Dataset.from_dict(
         {
             "input_ids": [[2, 1, 0, 0], [1, 2, 0, 0]],
@@ -58,42 +74,70 @@ def test_public_benchmark_releases_encoder_weights(
     splits = DatasetDict(
         {name: dataset for name in ["train", "val", "test", "original_test"]}
     )
-    monkeypatch.setattr("euroeval.benchmarker.load_model", factory)
-    monkeypatch.setattr("euroeval.finetuning.load_model", factory)
-    monkeypatch.setattr("euroeval.benchmarker.load_data", lambda **kwargs: [splits] * 2)
-    benchmarker = local_benchmarker(
-        dataset_config=dataset_config,
-        model_config=model_config,
-        monkeypatch=monkeypatch,
-        tmp_path=tmp_path,
+    config = replace(benchmark_config, device=torch.device("cpu"), progress_bar=False)
+    forward_counts = []
+    rng_states = []
+    losses = []
+    for index, encoder in enumerate([baseline, candidate]):
+        calls = []
+
+        def observe_forward(module: torch.nn.Module, args: tuple[object, ...]) -> None:
+            """Observe train-time feed-forward work through a public torch hook.
+
+            Args:
+                module: The observed intermediate feed-forward projection.
+                args: Inputs that are deliberately not retained.
+            """
+            if module.training:
+                calls.append(None)
+
+        layer = next(
+            module
+            for module in encoder.module.modules()
+            if isinstance(module, torch.nn.Linear)
+            and module.out_features == encoder.module.config.intermediate_size
+        )
+        handle = layer.register_forward_pre_hook(hook=observe_forward)
+        training_config = replace(
+            model_config, model_cache_dir=str(tmp_path / str(index))
+        )
+        arguments = get_training_args(
+            benchmark_config=config,
+            model_config=training_config,
+            iteration_idx=0,
+            dtype=DataType.FP32,
+            batch_size=2,
+        )
+        arguments.gradient_checkpointing_kwargs = checkpointing_kwargs
+        arguments.warmup_steps = 0
+        scores = finetune_single_iteration(
+            model=t.cast(BenchmarkModule, encoder),
+            dataset=splits,
+            training_args=arguments,
+            model_config=training_config,
+            dataset_config=dataset_config,
+            benchmark_config=config,
+        )
+        handle.remove()
+        forward_counts.append(len(calls))
+        rng_states.append(torch.get_rng_state())
+        losses.append(scores["test_loss"])
+
+    assert forward_counts[0] > 0
+    if supported:
+        assert forward_counts[1] > forward_counts[0]
+    else:
+        assert forward_counts[1] == forward_counts[0]
+    assert any(
+        not torch.equal(initial[name], parameter)
+        for name, parameter in baseline.module.named_parameters()
     )
-
-    results = benchmarker.benchmark(model=model_config.model_id)
-
-    assert len(results) == 1
-    result = results[0]
-    assert (
-        result.num_model_parameters,
-        result.max_sequence_length,
-        result.vocabulary_size,
-    ) == factory.metadata
-    assert result.generative_type is None
-    assert not result.generative
-    raw_scores = result.results["raw"]
-    assert isinstance(raw_scores, list)
-    assert len(raw_scores) == 2
-    for scores in raw_scores:
-        mcc = scores["test_mcc"]
-        macro_f1 = scores["test_macro_f1"]
-        assert isinstance(mcc, float)
-        assert isinstance(macro_f1, float)
-        assert -1 <= mcc <= 1
-        assert 0 <= macro_f1 <= 1
-    assert len(factory.training_weights) == len(factory.initial_weights)
-    for initial, trained in zip(
-        factory.initial_weights, factory.training_weights, strict=True
+    for actual, expected in zip(
+        candidate.module.parameters(), baseline.module.parameters(), strict=True
     ):
-        torch.testing.assert_close(actual=trained, expected=initial)
+        torch.testing.assert_close(actual=actual, expected=expected)
+    torch.testing.assert_close(actual=rng_states[1], expected=rng_states[0])
+    assert losses[1] == pytest.approx(losses[0])
 
 
 class TinyEncoder:
@@ -183,6 +227,72 @@ class TinyEncoder:
             The tokenised datasets.
         """
         return datasets
+
+
+@pytest.mark.parametrize("fail_first_train", [False, True])
+def test_public_benchmark_releases_encoder_weights(
+    dataset_config: DatasetConfig,
+    model_config: ModelConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fail_first_train: bool,
+) -> None:
+    """Release earlier real weights across repetitions and an optional OOM retry.
+
+    Args:
+        dataset_config: Classification dataset configuration.
+        model_config: Model configuration fixture.
+        monkeypatch: Dependency replacement fixture.
+        tmp_path: Isolated cache and result directory.
+        fail_first_train: Whether to exercise batch-size reduction after OOM.
+    """
+    factory = EncoderFactory(fail_first_train=fail_first_train)
+    dataset = Dataset.from_dict(
+        {
+            "input_ids": [[2, 1, 0, 0], [1, 2, 0, 0]],
+            "attention_mask": [[1, 1, 0, 0], [1, 1, 0, 0]],
+            "labels": [0, 1],
+        }
+    )
+    splits = DatasetDict(
+        {name: dataset for name in ["train", "val", "test", "original_test"]}
+    )
+    monkeypatch.setattr("euroeval.benchmarker.load_model", factory)
+    monkeypatch.setattr("euroeval.finetuning.load_model", factory)
+    monkeypatch.setattr("euroeval.benchmarker.load_data", lambda **kwargs: [splits] * 2)
+    benchmarker = local_benchmarker(
+        dataset_config=dataset_config,
+        model_config=model_config,
+        monkeypatch=monkeypatch,
+        tmp_path=tmp_path,
+    )
+
+    results = benchmarker.benchmark(model=model_config.model_id)
+
+    assert len(results) == 1
+    result = results[0]
+    assert (
+        result.num_model_parameters,
+        result.max_sequence_length,
+        result.vocabulary_size,
+    ) == factory.metadata
+    assert result.generative_type is None
+    assert not result.generative
+    raw_scores = result.results["raw"]
+    assert isinstance(raw_scores, list)
+    assert len(raw_scores) == 2
+    for scores in raw_scores:
+        mcc = scores["test_mcc"]
+        macro_f1 = scores["test_macro_f1"]
+        assert isinstance(mcc, float)
+        assert isinstance(macro_f1, float)
+        assert -1 <= mcc <= 1
+        assert 0 <= macro_f1 <= 1
+    assert len(factory.training_weights) == len(factory.initial_weights)
+    for initial, trained in zip(
+        factory.initial_weights, factory.training_weights, strict=True
+    ):
+        torch.testing.assert_close(actual=trained, expected=initial)
 
 
 class EncoderFactory:

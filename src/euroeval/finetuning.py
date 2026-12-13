@@ -1,6 +1,7 @@
 """Functions related to the finetuning of models."""
 
 import collections.abc as c
+import json
 import logging
 import sys
 import typing as t
@@ -219,8 +220,20 @@ def finetune_single_iteration(
             dtype_override=dtype_override,
         )
 
+    pytorch_module = model.get_pytorch_module()
+    if getattr(pytorch_module, "supports_gradient_checkpointing", False):
+        training_args.gradient_checkpointing = True
+        checkpointing_kwargs = training_args.gradient_checkpointing_kwargs
+        if isinstance(checkpointing_kwargs, str):
+            checkpointing_kwargs = json.loads(checkpointing_kwargs)
+        training_args.gradient_checkpointing_kwargs = {
+            "use_reentrant": False,
+            "preserve_rng_state": True,
+            **(checkpointing_kwargs or {}),
+        }
+
     trainer = model.trainer_class(
-        model=model.get_pytorch_module(),
+        model=pytorch_module,
         processing_class=model.get_tokeniser(),
         args=training_args,
         train_dataset=dataset["train"],
