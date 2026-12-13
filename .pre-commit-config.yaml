@@ -53,15 +53,19 @@ repos:
   hooks:
   -   id: nbstripout
 
-- repo: local
+- repo: https://github.com/syv-ai/slopo-pre-commit
+  rev: v0.1.0
   hooks:
   -   id: slopo
-      name: Slopo semantic duplicate detection
-      entry: uv run python src/scripts/run_slopo_check.py
-      language: system
-      pass_filenames: false
-      require_serial: true
+      args:
+        - --embedding
+        - http://localhost:8080/v1
+        - jina-code-embeddings-0.5b
+        - "896"
       files: ^(src/|slopo\.conf\.yaml$|\.slopo/slopo\.ignore\.txt$)
+
+- repo: local
+  hooks:
   -   id: ty-check
       name: ty (type checking)
       entry: uv run ty check

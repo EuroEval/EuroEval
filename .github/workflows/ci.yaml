@@ -44,6 +44,7 @@ jobs:
           SKIP: slopo
 
   slopo:
+    timeout-minutes: 30
     if: github.event_name == 'push' || github.event.pull_request.draft == false
     permissions:
       contents: read
@@ -56,9 +57,6 @@ jobs:
         with:
           enable-cache: true
           python-version: "3.12"
-
-      - name: Install Slopo dependencies
-        run: uv sync --no-dev
 
       - name: Cache Jina GGUF model
         uses: actions/cache@v4
@@ -81,7 +79,7 @@ jobs:
             --embedding -m /models/jina-code-embeddings-0.5b-IQ4_XS.gguf \
             --port 8080 --ctx-size 32768 --pooling last
           for attempt in $(seq 1 60); do
-            if curl --fail --silent http://localhost:8080/v1/models; then
+            if curl --fail --silent --max-time 2 http://localhost:8080/health; then
               exit 0
             fi
             sleep 2
@@ -90,14 +88,17 @@ jobs:
           exit 1
 
       - name: Run Slopo pre-commit hook
-        run: uv run pre-commit run slopo --all-files
+        run: uvx pre-commit run slopo --all-files
 
       - name: Preserve Slopo report on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: slopo-report
-          path: .slopo-check-*/report/
+          path: |
+            .slopo/check-*/report/
+            .slopo-check-*/report/
+          include-hidden-files: true
           if-no-files-found: ignore
 
   pytest-linux:
