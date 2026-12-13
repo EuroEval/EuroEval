@@ -696,7 +696,6 @@ def align_model_and_tokeniser(
     return model, tokeniser
 
 
-@cache_arguments()
 def _adjust_vocab_size(
     model: "PreTrainedModel", tokeniser: Tokeniser, raise_errors: bool
 ) -> None:
@@ -731,7 +730,6 @@ def _adjust_vocab_size(
         model.resize_token_embeddings(new_num_tokens=tokeniser.vocab_size + 1)
 
 
-@cache_arguments()
 def _find_valid_model_max_length(
     model: "PreTrainedModel",
     tokeniser: Tokeniser,
