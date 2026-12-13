@@ -219,8 +219,17 @@ def finetune_single_iteration(
             dtype_override=dtype_override,
         )
 
+    pytorch_module = model.get_pytorch_module()
+    if getattr(pytorch_module, "supports_gradient_checkpointing", False):
+        training_args.gradient_checkpointing = True
+        if training_args.gradient_checkpointing_kwargs is None:
+            training_args.gradient_checkpointing_kwargs = {
+                "use_reentrant": False,
+                "preserve_rng_state": True,
+            }
+
     trainer = model.trainer_class(
-        model=model.get_pytorch_module(),
+        model=pytorch_module,
         processing_class=model.get_tokeniser(),
         args=training_args,
         train_dataset=dataset["train"],

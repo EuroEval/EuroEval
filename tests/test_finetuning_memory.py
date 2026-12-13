@@ -31,7 +31,7 @@ from euroeval.tasks import SPEED
 
 
 @pytest.mark.parametrize("fail_first_train", [False, True])
-def test_public_benchmark_releases_encoder_weights(
+def test_public_benchmark_releases_encoder_weights_and_enables_checkpointing(
     dataset_config: DatasetConfig,
     model_config: ModelConfig,
     monkeypatch: pytest.MonkeyPatch,
@@ -89,6 +89,8 @@ def test_public_benchmark_releases_encoder_weights(
         assert isinstance(macro_f1, float)
         assert -1 <= mcc <= 1
         assert 0 <= macro_f1 <= 1
+    assert len(factory.checkpointing_states) >= 2
+    assert all(factory.checkpointing_states)
     assert len(factory.training_weights) == len(factory.initial_weights)
     for initial, trained in zip(
         factory.initial_weights, factory.training_weights, strict=True
@@ -199,6 +201,7 @@ class EncoderFactory:
         self.modules: list[weakref.ReferenceType[BertForSequenceClassification]] = []
         self.initial_weights: list[torch.Tensor] = []
         self.training_weights: list[torch.Tensor] = []
+        self.checkpointing_states: list[bool] = []
         self.metadata: tuple[int, int, int] | None = None
 
     def __call__(self, **kwargs: object) -> TinyEncoder:
@@ -246,6 +249,7 @@ class EncoderFactory:
                 factory.training_weights.append(
                     next(self.model.parameters()).detach().clone()
                 )
+                factory.checkpointing_states.append(self.args.gradient_checkpointing)
                 if factory.fail_first_train:
                     factory.fail_first_train = False
                     raise torch.OutOfMemoryError("CUDA out of memory")
