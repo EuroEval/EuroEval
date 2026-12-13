@@ -55,6 +55,13 @@ repos:
 
 - repo: local
   hooks:
+  -   id: slopo
+      name: Slopo semantic duplicate detection
+      entry: uv run python src/scripts/run_slopo_check.py
+      language: system
+      pass_filenames: false
+      require_serial: true
+      files: ^(src/|slopo\.conf\.yaml$|\.slopo/slopo\.ignore\.txt$)
   -   id: ty-check
       name: ty (type checking)
       entry: uv run ty check
