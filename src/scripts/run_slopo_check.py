@@ -5,6 +5,9 @@ import os
 import re
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import yaml
@@ -42,6 +45,7 @@ def run_slopo_check(root: Path | None = None) -> int:
     config_path = repository / "slopo.conf.yaml"
 
     try:
+        _wait_for_embedding_server()
         config = yaml.safe_load(config_path.read_text())
         config["source_dir"] = str((repository / config["source_dir"]).resolve())
         if config.get("ignore_file"):
@@ -63,6 +67,7 @@ def run_slopo_check(root: Path | None = None) -> int:
         isolated_config.write_text(yaml.safe_dump(config))
         environment = os.environ.copy()
         environment["LITELLM_DROP_PARAMS"] = "true"
+        environment["OPENAI_API_KEY"] = "sk-no-key-required"
 
         for stage in ("index", "embed"):
             if (
@@ -187,6 +192,27 @@ def _run_stage(
         )
         return None
     return output
+
+
+def _wait_for_embedding_server() -> None:
+    """Require the configured local llama.cpp embedding server to be ready.
+
+    Raises:
+        OSError: If the server does not become ready within ten seconds.
+    """
+    endpoint = "http://localhost:8080/v1/models"
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(endpoint, timeout=1):
+                return
+        except (OSError, urllib.error.URLError):
+            time.sleep(0.5)
+    raise OSError(
+        "Embedding server unavailable at http://localhost:8080. Start llama-server "
+        "with --embedding, the configured Jina GGUF model, --ctx-size 32768, "
+        "and --pooling last."
+    )
 
 
 if __name__ == "__main__":
