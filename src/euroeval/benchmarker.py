@@ -1313,6 +1313,15 @@ class Benchmarker:
                     num_total_benchmarks=num_total_benchmarks,
                 )
 
+                result_model_metadata = None
+                if not model_config.model_type.uses_generation_pipeline:
+                    result_model_metadata = (
+                        model.num_params,
+                        model.model_max_length,
+                        model.vocab_size,
+                        model.generative_type,
+                    )
+
                 if dataset_config.task == SPEED:
                     scores = benchmark_speed(
                         model=model, benchmark_config=benchmark_config
@@ -1339,8 +1348,10 @@ class Benchmarker:
                             benchmark_config=benchmark_config,
                         )
                     else:
+                        model_holder = [model]
+                        model = None
                         scores = finetune(
-                            model=model,
+                            model=model_holder.pop(),
                             datasets=prepared_datasets,
                             model_config=model_config,
                             dataset_config=dataset_config,
@@ -1382,9 +1393,21 @@ class Benchmarker:
                     languages=[language.code for language in dataset_config.languages],
                     model=model_id_to_be_stored,
                     results=results,
-                    num_model_parameters=model.num_params,
-                    max_sequence_length=model.model_max_length,
-                    vocabulary_size=model.vocab_size,
+                    num_model_parameters=(
+                        result_model_metadata[0]
+                        if result_model_metadata is not None
+                        else model.num_params
+                    ),
+                    max_sequence_length=(
+                        result_model_metadata[1]
+                        if result_model_metadata is not None
+                        else model.model_max_length
+                    ),
+                    vocabulary_size=(
+                        result_model_metadata[2]
+                        if result_model_metadata is not None
+                        else model.vocab_size
+                    ),
                     merge=model_config.merge,
                     generative=model_config.model_type == ModelType.GENERATIVE,
                     model_type=model_config.model_type.value,
@@ -1393,9 +1416,14 @@ class Benchmarker:
                     open=metadata.get("open"),
                     trained_from_scratch=metadata.get("trained_from_scratch"),
                     generative_type=(
-                        model.generative_type.value
-                        if model.generative_type is not None
-                        else None
+                        result_model_metadata[3].value
+                        if result_model_metadata is not None
+                        and result_model_metadata[3] is not None
+                        else (
+                            model.generative_type.value
+                            if model.generative_type is not None
+                            else None
+                        )
                     ),
                     few_shot=few_shot,
                     validation_split=validation_split,
