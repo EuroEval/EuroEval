@@ -340,6 +340,13 @@ A huge thank you to all the contributors who have helped make this project a suc
         alt="Contributor avatar for ZiyanZhuang"
     />
 </a>
+<a href="https://github.com/sarankumar1325">
+    <img
+        src="https://avatars.githubusercontent.com/u/120080287"
+        width=50
+        alt="Contributor avatar for sarankumar1325"
+    />
+</a>
 
 ### Contribute to EuroEval
 
