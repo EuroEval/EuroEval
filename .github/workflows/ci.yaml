@@ -68,7 +68,7 @@ jobs:
         id: slopo-cache
         uses: actions/cache/restore@v5
         with:
-          path: .slopo/check-32bd472d02f6/slopo.db*
+          path: .slopo/check-*/slopo.db*
           key: slopo-db-v1-linux-${{ hashFiles('slopo.conf.yaml', '.pre-commit-config.yaml') }}-${{ github.sha }}
           restore-keys: |
             slopo-db-v1-linux-${{ hashFiles('slopo.conf.yaml', '.pre-commit-config.yaml') }}-
@@ -103,7 +103,7 @@ jobs:
         timeout-minutes: 80
         run: |
           set -o pipefail
-          docker logs --follow llama-server > llama-server.log 2>&1 &
+          docker logs --follow llama-server > >(tee llama-server.log) 2>&1 &
           log_tail_pid=$!
           trap 'kill "$log_tail_pid" 2>/dev/null || true; wait "$log_tail_pid" 2>/dev/null || true' EXIT
           uvx pre-commit run slopo --all-files
@@ -112,22 +112,31 @@ jobs:
         id: slopo-db
         if: always() && !cancelled()
         run: |
-          database=.slopo/check-32bd472d02f6/slopo.db
-          if [ ! -f "$database" ]; then
-            echo "valid=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if ! python -c 'import sqlite3, sys; connection = sqlite3.connect(sys.argv[1]); result = connection.execute("PRAGMA quick_check").fetchone()[0]; connection.close(); sys.exit(0 if result == "ok" else 1)' "$database"; then
-            echo "valid=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "valid=true" >> "$GITHUB_OUTPUT"
+          python - <<'PY'
+          import os
+          import sqlite3
+          from pathlib import Path
+
+          databases = list(Path(".slopo").glob("check-*/slopo.db"))
+          valid = bool(databases)
+          for database in databases:
+              try:
+                  connection = sqlite3.connect(database=database)
+                  try:
+                      valid = valid and connection.execute("PRAGMA quick_check").fetchall() == [("ok",)]
+                  finally:
+                      connection.close()
+              except sqlite3.Error:
+                  valid = False
+          with Path(os.environ["GITHUB_OUTPUT"]).open(mode="a") as output:
+              print(f"valid={str(valid).lower()}", file=output)
+          PY
 
       - name: Save Slopo database
         if: always() && !cancelled() && steps.slopo-db.outputs.valid == 'true' && steps.slopo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
-          path: .slopo/check-32bd472d02f6/slopo.db*
+          path: .slopo/check-*/slopo.db*
           key: slopo-db-v1-linux-${{ hashFiles('slopo.conf.yaml', '.pre-commit-config.yaml') }}-${{ github.sha }}
 
       - name: Preserve Slopo diagnostics on failure
