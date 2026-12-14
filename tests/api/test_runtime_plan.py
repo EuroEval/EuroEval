@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import typing as t
@@ -230,6 +231,8 @@ async def runtime_worker(
             return httpx.Response(200, json={"private": True})
         if request.url.path.startswith("/buckets/EuroEval/results/resolve/"):
             record = canonical.get(request.url.path.rsplit("/", 1)[1])
+            if callable(record):
+                return t.cast(t.Callable[[], httpx.Response], record)()
             if isinstance(record, httpx.Response):
                 return record
             if record is not None:
@@ -471,6 +474,89 @@ async def test_legacy_latvian_test_split_upload_requires_and_obeys_runtime_plan(
     no_canary = await worker.post("finalise")
     assert no_canary.status_code == 422, no_canary.text
     assert not any(path.startswith("volunteer/manifests/") for path in worker.uploads)
+
+
+@pytest.mark.anyio
+async def test_overlapping_finalisations_preserve_winning_outcomes_and_manifest(
+    runtime_worker: RuntimeWorker, native_redis_client: Redis
+) -> None:
+    """Reject competing initial claims without replacing a completed submission.
+
+    Args:
+        runtime_worker: Authenticated public worker and evidence providers.
+        native_redis_client: Disposable authoritative receipt store.
+    """
+    worker = runtime_worker
+    worker.lease["contamination_canary"] = {"status": "not_required"}
+    assert await save_lease(redis=native_redis_client, lease=worker.lease)
+    registered = await worker.post(
+        "plan", applicable_identity_suffixes=[LATVIAN, OTHER]
+    )
+    assert registered.status_code == 200, registered.text
+    uploaded = await worker.post("result", **worker.upload_fields(LATVIAN))
+    assert uploaded.status_code == 201, uploaded.text
+    validating = asyncio.Event()
+    resume = asyncio.Event()
+
+    class PausedCoverage(httpx.AsyncByteStream):
+        """Delay the first canonical lookup before any receipt has been persisted."""
+
+        async def __aiter__(self) -> t.AsyncIterator[bytes]:
+            """Wait for the competing route before completing the evidence response.
+
+            Yields:
+                Canonical scored evidence bytes.
+            """
+            if not validating.is_set():
+                validating.set()
+                await resume.wait()
+            raw = t.cast(str, worker.upload_fields(LATVIAN)["record_json"])
+            worker.canonical["sentiment-lv__test__zeroshot.json"] = json.loads(raw)
+            yield raw.encode()
+
+    def paused_response() -> httpx.Response:
+        """Provide independent canonical reads while delaying only the first.
+
+        Returns:
+            Fresh streaming canonical response.
+        """
+        return httpx.Response(200, stream=PausedCoverage())
+
+    worker.canonical["sentiment-lv__test__zeroshot.json"] = paused_response
+    outcomes = [{"identity_suffix": OTHER, "reason": "No usable labels"}]
+    competing = [{"identity_suffix": OTHER, "reason": "Different failure"}]
+    first = asyncio.create_task(worker.post("finalise", invalid_benchmarks=outcomes))
+    try:
+        await asyncio.wait_for(validating.wait(), timeout=10)
+        assert (
+            await native_redis_client.get("euroeval:worker:finalisation:runtime-lease")
+            is None
+        )
+        overlap = await worker.post("finalise", invalid_benchmarks=competing)
+    finally:
+        resume.set()
+        finished = await asyncio.wait_for(first, timeout=10)
+    assert finished.status_code == 200, finished.text
+    assert overlap.status_code in {409, 503}, overlap.text
+    manifest_path = finished.json()["manifest_path"]
+    original_manifest = worker.uploads[manifest_path]
+    original_receipt = await native_redis_client.get(
+        "euroeval:worker:finalisation:runtime-lease"
+    )
+    assert original_receipt is not None
+    assert json.loads(original_receipt)["status"] == "ready"
+    assert json.loads(original_receipt)["invalid_benchmarks"] == outcomes
+    assert json.loads(original_manifest)["invalid_benchmarks"] == outcomes
+    rejected = await worker.post("finalise", invalid_benchmarks=competing)
+    assert rejected.status_code == 409, rejected.text
+    retried = await worker.post("finalise", invalid_benchmarks=outcomes)
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["status"] == "already_finalised"
+    assert worker.uploads[manifest_path] == original_manifest
+    assert (
+        await native_redis_client.get("euroeval:worker:finalisation:runtime-lease")
+        == original_receipt
+    )
 
 
 @pytest.mark.anyio
