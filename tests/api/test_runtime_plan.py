@@ -18,7 +18,7 @@ from euroeval_api.dependencies import PROTOCOL_VERSION
 from euroeval_api.github import GithubIssue
 from euroeval_api.leases import Lease
 from euroeval_api.markers import replace_volunteer_marker, sign_volunteer_marker
-from euroeval_api.state import put_lease
+from euroeval_api.state import put_lease, save_lease
 
 LATVIAN = '["sentiment-lv",false,false]'
 OTHER = '["reading-lv",true,null]'
@@ -230,6 +230,8 @@ async def runtime_worker(
             return httpx.Response(200, json={"private": True})
         if request.url.path.startswith("/buckets/EuroEval/results/resolve/"):
             record = canonical.get(request.url.path.rsplit("/", 1)[1])
+            if isinstance(record, httpx.Response):
+                return record
             if record is not None:
                 return httpx.Response(200, json=record)
         return httpx.Response(404)
@@ -279,6 +281,164 @@ async def test_finalise_requires_exact_runtime_completeness(
     assert uploaded.status_code == 201, uploaded.text
     incomplete = await worker.post("finalise")
     assert incomplete.status_code == 409, incomplete.text
+    assert not any(path.startswith("volunteer/manifests/") for path in worker.uploads)
+
+
+@pytest.mark.anyio
+async def test_invalid_outcomes_are_frozen_without_becoming_coverage(
+    runtime_worker: RuntimeWorker,
+    native_redis_client: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep failure claims across upload retries without looking them up as evidence.
+
+    Args:
+        runtime_worker: Authenticated public worker and evidence providers.
+        native_redis_client: Disposable authoritative progress store.
+        monkeypatch: Isolated official staging upload failure.
+    """
+    worker = runtime_worker
+    worker.lease["contamination_canary"] = {"status": "not_required"}
+    assert await save_lease(redis=native_redis_client, lease=worker.lease)
+    covered_suffix = '["covered-lv",false,false]'
+    registered = await worker.post(
+        "plan", applicable_identity_suffixes=[LATVIAN, OTHER, covered_suffix]
+    )
+    assert registered.status_code == 200, registered.text
+    uploaded = await worker.post("result", **worker.upload_fields(LATVIAN))
+    assert uploaded.status_code == 201, uploaded.text
+    worker.canonical["covered-lv__test__zeroshot.json"] = json.loads(
+        t.cast(str, worker.upload_fields(covered_suffix)["record_json"])
+    )
+    worker.canonical["reading-lv__val__none.json"] = httpx.Response(503)
+    outcomes = [{"identity_suffix": OTHER, "reason": "No usable labels"}]
+    original_upload = HfApi.batch_bucket_files
+
+    def fail_upload(api: HfApi, bucket_id: str, add: list[tuple[bytes, str]]) -> None:
+        """Model an unavailable staging write.
+
+        Args:
+            api: Official SDK adapter.
+            bucket_id: Target private bucket.
+            add: Exact bytes and object paths.
+
+        Raises:
+            OSError: While the staging provider is unavailable.
+        """
+        raise OSError("staging unavailable")
+
+    monkeypatch.setattr(HfApi, "batch_bucket_files", fail_upload)
+    interrupted = await worker.post("finalise", invalid_benchmarks=outcomes)
+    assert interrupted.status_code == 502, interrupted.text
+    conflict = await worker.post("finalise", invalid_benchmarks=[])
+    assert conflict.status_code == 409, conflict.text
+    monkeypatch.setattr(HfApi, "batch_bucket_files", original_upload)
+    finished = await worker.post("finalise")
+    assert finished.status_code == 200, finished.text
+    manifest_path = finished.json()["manifest_path"]
+    original_manifest = worker.uploads[manifest_path]
+    manifest = json.loads(original_manifest)
+    assert manifest["invalid_benchmarks"] == outcomes
+    assert manifest["canonical_covered_identity_suffixes"] == [covered_suffix]
+    assert set(manifest["matched_identity_suffixes"]) == {
+        LATVIAN,
+        OTHER,
+        covered_suffix,
+    }
+    assert len(manifest["results"]) == 1
+    assert manifest["reused_results"] == []
+    assert manifest["automated_checks"]["result_count"] == 1
+    for fields, expected in (
+        ({}, 200),
+        ({"invalid_benchmarks": outcomes}, 200),
+        ({"invalid_benchmarks": []}, 409),
+        (
+            {"invalid_benchmarks": [{"identity_suffix": OTHER, "reason": "Changed"}]},
+            409,
+        ),
+    ):
+        retried = await worker.post("finalise", **fields)
+        assert retried.status_code == expected, retried.text
+        assert worker.uploads[manifest_path] == original_manifest
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("upload_result", [False, True])
+async def test_invalid_outcomes_do_not_replace_results_or_required_canaries(
+    runtime_worker: RuntimeWorker, upload_result: bool
+) -> None:
+    """Failure claims cannot create failure-only submissions or waive canaries.
+
+    Args:
+        runtime_worker: Authenticated public worker with a required canary.
+        upload_result: Whether a real ordinary score exists without its canary.
+    """
+    worker = runtime_worker
+    registered = await worker.post(
+        "plan", applicable_identity_suffixes=[LATVIAN, OTHER]
+    )
+    assert registered.status_code == 200, registered.text
+    if upload_result:
+        uploaded = await worker.post("result", **worker.upload_fields(LATVIAN))
+        assert uploaded.status_code == 201, uploaded.text
+    outcomes = [
+        {"identity_suffix": suffix, "reason": "No score"}
+        for suffix in ([OTHER] if upload_result else [LATVIAN, OTHER])
+    ]
+    rejected = await worker.post("finalise", invalid_benchmarks=outcomes)
+    assert rejected.status_code == (422 if upload_result else 409), rejected.text
+    assert not any(path.startswith("volunteer/manifests/") for path in worker.uploads)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "outcomes",
+    [
+        None,
+        {},
+        [{"identity_suffix": OTHER, "reason": ""}],
+        [{"identity_suffix": OTHER, "reason": "x" * 513}],
+        [{"identity_suffix": OTHER, "reason": "failed", "score": 0}],
+        [{"identity_suffix": '["reading-lv",1,null]', "reason": "failed"}],
+        [{"identity_suffix": '["reading-lv", true, null]', "reason": "failed"}],
+        [
+            {
+                "identity_suffix": '["contamination-canary-lv",null,null]',
+                "reason": "failed",
+            }
+        ],
+        [
+            {
+                "identity_suffix": '["contamination-detection",null,null]',
+                "reason": "failed",
+            }
+        ],
+        [{"identity_suffix": '["outside",null,null]', "reason": "failed"}],
+        [{"identity_suffix": LATVIAN, "reason": "failed"}],
+        [
+            {"identity_suffix": OTHER, "reason": "failed"},
+            {"identity_suffix": OTHER, "reason": "failed again"},
+        ],
+    ],
+)
+async def test_invalid_outcomes_reject_malformed_or_conflicting_claims(
+    runtime_worker: RuntimeWorker, outcomes: object
+) -> None:
+    """Reject invalid claims before staging a manifest.
+
+    Args:
+        runtime_worker: Authenticated public worker and evidence providers.
+        outcomes: Malformed, nonordinary, duplicated or scored failure claims.
+    """
+    worker = runtime_worker
+    registered = await worker.post(
+        "plan", applicable_identity_suffixes=[LATVIAN, OTHER]
+    )
+    assert registered.status_code == 200, registered.text
+    uploaded = await worker.post("result", **worker.upload_fields(LATVIAN))
+    assert uploaded.status_code == 201, uploaded.text
+    rejected = await worker.post("finalise", invalid_benchmarks=outcomes)
+    assert rejected.status_code == 422, rejected.text
     assert not any(path.startswith("volunteer/manifests/") for path in worker.uploads)
 
 
