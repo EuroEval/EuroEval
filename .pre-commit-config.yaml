@@ -53,6 +53,17 @@ repos:
   hooks:
   -   id: nbstripout
 
+- repo: https://github.com/syv-ai/slopo-pre-commit
+  rev: v0.9.1
+  hooks:
+  -   id: slopo
+      args:
+        - --embedding
+        - http://localhost:8080/v1
+        - jina-code-embeddings-0.5b
+        - "896"
+      files: ^(src/|slopo\.conf\.yaml$|\.slopo/slopo\.ignore\.txt$)
+
 - repo: local
   hooks:
   -   id: ty-check
