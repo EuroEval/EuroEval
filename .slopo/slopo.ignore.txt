@@ -1,8 +1,9 @@
 # Slopo ignore list — reviewed duplicate clusters.
 #
-# Regenerate after refactors:
-#   uv run slopo index && uv run slopo embed && uv run slopo analyze
-#   uv run python .slopo/gen_ignore.py  # merges new clusters into this file
+# Review after refactors or Slopo upgrades:
+#   uv run pre-commit run slopo --all-files
+# Legacy hashes remain for direct Slopo 0.5.1 usage. Slopo 0.9.1 migrations cite
+# the previously reviewed cluster covering every reported source range.
 #
 # Format (one hash per line, files listed after #):
 #   <hash>  # path/to/file1.py, path/to/file2.py, ...
@@ -22,30 +23,46 @@
 6609369cd351
 3e79da8a89ef  # scripts/dataset_creation/create_foblimp_pairwise_linguistic_acceptability.py, scripts/dataset_creation/create_foblimp_translation_preferences.py; canonical union-find helper in standalone recipes
 897f0ed8b886  # scripts/dataset_creation/create_fquad.py, scripts/dataset_creation/create_squad.py
+c4eae7261137  # Slopo 0.9.1 migration of 897f0ed8b886; scripts/dataset_creation/create_cinexio.py, scripts/dataset_creation/create_cross_domain_uk_reviews.py, scripts/dataset_creation/create_greek_sa.py, scripts/dataset_creation/create_husst.py, scripts/dataset_creation/create_lt_emotions.py, scripts/dataset_creation/create_mms.py, scripts/dataset_creation/create_rosent.py, scripts/dataset_creation/create_sentinews.py
 d2ed204d79d0  # scripts/dataset_creation/create_hasoc.py, scripts/dataset_creation/create_sarcasm_humor.py
 94bd5869b3e6  # scripts/dataset_creation/create_norne.py
 bb1c8fac3486  # scripts/dataset_creation/create_germeval.py
+58539bdfdc71  # Slopo 0.9.1 migration of bb1c8fac3486; scripts/dataset_creation/create_danish_citizen_tests.py, scripts/dataset_creation/create_nor_common_sense_qa.py, scripts/dataset_creation/create_nrk_quiz_qa.py
 2034ca6b4c55  # scripts/dataset_creation/create_wikiann.py
+7491ce51941f  # Slopo 0.9.1 migration of 2034ca6b4c55; scripts/dataset_creation/create_icelandic_error_corpus.py, scripts/dataset_creation/create_scala.py
 fe1159692eb9  # scripts/dataset_creation/create_norec.py
+911225baf553  # Slopo 0.9.1 migration of fe1159692eb9; scripts/dataset_creation/create_be_wsc.py, scripts/dataset_creation/create_hun_sum.py, scripts/dataset_creation/create_rosent.py
 595a1a8b5e76  # scripts/dataset_creation/create_lap.pdf
 f1273ec02072  # scripts/dataset_creation/create_angora.py
+e5e718d4cf73  # Slopo 0.9.1 migration of f1273ec02072; scripts/dataset_creation/create_arc.py, scripts/dataset_creation/create_arc_is.py, scripts/dataset_creation/create_be_wsc.py, scripts/dataset_creation/create_belebele.py, scripts/dataset_creation/create_copa_lv.py, scripts/dataset_creation/create_danske_talemaader_old.py, scripts/dataset_creation/create_exam_et.py, scripts/dataset_creation/create_global_mmlu.py, scripts/dataset_creation/create_goldenswag.py, scripts/dataset_creation/create_greek_mmlu.py, scripts/dataset_creation/create_hellaswag.py, scripts/dataset_creation/create_hellaswag_cs.py, scripts/dataset_creation/create_hellaswag_fi.py, scripts/dataset_creation/create_include.py, scripts/dataset_creation/create_life_in_the_uk.py, scripts/dataset_creation/create_llmzszl.py, scripts/dataset_creation/create_lt_history.py, scripts/dataset_creation/create_mmlu.py, scripts/dataset_creation/create_mmlu_et.py, scripts/dataset_creation/create_mmlu_hr.py, scripts/dataset_creation/create_mmlu_lv.py, scripts/dataset_creation/create_mmlu_pro.py, scripts/dataset_creation/create_nor_common_sense_qa.py, scripts/dataset_creation/create_nrk_quiz_qa.py, scripts/dataset_creation/create_winogrande.py, scripts/dataset_creation/create_winogrande_is.py
 3cd32f482119  # scripts/dataset_creation/create_dutchnet.py
 754d96c4216f  # scripts/dataset_creation/create_no_europarl.py
+e21ecde6afc8  # Slopo 0.9.1 migration of 754d96c4216f; scripts/dataset_creation/create_cinexio.py, scripts/dataset_creation/create_exams_bg.py
 65264116169f  # scripts/dataset_creation/create_en_europarl.py
+a9376ab79a4d  # Slopo 0.9.1 migration of 65264116169f; scripts/dataset_creation/create_greek_wikipedia.py, scripts/dataset_creation/create_latvian_lsm_summary.py, scripts/dataset_creation/create_lithuanian_lrytas_summarization.py, scripts/dataset_creation/create_lr_sum.py
 0b29c45678c8  # scripts/dataset_creation/create_german_europarl.py
 015134de99f9  # scripts/dataset_creation/create_hate_speech.py
+74e359f214d1  # Slopo 0.9.1 migration of 015134de99f9; scripts/dataset_creation/create_exams_bg.py, scripts/dataset_creation/create_guia_cat.py, scripts/dataset_creation/create_hun_sum.py, scripts/dataset_creation/create_ronec.py, scripts/dataset_creation/create_sumo_ro.py
 b5aa9cfb98ac  # scripts/dataset_creation/create_nld_europarl.py
+08be9a2fd754  # Slopo 0.9.1 migration of b5aa9cfb98ac; scripts/dataset_creation/create_be_wsc.py, scripts/dataset_creation/create_hun_sum.py, scripts/dataset_creation/create_rosent.py
 3f08c0953dc2  # scripts/dataset_creation/create_swe_europarl.py
+6594008d8d5b  # Slopo 0.9.1 migration of 3f08c0953dc2; scripts/dataset_creation/create_global_mmlu.py, scripts/dataset_creation/create_include.py
 818252123316  # scripts/dataset_creation/create_spa_europarl.py, scripts/dataset_creation/create_dan_europarl.py
 8ff2bbe71a18  # scripts/dataset_creation/create_hellaswag.py
+2ebe750b84e9  # Slopo 0.9.1 migration of 8ff2bbe71a18; scripts/dataset_creation/create_global_mmlu.py, scripts/dataset_creation/create_include.py
 739752b77ef1  # scripts/dataset_creation/create_logiqa.py
+0f4c768efc58  # Slopo 0.9.1 migration of 739752b77ef1; scripts/dataset_creation/create_besls.py, scripts/dataset_creation/create_cinexio.py, scripts/dataset_creation/create_cs_gec.py, scripts/dataset_creation/create_latvian_twitter_sentiment.py, scripts/dataset_creation/create_nordial.py
 3abf4b282463  # scripts/dataset_creation/create_dynamic_superglue.py
+87403237ffec  # Slopo 0.9.1 migration of 3abf4b282463; scripts/dataset_creation/create_icelandic_qa.py, scripts/dataset_creation/create_norglm_multiqa.py
 d008f8ed6c93  # scripts/dataset_creation/create_gsm8k.py
+d00bceb72b54  # Slopo 0.9.1 migration of d008f8ed6c93; scripts/dataset_creation/create_global_mmlu.py, scripts/dataset_creation/create_include.py
 78d31b36ee0a  # scripts/dataset_creation/create_arc.py
 4899b96e6cfd  # scripts/dataset_creation/create_piqa.py
 d81eb68f2948  # scripts/dataset_creation/create_copa.py
 a653617439bf  # scripts/dataset_creation/create_wic.py
+bb74673227ee  # Slopo 0.9.1 migration of a653617439bf; scripts/dataset_creation/create_bg_ner_bsnlp.py, scripts/dataset_creation/create_ronec.py
 b21ad08cd2de  # scripts/dataset_creation/create_belacola.py, scripts/dataset_creation/create_bewic.py
+779470e9e86a  # Slopo 0.9.1 migration of b21ad08cd2de; scripts/dataset_creation/create_belacola.py, scripts/dataset_creation/create_bewic.py
 2cb2bc995f08  # scripts/dataset_creation/create_belacola.py, scripts/dataset_creation/create_bewic.py
 2289bf101c6b  # scripts/dataset_creation/create_belacola.py, scripts/dataset_creation/create_bewic.py
 4c57aef481fb  # scripts/dataset_creation/create_boolq.py
@@ -56,14 +73,19 @@ d37d12a12202  # scripts/dataset_creation/create_commitmentbank.py
 ac81abca3ab6  # scripts/dataset_creation/create_qnli.py
 97384c51d04e  # scripts/dataset_creation/create_mnli.py
 608baeb94734  # scripts/dataset_creation/create_qqp.py
+82933884b7b9  # Slopo 0.9.1 migration of 608baeb94734; scripts/dataset_creation/create_wic.py, scripts/dataset_creation/create_wicita.py
 40191ae9ba83  # scripts/dataset_creation/create_sst2.py
 4af81a865fac  # scripts/dataset_creation/create_icelandic_knowledge.py, scripts/dataset_creation/create_swedish_facts.py, ...
 4d5548b3212c  # scripts/dataset_creation/create_cinexio.py, scripts/dataset_creation/create_lt_emotions.py, scripts/dataset_creation/create_rosent.py
 025661b0f86d  # scripts/dataset_creation/create_icelandic_error_corpus.py, scripts/dataset_creation/create_scala.py
 1e3fabb1f2f9  # scripts/dataset_creation/create_berte_wd.py, scripts/dataset_creation/create_reviews3.py, scripts/dataset_creation/create_sk_quad.py, scripts/dataset_creation/create_sklep_nli.py, scripts/dataset_creation/create_sklep_rte.py, scripts/dataset_creation/create_wikigoldsk.py
+a6cffa12f978  # Slopo 0.9.1 migration of 1e3fabb1f2f9; scripts/dataset_creation/create_berte_wd.py, scripts/dataset_creation/create_sklep_nli.py
+92b2e27ecf08  # Slopo 0.9.1 migration of 1e3fabb1f2f9; scripts/dataset_creation/create_reviews3.py, scripts/dataset_creation/create_sk_quad.py, scripts/dataset_creation/create_sklep_rte.py, scripts/dataset_creation/create_wikigoldsk.py
 775ce05823fa  # scripts/dataset_creation/create_fquad.py, scripts/dataset_creation/create_germanquad.py, scripts/dataset_creation/create_icelandic_knowledge.py, scripts/dataset_creation/create_norquad.py, scripts/dataset_creation/create_nqii.py, scripts/dataset_creation/create_poquad.py, scripts/dataset_creation/create_scandiqa.py, scripts/dataset_creation/create_squad_it.py, scripts/dataset_creation/create_squad_nl.py, scripts/dataset_creation/create_squad_nl_old.py, scripts/dataset_creation/create_squad.py
 c32b34485e48  # scripts/dataset_creation/create_bg_ner_bsnlp.py, scripts/dataset_creation/create_conll_en.py, scripts/dataset_creation/create_conll_es.py, scripts/dataset_creation/create_conll_nl.py, scripts/dataset_creation/create_germeval.py, scripts/dataset_creation/create_kpwr_ner.py, scripts/dataset_creation/create_ner_uk.py, scripts/dataset_creation/create_poner.py, scripts/dataset_creation/create_szeged_ner.py, scripts/dataset_creation/create_turku_ner_fi.py
 c65bd343eeac  # scripts/dataset_creation/create_icelandic_knowledge.py, scripts/dataset_creation/create_idioms_no.py, scripts/dataset_creation/create_multiloko.py, scripts/dataset_creation/create_multinrc.py, scripts/dataset_creation/create_swedish_facts.py
+64c5cafc7046  # Slopo 0.9.1 migration of c65bd343eeac; scripts/dataset_creation/create_icelandic_knowledge.py, scripts/dataset_creation/create_multinrc.py, scripts/dataset_creation/create_swedish_facts.py
+40a532c15d8f  # Slopo 0.9.1 migration of c65bd343eeac; scripts/dataset_creation/create_icelandic_knowledge.py, scripts/dataset_creation/create_multinrc.py, scripts/dataset_creation/create_swedish_facts.py
 d32d3549fd4b  # scripts/dataset_creation/create_sklep_nli.py, scripts/dataset_creation/create_sklep_rte.py
 
 
@@ -71,9 +93,13 @@ d32d3549fd4b  # scripts/dataset_creation/create_sklep_nli.py, scripts/dataset_cr
 # Only dataset-specific loaders, processors, split names and output schemas remain.
 
 54f648e768ca  # CoNLL mains configure prepare_ner_dataset and create_and_upload_dataset
+5c8b7d4c7b86  # Slopo 0.9.1 migration of 54f648e768ca; scripts/dataset_creation/create_conll_en.py, scripts/dataset_creation/create_conll_es.py, scripts/dataset_creation/create_conll_nl.py
 9091145736f0  # SQuAD/NorQuAD mains configure prepare_squad_dataset and create_and_upload_dataset
+fc9ad0632506  # Slopo 0.9.1 migration of 9091145736f0; scripts/dataset_creation/create_norquad.py, scripts/dataset_creation/create_squad.py, scripts/dataset_creation/create_squad_it.py, scripts/dataset_creation/create_squad_nl.py, scripts/dataset_creation/create_squad_nl_old.py
 db160e93f952  # BelaCoLA/BeWiC/BeRTE-WD mains pass dataset-specific loader and processor callbacks
+0645ba7f484c  # Slopo 0.9.1 migration of db160e93f952; scripts/dataset_creation/create_belacola.py, scripts/dataset_creation/create_bewic.py
 dfb7516dc775  # ltzGLUE mains configure build_split_dataset; loaders, splits and columns differ
+17d326b49b29  # Slopo 0.9.1 migration of dfb7516dc775; scripts/dataset_creation/create_ltzglue_hc.py, scripts/dataset_creation/create_ltzglue_id.py, scripts/dataset_creation/create_ltzglue_ner.py, scripts/dataset_creation/create_ltzglue_rte.py, scripts/dataset_creation/create_ltzglue_sa.py, scripts/dataset_creation/create_ltzglue_tc.py
 
 
 # ---------- Post-refactor wrappers: cannot merge without breaking class interfaces ----------
@@ -114,30 +140,40 @@ cc81362e6f91
 
 a5b39f81a788  # leaderboards/github_api.py, euroeval_api/github.py; sync and async issue-update adapters
 b713c609e1b1  # euroeval_api/finalise.py, euroeval_api/promotion.py; small flow-local JSON encoders
+8686d1466361  # Slopo 0.9.1 migration of b713c609e1b1; euroeval_api/finalise.py, euroeval_api/promotion.py
 e242718e00d5  # leaderboards/queue_parsing.py, euroeval_api/markers.py; tolerant queue parsing vs strict API validation
 
 
 # ---------- Operational marker predicates: separate queue contexts share one invariant ----------
 
 c98734bad7f2  # scripts/process_evaluation_queue.py, leaderboards/queue_markers.py
+9881bfea8cc6  # Slopo 0.9.1 migration of c98734bad7f2; leaderboards/queue_markers.py, scripts/process_evaluation_queue.py
 
 
 # ---------- HF operations: create and check flows intentionally share diagnostics ----------
 
 e255621381ee  # scripts/volunteer_worker_operations.py
+7c2a94fc0342  # Slopo 0.9.1 migration of e255621381ee; scripts/volunteer_worker_operations.py
 
 
 # ---------- Private canary: runtime and experiment scripts keep separate trust boundaries ----------
 
 3df6fb3513fe  # euroeval/canary_evidence.py, euroeval_api/canary.py; typed runtime evidence vs untrusted API payload validation
 ed74fe79644a  # euroeval/private_canary.py, scripts/canary/run_private_canary_exposure.py
+b6809fceccd2  # Slopo 0.9.1 migration of ed74fe79644a; euroeval/private_canary.py, scripts/canary/run_private_canary_exposure.py
 3e2c8c92650a  # euroeval/private_canary.py, scripts/canary/run_private_canary_exposure.py
+dc69e288c814  # Slopo 0.9.1 migration of 3e2c8c92650a; euroeval/private_canary.py, scripts/canary/run_private_canary_exposure.py
 4972c0f7101c  # euroeval/private_canary.py, scripts/canary/run_private_canary_exposure.py
 2233900f6e94  # euroeval/canary_evidence.py, euroeval_worker/types.py
+7965e83708dc  # Slopo 0.9.1 migration of 2233900f6e94; euroeval/canary_evidence.py, euroeval_worker/types.py
 2ecdf2ce4534  # euroeval/private_canary.py, scripts/canary/run_private_canary_exposure.py
+3a6b43451899  # Slopo 0.9.1 migration of 2ecdf2ce4534; euroeval/private_canary.py, scripts/canary/run_private_canary_exposure.py
 2ecc52a710c4  # euroeval/benchmark_modules backend interface wrappers
 350ac6421952  # scripts/canary atomic JSON writers
 0fab7ac216e4  # scripts/canary staged output validation phases
+b2a2a03698c7  # Slopo 0.9.1 migration of 0fab7ac216e4; scripts/canary/run_private_canary_exposure.py
+69035c74b03d  # Slopo 0.9.1 migration of 0fab7ac216e4; scripts/canary/run_private_canary_exposure.py
+4dca092d67d8  # Slopo 0.9.1 migration of 0fab7ac216e4; scripts/canary/run_private_canary_exposure.py
 3f38679ad63b  # euroeval/benchmark_modules prepare_dataset helper wrappers (incl. zero-shot classifier)
 b80c76a4c146  # hf/vllm model_exists: parallel checks, intentionally separate
 
@@ -147,6 +183,7 @@ b80c76a4c146  # hf/vllm model_exists: parallel checks, intentionally separate
 494325a47945  # euroeval/benchmark_modules label-extraction interface wrappers; shared helper owns logic
 97bf6f1a7030  # euroeval/benchmark_modules label-extraction interface wrappers; shared helper owns logic
 8296d291f455  # euroeval/benchmark_modules dataset-preparation wrappers; backend options differ, helper owns logic
+b9a7afb6907d  # Slopo 0.9.1 migration of 8296d291f455; euroeval/benchmark_modules/dummy.py, euroeval/benchmark_modules/litellm.py, euroeval/benchmark_modules/vllm.py
 cb672719781f  # euroeval/benchmark_modules/zero_shot_classifier.py, euroeval/benchmark_modules/kev.py; backend-specific raw-text preservation and validation
 
 
