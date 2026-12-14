@@ -837,7 +837,8 @@ class Benchmarker:
                         continue
                     if (
                         isinstance(output_or_err, InvalidBenchmark)
-                        and on_invalid_benchmark
+                        and on_invalid_benchmark is not None
+                        and not isinstance(output_or_err.__cause__, HuggingFaceHubDown)
                     ):
                         on_invalid_benchmark(
                             planned_identities[(shot_mode, dataset_config.name)],
@@ -1502,8 +1503,10 @@ class Benchmarker:
                 f"Failed to benchmark model {model_config.model_id!r} on dataset "
                 f"{dataset_config.name!r} after {num_attempts} attempts."
             )
-            if benchmark_config.raise_errors and hub_error is not None:
-                raise error from hub_error
+            if hub_error is not None:
+                if benchmark_config.raise_errors:
+                    raise error from hub_error
+                error.__cause__ = hub_error
             return error
 
     def _build_benchmark_config(self, **params) -> "BenchmarkConfig":
