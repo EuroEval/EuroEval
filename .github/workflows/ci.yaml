@@ -58,8 +58,9 @@ jobs:
           enable-cache: true
           python-version: "3.12"
 
-      - name: Cache Jina GGUF model
-        uses: actions/cache@v4
+      - name: Restore Jina GGUF model
+        id: jina-cache
+        uses: actions/cache/restore@v5
         with:
           path: .cache/jina
           key: jina-code-embeddings-0.5b-IQ4_XS-v1
@@ -74,11 +75,21 @@ jobs:
             slopo-db-v1-linux-${{ hashFiles('slopo.conf.yaml', '.pre-commit-config.yaml') }}-
 
       - name: Download Jina GGUF model
+        if: steps.jina-cache.outputs.cache-hit != 'true'
+        env:
+          HF_TOKEN: ${{ secrets.HUGGINGFACE_API_KEY }}
         run: |
           uvx --from huggingface-hub hf download \
             jinaai/jina-code-embeddings-0.5b-GGUF \
             jina-code-embeddings-0.5b-IQ4_XS.gguf \
             --local-dir .cache/jina
+
+      - name: Save Jina GGUF model
+        if: steps.jina-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: .cache/jina
+          key: jina-code-embeddings-0.5b-IQ4_XS-v1
 
       - name: Start llama.cpp embedding server
         run: |
