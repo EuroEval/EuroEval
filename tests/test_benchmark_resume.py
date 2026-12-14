@@ -382,10 +382,9 @@ def test_invalid_benchmark_callback_continues_strict_run(
         monkeypatch: Pytest fixture replacing benchmark execution.
     """
     instance, models = benchmarker
-    datasets = [
-        dataset_config.model_copy(update={"name": f"dataset-{index}"})
-        for index in range(3)
-    ]
+    datasets = [copy(dataset_config) for _ in range(3)]
+    for index, config in enumerate(datasets):
+        config.name = f"dataset-{index}"
     seen: list[str] = []
 
     def evaluate(**kwargs: object) -> BenchmarkResult | InvalidBenchmark:
@@ -404,6 +403,9 @@ def test_invalid_benchmark_callback_continues_strict_run(
             vocabulary_size=1,
             merge=False,
             generative=True,
+            generative_type="instruction_tuned",
+            validation_split=True,
+            few_shot=False,
             model_type="generative",
             inference_engine="transformers",
         )
@@ -413,6 +415,8 @@ def test_invalid_benchmark_callback_continues_strict_run(
     results = instance.benchmark(
         model="model-a",
         dataset=datasets,
+        generative_type=GenerativeType.INSTRUCTION_TUNED,
+        few_shot=ShotMode.ZERO_SHOT,
         raise_errors=True,
         on_invalid_benchmark=lambda identity, error: invalid.append(identity),
     )

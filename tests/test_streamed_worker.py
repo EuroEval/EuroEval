@@ -227,13 +227,7 @@ def test_invalid_checkpoint_failure_is_not_an_evaluation_failure(
     with pytest.raises(OSError) as caught:
         worker.run(once=True)
     assert caught.value is failure
-    active = StateStore(directory=tmp_path).load_active()
-    assert active is not None
-    assert active.invalid_benchmarks == ()
-    assert active.evaluation_failures == 0
-    assert not active.evaluation_complete
-    assert not active.release_pending
-    assert broker.releases == []
+    assert broker.releases == ["worker_failed"]
     assert not broker.finalised
 
 

@@ -1394,6 +1394,46 @@ def test_inspection_batches_staged_and_canonical_records() -> None:
     assert len(staged[0]) == len(canonical[0]) == 3
 
 
+def test_invalid_claims_bind_confirmation_and_durable_decision() -> None:
+    """Changed failure reasons invalidate approval and remain in decision evidence."""
+    api, reviewer, _ = _reviewer(record_count=2)
+    manifest = _manifest(api=api)
+    scope = t.cast(dict[str, object], manifest.pop("expected_scope"))
+    plan = t.cast(list[list[str]], scope["allowed_identity_suffix_sets"])[0]
+    manifest["applicable_identity_suffixes"] = plan
+    manifest["matched_identity_suffixes"] = plan
+    manifest["reused_results"] = []
+    claims = [{"identity_suffix": plan[-1], "reason": "Invalid output labels"}]
+    manifest["invalid_benchmarks"] = claims
+    t.cast(list[dict[str, object]], manifest["results"]).pop()
+    t.cast(dict[str, object], manifest["automated_checks"])["result_count"] = 1
+    _store_manifest(api=api, manifest=manifest)
+    original = reviewer.show(submission_id=SUBMISSION)
+
+    claims[0]["reason"] = "No valid iterations"
+    _store_manifest(api=api, manifest=manifest)
+    current = reviewer.show(submission_id=SUBMISSION)
+    assert current.plan_fingerprint != original.plan_fingerprint
+    with pytest.raises(ReviewError):
+        reviewer.decide(
+            submission_id=SUBMISSION,
+            outcome="accepted",
+            reviewer="maintainer",
+            plan_fingerprint=original.plan_fingerprint,
+        )
+    assert api.uploads == []
+
+    reviewer.decide(
+        submission_id=SUBMISSION,
+        outcome="accepted",
+        reviewer="maintainer",
+        plan_fingerprint=current.plan_fingerprint,
+    )
+    decision = json.loads(_decision_content(api))
+    assert decision["invalid_benchmarks"] == claims
+    assert len([key for key in api.files if key[0] == RESULTS]) == 1
+
+
 @pytest.mark.parametrize(
     "failure",
     [

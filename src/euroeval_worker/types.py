@@ -41,6 +41,9 @@ def invalid_benchmark_outcome_from_dict(value: object) -> InvalidBenchmarkOutcom
     suffix = value["identity_suffix"]
     reason = value["reason"]
     parse_identity_suffixes([suffix])
+    dataset = json.loads(suffix)[0]
+    if dataset == "contamination-canary" or dataset.startswith("contamination-canary-"):
+        raise ValueError("invalid benchmark outcome cannot replace a canary")
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 512:
         raise ValueError("invalid benchmark outcome reason is invalid")
     return InvalidBenchmarkOutcome(identity_suffix=suffix, reason=reason)
@@ -53,6 +56,12 @@ def validate_plan_accounting(
     invalid: t.Sequence[str],
 ) -> None:
     """Require scored, reused and invalid identities to partition the runtime plan.
+
+    Args:
+        plan: Frozen ordinary runtime identities.
+        scored: Identities with validated scores.
+        reused: Identities with freshly verified reusable coverage.
+        invalid: Identities with explicit terminal failure claims.
 
     Raises:
         ValueError: If the identities do not form an exact, duplicate-free partition.

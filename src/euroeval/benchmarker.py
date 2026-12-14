@@ -543,6 +543,9 @@ class Benchmarker:
                 If both `task` and `dataset` are specified.
             InvalidModel:
                 If a model cannot be loaded and error raising is enabled.
+            InvalidBenchmark:
+                If a benchmark fails without a terminal-outcome callback, or its
+                failure represents an infrastructure outage.
         """
         if task is not None and dataset is not None:
             raise ValueError("Only one of `task` and `dataset` can be specified.")
@@ -840,6 +843,8 @@ class Benchmarker:
                             planned_identities[(shot_mode, dataset_config.name)],
                             output_or_err,
                         )
+                        model_errored += 1
+                        continue
                     model_finished, model_skipped, model_errored, should_break = (
                         self._handle_benchmark_result(
                             result_or_error=output_or_err,

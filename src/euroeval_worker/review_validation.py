@@ -232,6 +232,7 @@ def validate_manifest(manifest: JsonObject, store: BucketStore) -> ReviewReport:
         euroeval_version=euroeval_version,
         provenance=provenance,
         expected_identities=expected,
+        invalid_benchmarks=invalid_outcomes,
         records=records,
         canonical_observations=(),
         plan_fingerprint="",

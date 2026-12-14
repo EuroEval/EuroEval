@@ -156,6 +156,20 @@ async def _deliver(
                 if item["status"] in {"submitted", "accepted"}
             }
             remaining = len(set(selected) - finished)
+            receipt = await state.redis_get_json(
+                redis=redis, key=f"euroeval:worker:finalisation:{lease['lease_id']}"
+            )
+            invalid = (
+                receipt.get("invalid_benchmarks", [])
+                if isinstance(receipt, dict)
+                else []
+            )
+            if invalid:
+                return (
+                    f"I've finished this model for {name}, with "
+                    f"{len(invalid)} terminal invalid evaluations reported for review. "
+                    f"There are {remaining} languages to go now."
+                )
             return (
                 f"I've now evaluated this model for {name}. "
                 f"There are {remaining} languages to go now."

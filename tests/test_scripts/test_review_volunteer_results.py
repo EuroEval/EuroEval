@@ -18,6 +18,7 @@ from euroeval_worker.review_models import (
     ReviewReport,
     ValidatedRecord,
 )
+from euroeval_worker.types import InvalidBenchmarkOutcome
 from leaderboards import score_extraction
 from src.scripts import collect_evaluation_results, review_volunteer_results
 
@@ -362,6 +363,27 @@ def test_muted_status_colours_and_opt_out(monkeypatch: pytest.MonkeyPatch) -> No
         assert "\x1b[" not in stream.getvalue()
     finally:
         root.removeHandler(handler)
+
+
+def test_normal_review_discloses_terminal_invalid_claims(
+    report: ReviewReport, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Normal review exposes missing scores and their worker-reported reason.
+
+    Args:
+        report: Validated review evidence.
+        caplog: Captured user-facing log output.
+    """
+    outcome = InvalidBenchmarkOutcome(
+        identity_suffix='["valeu-no",false,false]', reason="No valid iterations"
+    )
+    report = dataclasses.replace(report, invalid_benchmarks=(outcome,))
+    caplog.set_level("INFO")
+    review_volunteer_results.render_model_review(reports=[report])
+    assert "1/2 dataset results" in caplog.text
+    assert "1 terminal invalid benchmark" in caplog.text
+    assert outcome.identity_suffix in caplog.text
+    assert outcome.reason in caplog.text
 
 
 @pytest.mark.parametrize("change", ["version", "score", "metadata", "raw"])

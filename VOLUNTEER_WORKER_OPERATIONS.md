@@ -351,10 +351,22 @@ without a plan receive `426 worker_update_required` before result acceptance or
 finalisation and require an updated worker. Release labels are provenance, not runtime
 attestation or plan selection keys.
 
-Completeness is checked against the frozen runtime plan and verified canonical
-coverage, not an independently maintained dataset list. Ownership, revision, language,
-record identity, canary and immutable-byte validation remain required. See
-[ADR 0010](docs/adr/0010-volunteer-runtime-plans.md) for the trust boundary.
+Completeness is checked against the frozen runtime plan, verified canonical coverage
+and explicit per-identity `invalid_benchmarks` failure claims. A terminal ordinary
+`InvalidBenchmark` is checkpointed and not retried within that lease; remaining
+datasets continue. Claims contain a canonical identity suffix and a bounded diagnostic
+reason. They are not scores, independent execution evidence or reusable coverage.
+Review shows failures and binds them to approval confirmation and immutable decisions.
+Ordinary scored results and required canaries remain mandatory. Ownership, revision,
+language, record identity and immutable-byte validation remain required. See
+[ADR 0010](docs/adr/0010-volunteer-runtime-plans.md) and
+[ADR 0013](docs/adr/0013-volunteer-invalid-benchmark-outcomes.md).
+
+Deploy compatible broker and review tooling before promoting a worker that reports
+invalid outcomes. Older brokers or review tools reject incomplete result coverage;
+do not strip failure claims or alter the frozen plan to bypass that failure. Missing
+`invalid_benchmarks` remains compatible with historical submissions and state. No
+worker release or production deployment is authorised by this protocol change.
 
 This change authorises no production deployment. Coordinate API, worker image and
 review-tool rollout separately with explicit production approval; account for active
