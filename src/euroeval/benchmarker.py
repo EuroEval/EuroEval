@@ -377,6 +377,8 @@ class Benchmarker:
         ]
         | None = None,
         on_result: c.Callable[[BenchmarkResult], None] | None = None,
+        on_invalid_benchmark: c.Callable[[ResultIdentity, InvalidBenchmark], None]
+        | None = None,
     ) -> c.Sequence[BenchmarkResult]:
         """Benchmarks models on datasets.
 
@@ -462,6 +464,9 @@ class Benchmarker:
                 propagate and stop the benchmark after model resource cleanup.
                 The hook may return additional completed identities to skip before
                 evaluation; returning None leaves completion unchanged.
+            on_invalid_benchmark (optional):
+                Called for an InvalidBenchmark outcome with its planned identity and
+                exception. If supplied, invalid outcomes do not stop strict runs.
             on_result (optional):
                 User-supplied hook called immediately after each new evaluation
                 completes. Receives its ``BenchmarkResult``, including its
@@ -816,6 +821,15 @@ class Benchmarker:
                         ),
                         num_total_benchmarks=len(pending_benchmarks),
                     )
+                    if (
+                        isinstance(output_or_err, InvalidBenchmark)
+                        and on_invalid_benchmark
+                    ):
+                        on_invalid_benchmark(
+                            planned_identities[(shot_mode, dataset_config.name)],
+                            output_or_err,
+                        )
+                        mode_config = replace(mode_config, raise_errors=False)
                     model_finished, model_skipped, model_errored, should_break = (
                         self._handle_benchmark_result(
                             result_or_error=output_or_err,

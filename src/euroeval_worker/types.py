@@ -8,6 +8,64 @@ import typing as t
 PROTOCOL_VERSION = "volunteer-worker/v1"
 
 
+@dataclasses.dataclass(frozen=True)
+class InvalidBenchmarkOutcome:
+    """An explicit claim that one planned evaluation is not benchmarkable."""
+
+    identity_suffix: str
+    reason: str
+
+    def to_dict(self) -> dict[str, str]:
+        """Serialise this outcome for the worker protocol.
+
+        Returns:
+            The JSON-compatible outcome fields.
+        """
+        return {"identity_suffix": self.identity_suffix, "reason": self.reason}
+
+
+def invalid_benchmark_outcome_from_dict(value: object) -> InvalidBenchmarkOutcome:
+    """Decode and validate an explicit invalid benchmark outcome.
+
+    Args:
+        value: JSON-compatible outcome object.
+
+    Returns:
+        The validated outcome.
+
+    Raises:
+        ValueError: If the outcome is malformed or non-canonical.
+    """
+    if not isinstance(value, dict) or set(value) != {"identity_suffix", "reason"}:
+        raise ValueError("invalid benchmark outcome has malformed fields")
+    suffix = value["identity_suffix"]
+    reason = value["reason"]
+    parse_identity_suffixes([suffix])
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 512:
+        raise ValueError("invalid benchmark outcome reason is invalid")
+    return InvalidBenchmarkOutcome(identity_suffix=suffix, reason=reason)
+
+
+def validate_plan_accounting(
+    plan: t.Sequence[str],
+    scored: t.Sequence[str],
+    reused: t.Sequence[str],
+    invalid: t.Sequence[str],
+) -> None:
+    """Require scored, reused and invalid identities to partition the runtime plan.
+
+    Raises:
+        ValueError: If the identities do not form an exact, duplicate-free partition.
+    """
+    planned = set(plan)
+    groups = [list(scored), list(reused), list(invalid)]
+    flattened = [item for group in groups for item in group]
+    if len(planned) != len(plan) or len(set(flattened)) != len(flattened):
+        raise ValueError("plan accounting contains duplicates")
+    if set(flattened) != planned:
+        raise ValueError("plan accounting does not exactly cover the runtime plan")
+
+
 ModelType: t.TypeAlias = t.Literal["encoder", "generative"]
 
 
