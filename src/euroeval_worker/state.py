@@ -10,8 +10,6 @@ import time
 import typing as t
 from pathlib import Path
 
-from leaderboards.result_identity import identity_from_eee_record
-
 from .types import (
     CanaryInstruction,
     EEERecord,
@@ -805,10 +803,9 @@ def _validate_invalid_benchmarks(active: ActiveLease) -> None:
         raise ValueError("invalid benchmark outcome is not in the frozen plan")
     for pending in active.records:
         try:
-            identity = identity_from_eee_record(record=pending.to_record().record)
+            suffix = pending.to_record().identity_suffix
         except (ValueError, TypeError, KeyError):
             continue
-        suffix = json.dumps(identity[1:], ensure_ascii=False, separators=(",", ":"))
         if suffix in suffixes:
             raise ValueError("invalid benchmark outcome overlaps a scored record")
 
