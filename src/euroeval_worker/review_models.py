@@ -9,6 +9,8 @@ from pathlib import Path
 
 from leaderboards.result_identity import ResultIdentity
 
+from .types import InvalidBenchmarkOutcome
+
 JsonObject: t.TypeAlias = dict[str, object]
 BrokerPromoter: t.TypeAlias = t.Callable[
     [int, str, str, str, list[dict[str, str]], str], None
@@ -190,3 +192,4 @@ class ReviewReport:
     plan_fingerprint: str
     warnings: tuple[str, ...]
     checks: tuple[str, ...]
+    invalid_benchmarks: tuple[InvalidBenchmarkOutcome, ...] = ()

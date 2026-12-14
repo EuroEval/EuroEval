@@ -9,6 +9,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Added an optional invalid-benchmark callback so callers can record unscorable planned
+  evaluations while continuing the benchmark run.
 - Added resumable benchmark plan callbacks for broker-covered results.
 - Added Schibsted-sv as an official Swedish summarisation dataset.
 
