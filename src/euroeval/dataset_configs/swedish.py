@@ -231,6 +231,16 @@ SCHIBSTED_SV_CONFIG = DatasetConfig(
     revision="3d49df17aff3468a2d6dc1e753c23699bebb9c3f",
 )
 
+RIKSDAGEN_SUMM_SV_CONFIG = DatasetConfig(
+    name="riksdagen-summ-sv",
+    pretty_name="Riksdagen-Summ-sv",
+    source="naiss-se/riksdagen-summ-sv",
+    task=SUMM,
+    languages=[SWEDISH],
+    unofficial=True,
+    revision="6c03c1d4011b7389965676a4f96f869a5948b118",
+)
+
 SCHIBSTED_SEO_TITLE_SV_CONFIG = DatasetConfig(
     name="svd-seo-title",
     pretty_name="SVD SEO Title",
