@@ -18,7 +18,6 @@ from pathlib import Path
 
 from euroeval.canary_evidence import CANARY_CORPUS_PATH_ENV
 from euroeval.data_models import ResultIdentity
-from leaderboards.result_identity import identity_from_eee_record
 
 from .auth import authenticate
 from .broker import BrokerError, BrokerProtocol, PlanAlreadyCovered
@@ -1185,10 +1184,9 @@ class Worker:
     def _record_identity_suffix(self, record: EEERecord) -> str:
         """Return the compact identity suffix represented by a result record."""
         try:
-            identity = identity_from_eee_record(record=record.record)
+            return record.identity_suffix
         except (ValueError, TypeError, KeyError):
             return ""
-        return json.dumps(identity[1:], ensure_ascii=False, separators=(",", ":"))
 
     def _submit_record(self, credential: str, lease: Lease, record: EEERecord) -> None:
         """Retry one exact result under the bounded transient-error policy.

@@ -181,6 +181,45 @@ class EEERecord:
         return self.digest
 
     @property
+    def identity_suffix(self) -> str:
+        """Extract the compact dataset, split and shot identity from an EEE record.
+
+        Returns:
+            Canonical JSON identity suffix, normalising EEE string flags.
+
+        Raises:
+            ValueError: If model metadata, dataset metadata or flags are malformed.
+        """
+        record = self.record
+        model_info = record.get("model_info")
+        if not isinstance(model_info, dict):
+            raise ValueError("EEE record model metadata is malformed")
+        model_id = model_info.get("id") or model_info.get("name")
+        if not isinstance(model_id, str) or not model_id:
+            raise ValueError("EEE record model identifier is missing or malformed")
+        library = record.get("eval_library")
+        if not isinstance(library, dict):
+            raise ValueError("EEE record evaluation metadata is malformed")
+        details = library.get("additional_details")
+        if not isinstance(details, dict):
+            raise ValueError("EEE record additional details are malformed")
+        dataset = details.get("dataset")
+        if not isinstance(dataset, str) or not dataset:
+            raise ValueError("EEE record dataset is missing or malformed")
+        flags: list[bool | None] = []
+        for key in ("validation_split", "few_shot"):
+            value = details.get(key)
+            if isinstance(value, str):
+                normalised = {"true": True, "false": False, "none": None}
+                if value.lower() not in normalised:
+                    raise ValueError(f"EEE record {key} flag is malformed")
+                value = normalised[value.lower()]
+            if value is not None and not isinstance(value, bool):
+                raise ValueError(f"EEE record {key} flag is malformed")
+            flags.append(value)
+        return json.dumps([dataset, *flags], ensure_ascii=False, separators=(",", ":"))
+
+    @property
     def record(self) -> JsonObject:
         """Decode the record for compatibility with local evaluator callers.
 

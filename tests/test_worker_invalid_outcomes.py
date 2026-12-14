@@ -234,8 +234,9 @@ def test_invalid_outcome_survives_state_updates(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("invalid_first", [False, True])
+@pytest.mark.parametrize("string_flags", [False, True])
 def test_scored_and_invalid_outcomes_cannot_overlap(
-    tmp_path: Path, invalid_first: bool
+    tmp_path: Path, invalid_first: bool, string_flags: bool
 ) -> None:
     """Disallow contradictory accounting regardless of checkpoint order.
 
@@ -244,6 +245,8 @@ def test_scored_and_invalid_outcomes_cannot_overlap(
             Private state directory.
         invalid_first:
             Whether the invalid claim precedes the scored result.
+        string_flags:
+            Whether EEE flags use their emitted string representation.
     """
     record = EEERecord(
         record={
@@ -251,8 +254,8 @@ def test_scored_and_invalid_outcomes_cannot_overlap(
             "eval_library": {
                 "additional_details": {
                     "dataset": "test",
-                    "validation_split": False,
-                    "few_shot": True,
+                    "validation_split": "FaLsE" if string_flags else False,
+                    "few_shot": "TrUe" if string_flags else True,
                 }
             },
         }
