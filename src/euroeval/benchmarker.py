@@ -1725,27 +1725,9 @@ class Benchmarker:
             # are cached in download-only mode.
             pass
         elif model_config.model_type is ModelType.ZERO_SHOT_CLASSIFIER:
-            if model_config.inference_backend is InferenceBackend.KEV:
-                from .benchmark_modules.kev import (  # noqa: PLC0415
-                    resolve_checkpoint_path,
-                )
-
-                resolve_checkpoint_path(
-                    model_id=model_config.model_id,
-                    revision=model_config.revision,
-                    cache_dir=model_config.model_cache_dir,
-                    token=get_hf_token(api_key=benchmark_config.api_key),
-                )
-            else:
-                from .benchmark_modules.zero_shot_classifier import (  # noqa: PLC0415
-                    _resolve_checkpoint_path,
-                )
-
-                _resolve_checkpoint_path(
-                    model_id=model_config.model_id,
-                    cache_dir=model_config.model_cache_dir,
-                    token=get_hf_token(api_key=benchmark_config.api_key),
-                )
+            self._download_model_only(
+                model_config=model_config, benchmark_config=benchmark_config
+            )
         # Skip download if the model is a local path
         elif not Path(model_config.model_id).exists():
             # Check if model is already cached before downloading

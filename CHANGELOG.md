@@ -14,6 +14,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Reuse the shared checkpoint-download path for zero-shot classifiers in download-only
+  benchmarks.
 - Enable RNG-preserving gradient checkpointing automatically for supported finetuning
   models to reduce activation memory.
 - Transfer encoder ownership to finetuning so prior encoder instances can be released
