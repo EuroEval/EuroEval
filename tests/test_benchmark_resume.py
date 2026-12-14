@@ -17,6 +17,7 @@ from euroeval.data_models import (
     ResultIdentity,
 )
 from euroeval.enums import GenerativeType, ModelType, ShotMode
+from euroeval.exceptions import InvalidBenchmark
 from euroeval.tasks import CONTAMINATION_DETECTION
 
 
@@ -365,6 +366,60 @@ def test_hook_errors_propagate_after_model_cleanup(
         else:
             run_benchmark(runner, dataset_config, on_result=callback)
 
+    assert models and all(model.closed for model in models)
+
+
+def test_invalid_benchmark_callback_continues_strict_run(
+    benchmarker: tuple[Benchmarker, list[FakeModel]],
+    dataset_config: DatasetConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Continue to later datasets after an invalid outcome in strict mode.
+
+    Args:
+        benchmarker: Benchmark fixture.
+        dataset_config: Dataset configuration used to create distinct datasets.
+        monkeypatch: Pytest fixture replacing benchmark execution.
+    """
+    instance, models = benchmarker
+    datasets = [
+        dataset_config.model_copy(update={"name": f"dataset-{index}"})
+        for index in range(3)
+    ]
+    seen: list[str] = []
+
+    def evaluate(**kwargs: object) -> BenchmarkResult | InvalidBenchmark:
+        config = cast(DatasetConfig, kwargs["dataset_config"])
+        seen.append(config.name)
+        if config.name == "dataset-1":
+            raise InvalidBenchmark("not supported")
+        return BenchmarkResult(
+            dataset=config.name,
+            task=config.task.name,
+            languages=[language.code for language in config.languages],
+            model="model-a",
+            results={},
+            num_model_parameters=1,
+            max_sequence_length=1,
+            vocabulary_size=1,
+            merge=False,
+            generative=True,
+            model_type="generative",
+            inference_engine="transformers",
+        )
+
+    monkeypatch.setattr(instance, "_benchmark_single", evaluate)
+    invalid: list[ResultIdentity] = []
+    results = instance.benchmark(
+        model="model-a",
+        dataset=datasets,
+        raise_errors=True,
+        on_invalid_benchmark=lambda identity, error: invalid.append(identity),
+    )
+
+    assert seen == ["dataset-0", "dataset-1", "dataset-2"]
+    assert [result.dataset for result in results] == ["dataset-0", "dataset-2"]
+    assert [identity.dataset for identity in invalid] == ["dataset-1"]
     assert models and all(model.closed for model in models)
 
 

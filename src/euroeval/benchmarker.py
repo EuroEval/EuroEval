@@ -811,16 +811,27 @@ class Benchmarker:
                         )
                         model_skipped += 1
                         continue
-                    output_or_err = self._benchmark_single(
-                        model=loaded_model,
-                        model_config=model_config,
-                        dataset_config=dataset_config,
-                        benchmark_config=mode_config,
-                        num_finished_benchmarks=(
-                            model_finished + model_skipped + model_errored
-                        ),
-                        num_total_benchmarks=len(pending_benchmarks),
-                    )
+                    try:
+                        output_or_err = self._benchmark_single(
+                            model=loaded_model,
+                            model_config=model_config,
+                            dataset_config=dataset_config,
+                            benchmark_config=mode_config,
+                            num_finished_benchmarks=(
+                                model_finished + model_skipped + model_errored
+                            ),
+                            num_total_benchmarks=len(pending_benchmarks),
+                        )
+                    except InvalidBenchmark as error:
+                        if on_invalid_benchmark is None or isinstance(
+                            error.__cause__, HuggingFaceHubDown
+                        ):
+                            raise
+                        on_invalid_benchmark(
+                            planned_identities[(shot_mode, dataset_config.name)], error
+                        )
+                        model_errored += 1
+                        continue
                     if (
                         isinstance(output_or_err, InvalidBenchmark)
                         and on_invalid_benchmark
@@ -829,7 +840,6 @@ class Benchmarker:
                             planned_identities[(shot_mode, dataset_config.name)],
                             output_or_err,
                         )
-                        mode_config = replace(mode_config, raise_errors=False)
                     model_finished, model_skipped, model_errored, should_break = (
                         self._handle_benchmark_result(
                             result_or_error=output_or_err,
@@ -1302,6 +1312,7 @@ class Benchmarker:
             except InvalidBenchmark as e:
                 return e
 
+        hub_error: HuggingFaceHubDown | None = None
         for _ in range(num_attempts := 5):
             try:
                 # Set random seeds to enforce reproducibility of the randomly
@@ -1452,7 +1463,8 @@ class Benchmarker:
                 log(f"Results:\n{results}", level=logging.DEBUG)
                 return record
 
-            except HuggingFaceHubDown:
+            except HuggingFaceHubDown as error:
+                hub_error = error
                 wait_time = 30
                 log(
                     f"The Hugging Face Hub seems to be down. Retrying in {wait_time} "
@@ -1481,10 +1493,13 @@ class Benchmarker:
                     raise e
                 return e
         else:
-            return InvalidBenchmark(
+            error = InvalidBenchmark(
                 f"Failed to benchmark model {model_config.model_id!r} on dataset "
                 f"{dataset_config.name!r} after {num_attempts} attempts."
             )
+            if benchmark_config.raise_errors and hub_error is not None:
+                raise error from hub_error
+            return error
 
     def _build_benchmark_config(self, **params) -> "BenchmarkConfig":
         """Build benchmark configuration from parameters.
