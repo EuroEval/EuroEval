@@ -44,7 +44,7 @@ jobs:
           SKIP: slopo
 
   slopo:
-    timeout-minutes: 30
+    timeout-minutes: 90
     if: github.event_name == 'push' || github.event.pull_request.draft == false
     permissions:
       contents: read
@@ -63,6 +63,15 @@ jobs:
         with:
           path: .cache/jina
           key: jina-code-embeddings-0.5b-IQ4_XS-v1
+
+      - name: Restore Slopo database
+        id: slopo-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: .slopo/check-32bd472d02f6/slopo.db*
+          key: slopo-db-v1-linux-${{ hashFiles('slopo.conf.yaml', '.pre-commit-config.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            slopo-db-v1-linux-${{ hashFiles('slopo.conf.yaml', '.pre-commit-config.yaml') }}-
 
       - name: Download Jina GGUF model
         run: |
@@ -91,14 +100,43 @@ jobs:
         run: uvx pre-commit install-hooks
 
       - name: Run Slopo pre-commit hook
-        run: uvx pre-commit run slopo --all-files
+        timeout-minutes: 80
+        run: |
+          set -o pipefail
+          docker logs --follow llama-server > llama-server.log 2>&1 &
+          log_tail_pid=$!
+          trap 'kill "$log_tail_pid" 2>/dev/null || true; wait "$log_tail_pid" 2>/dev/null || true' EXIT
+          uvx pre-commit run slopo --all-files
 
-      - name: Preserve Slopo report on failure
+      - name: Validate Slopo database for caching
+        id: slopo-db
+        if: always() && !cancelled()
+        run: |
+          database=.slopo/check-32bd472d02f6/slopo.db
+          if [ ! -f "$database" ]; then
+            echo "valid=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! python -c 'import sqlite3, sys; connection = sqlite3.connect(sys.argv[1]); result = connection.execute("PRAGMA quick_check").fetchone()[0]; connection.close(); sys.exit(0 if result == "ok" else 1)' "$database"; then
+            echo "valid=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "valid=true" >> "$GITHUB_OUTPUT"
+
+      - name: Save Slopo database
+        if: always() && !cancelled() && steps.slopo-db.outputs.valid == 'true' && steps.slopo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: .slopo/check-32bd472d02f6/slopo.db*
+          key: slopo-db-v1-linux-${{ hashFiles('slopo.conf.yaml', '.pre-commit-config.yaml') }}-${{ github.sha }}
+
+      - name: Preserve Slopo diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: slopo-report
+          name: slopo-diagnostics
           path: |
+            llama-server.log
             .slopo/check-*/report/
             .slopo-check-*/report/
           include-hidden-files: true
