@@ -26,7 +26,7 @@ from .evaluator import EuroEvalEvaluator, Evaluator
 from .hardware import METAL_GPU_UUID, NoGpuError, discover_hardware, select_gpu
 from .safety import SafetyError, check_model_safety
 from .state import ActiveLease, PendingRecord, StateStore
-from .types import Claim, EEERecord, Gpu, HardwareReport, Lease
+from .types import Claim, EEERecord, Gpu, HardwareReport, InvalidBenchmarkOutcome, Lease
 
 logger = logging.getLogger(__name__)
 
@@ -809,6 +809,17 @@ class Worker:
                         name in evaluate_parameters
                         for name in ("on_plan", "on_result", "completed_identities")
                     )
+                    if (
+                        active is not None
+                        and active.invalid_benchmarks
+                        and (
+                            not streamed
+                            or "on_invalid_benchmark" not in evaluate_parameters
+                        )
+                    ):
+                        raise RuntimeError(
+                            "evaluator cannot resume persisted invalid benchmarks"
+                        )
                     if streamed:
 
                         def persist_plan(
@@ -864,6 +875,10 @@ class Worker:
                                 self._record_identity_suffix(item.to_record())
                                 for item in active.records
                             )
+                            completed_identities.update(
+                                item.identity_suffix
+                                for item in active.invalid_benchmarks
+                            )
                         evaluate_kwargs.update(
                             on_plan=persist_plan,
                             on_result=persist_result,
@@ -877,6 +892,27 @@ class Worker:
                         c.Callable[..., list[EEERecord]], self.evaluator.evaluate
                     )
                     callback_error: list[Exception] = []
+                    if "on_invalid_benchmark" in evaluate_parameters:
+
+                        def guarded_invalid_benchmark(
+                            outcome: InvalidBenchmarkOutcome,
+                        ) -> None:
+                            """Checkpoint an invalid outcome without masking failures.
+
+                            Args:
+                                outcome:
+                                    Invalid claim for an identity in the saved plan.
+                            """
+                            try:
+                                self.state.add_invalid_benchmark(outcome=outcome)
+                                heartbeat.check()
+                            except Exception as error:
+                                callback_error.append(error)
+                                raise
+
+                        evaluate_kwargs["on_invalid_benchmark"] = (
+                            guarded_invalid_benchmark
+                        )
                     if streamed:
                         original_plan = evaluate_kwargs["on_plan"]
                         original_result = evaluate_kwargs["on_result"]
@@ -953,15 +989,15 @@ class Worker:
                 heartbeat=heartbeat,
             )
             heartbeat.check()
+            latest = self.state.load_active()
+            if latest is None:
+                raise RuntimeError("active lease disappeared before finalisation")
             submission_id = self._finalise(
                 credential=self._credential,
                 lease_id=lease.lease_id,
-                applicable_identity_suffixes=(
-                    self.state.load_active().applicable_identity_suffixes
-                    if self.state.load_active() is not None
-                    and self.state.load_active().applicable_identity_suffixes
-                    else None
-                ),
+                applicable_identity_suffixes=latest.applicable_identity_suffixes
+                or None,
+                invalid_benchmarks=latest.invalid_benchmarks,
             )
             heartbeat.stop()
             self.state.save_submission_id(submission_id)
@@ -1060,6 +1096,7 @@ class Worker:
         credential: str,
         lease_id: str,
         applicable_identity_suffixes: tuple[str, ...] | None = None,
+        invalid_benchmarks: tuple[InvalidBenchmarkOutcome, ...] = (),
     ) -> str:
         """Finalise once, retrying authentication exactly once if required.
 
@@ -1070,6 +1107,8 @@ class Worker:
                         Lease id.
                     applicable_identity_suffixes:
                         Planned result identities, when known.
+                    invalid_benchmarks:
+                        Persisted invalid claims, never scored evidence.
 
         Returns:
                     The stable broker submission identifier.
@@ -1077,23 +1116,33 @@ class Worker:
         Raises:
                     BrokerError:
                         If finalisation fails.
+                    RuntimeError:
+                        If the client cannot preserve persisted invalid claims.
         """
         del credential
         auth_attempted = False
         while True:
             try:
                 finalise = t.cast(c.Callable[..., str], self.client.finalise)
+                parameters = inspect.signature(finalise).parameters
+                kwargs: dict[str, object] = {
+                    "credential": self._credential,
+                    "lease_id": lease_id,
+                }
                 if (
                     applicable_identity_suffixes is not None
-                    and "applicable_identity_suffixes"
-                    in inspect.signature(finalise).parameters
+                    and "applicable_identity_suffixes" in parameters
                 ):
-                    return finalise(
-                        credential=self._credential,
-                        lease_id=lease_id,
-                        applicable_identity_suffixes=applicable_identity_suffixes,
+                    kwargs["applicable_identity_suffixes"] = (
+                        applicable_identity_suffixes
                     )
-                return finalise(credential=self._credential, lease_id=lease_id)
+                if invalid_benchmarks:
+                    if "invalid_benchmarks" not in parameters:
+                        raise RuntimeError(
+                            "broker cannot finalise persisted invalid benchmarks"
+                        )
+                    kwargs["invalid_benchmarks"] = invalid_benchmarks
+                return finalise(**kwargs)
             except BrokerError as error:
                 if error.status != 401 or auth_attempted:
                     raise
