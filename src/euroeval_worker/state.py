@@ -10,13 +10,17 @@ import time
 import typing as t
 from pathlib import Path
 
+from leaderboards.result_identity import identity_from_eee_record
+
 from .types import (
     CanaryInstruction,
     EEERecord,
+    InvalidBenchmarkOutcome,
     JsonObject,
     Lease,
     ModelEvidence,
     decode_expected_scope,
+    invalid_benchmark_outcome_from_dict,
     parse_identity_suffixes,
 )
 
@@ -210,6 +214,7 @@ class ActiveLease:
     managed_image_digest: str | None = None
     applicable_identity_suffixes: tuple[str, ...] = ()
     evaluation_complete: bool = False
+    invalid_benchmarks: tuple[InvalidBenchmarkOutcome, ...] = ()
 
 
 class StateStore:
@@ -229,20 +234,28 @@ class StateStore:
         self.archive_dir = directory / "archive"
         self._lock = threading.RLock()
 
-    def add_record(self, record: EEERecord) -> None:
-        """Durably append one unique evaluation record.
+    def add_invalid_benchmark(self, outcome: InvalidBenchmarkOutcome) -> None:
+        """Durably checkpoint one invalid outcome in the frozen evaluation plan.
+
+        Malformed, unplanned, duplicate and scored claims fail validation with
+        ``ValueError`` before the durable checkpoint is changed.
+
+        Args:
+            outcome:
+                Invalid outcome with a canonical identity and bounded reason.
 
         Raises:
-            RuntimeError: If there is no active lease.
+            RuntimeError:
+                If there is no active lease.
         """
         with self._lock:
             active = self.load_active()
             if active is None:
-                raise RuntimeError("cannot add a record without an active lease")
-            if any(item.digest == record.digest for item in active.records):
-                return
+                raise RuntimeError(
+                    "cannot add an invalid outcome without an active lease"
+                )
             self._write_active_update(
-                active, records=(*active.records, PendingRecord.from_record(record))
+                active, invalid_benchmarks=(*active.invalid_benchmarks, outcome)
             )
 
     def _write_active_update(self, active: ActiveLease, **changes: object) -> None:
@@ -335,7 +348,13 @@ class StateStore:
                 not isinstance(managed_image_digest, str) or not managed_image_digest
             ):
                 raise ValueError("managed_image_digest is malformed")
-            return ActiveLease(
+            raw_invalid = raw.get("invalid_benchmarks", [])
+            if not isinstance(raw_invalid, list):
+                raise ValueError("invalid_benchmarks is not a list")
+            invalid_benchmarks = tuple(
+                invalid_benchmark_outcome_from_dict(value=item) for item in raw_invalid
+            )
+            active = ActiveLease(
                 lease=lease,
                 records=records,
                 github_login=github_login,
@@ -346,11 +365,30 @@ class StateStore:
                 managed_image_digest=managed_image_digest,
                 applicable_identity_suffixes=tuple(suffixes),
                 evaluation_complete=evaluation_complete,
+                invalid_benchmarks=invalid_benchmarks,
             )
+            _validate_invalid_benchmarks(active=active)
+            return active
         except (OSError, KeyError, TypeError, ValueError) as error:
             raise RuntimeError(
                 f"invalid active worker state: {self.active_path}"
             ) from error
+
+    def add_record(self, record: EEERecord) -> None:
+        """Durably append one unique evaluation record.
+
+        Raises:
+            RuntimeError: If there is no active lease.
+        """
+        with self._lock:
+            active = self.load_active()
+            if active is None:
+                raise RuntimeError("cannot add a record without an active lease")
+            if any(item.digest == record.digest for item in active.records):
+                return
+            self._write_active_update(
+                active, records=(*active.records, PendingRecord.from_record(record))
+            )
 
     def archive_active(self) -> None:
         """Move expired or lost work aside before claiming another lease."""
@@ -463,6 +501,7 @@ class StateStore:
         managed_image_digest: str | None = None,
         applicable_identity_suffixes: tuple[str, ...] | None = None,
         evaluation_complete: bool | None = None,
+        invalid_benchmarks: tuple[InvalidBenchmarkOutcome, ...] | None = None,
     ) -> None:
         """Atomically save a lease before evaluation or submission starts.
 
@@ -487,6 +526,8 @@ class StateStore:
                 Planned result identities; omission preserves existing state.
             evaluation_complete:
                 Whether evaluation is complete; omission preserves existing state.
+            invalid_benchmarks:
+                Invalid outcomes; omission preserves existing state for the same lease.
 
         Raises:
             RuntimeError:
@@ -505,6 +546,8 @@ class StateStore:
                     managed_image_digest = previous.managed_image_digest
                 if applicable_identity_suffixes is None:
                     applicable_identity_suffixes = previous.applicable_identity_suffixes
+                if invalid_benchmarks is None:
+                    invalid_benchmarks = previous.invalid_benchmarks
                 if evaluation_complete is None:
                     evaluation_complete = previous.evaluation_complete
             self._atomic_write(
@@ -521,6 +564,7 @@ class StateStore:
                         managed_image_digest=managed_image_digest,
                         applicable_identity_suffixes=applicable_identity_suffixes or (),
                         evaluation_complete=bool(evaluation_complete),
+                        invalid_benchmarks=invalid_benchmarks or (),
                     )
                 ),
             )
@@ -732,9 +776,41 @@ def _active_dict(active: ActiveLease) -> JsonObject:
     Returns:
             The JSON-compatible active state.
     """
+    _validate_invalid_benchmarks(active=active)
     value = dataclasses.asdict(active)
     value["records"] = list(value["records"])
     return value
+
+
+def _validate_invalid_benchmarks(active: ActiveLease) -> None:
+    """Reject invalid claims outside the plan or overlapping another outcome.
+
+    Args:
+        active:
+            Complete lease state to validate before loading or checkpointing.
+
+    Raises:
+        ValueError:
+            If an invalid claim is malformed, duplicated, unplanned, or scored.
+    """
+    if not active.invalid_benchmarks:
+        return
+    suffixes = []
+    for outcome in active.invalid_benchmarks:
+        validated = invalid_benchmark_outcome_from_dict(value=outcome.to_dict())
+        suffixes.append(validated.identity_suffix)
+    if len(set(suffixes)) != len(suffixes):
+        raise ValueError("invalid benchmark outcomes contain duplicate identities")
+    if not set(suffixes) <= set(active.applicable_identity_suffixes):
+        raise ValueError("invalid benchmark outcome is not in the frozen plan")
+    for pending in active.records:
+        try:
+            identity = identity_from_eee_record(record=pending.to_record().record)
+        except (ValueError, TypeError, KeyError):
+            continue
+        suffix = json.dumps(identity[1:], ensure_ascii=False, separators=(",", ":"))
+        if suffix in suffixes:
+            raise ValueError("invalid benchmark outcome overlaps a scored record")
 
 
 def _pending_from_dict(value: object) -> PendingRecord:
