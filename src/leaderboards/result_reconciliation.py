@@ -24,10 +24,10 @@ from .result_identity import (
 )
 
 
-def _unresolved_conflict(
+def _unresolved_conflict_message(
     *, identity: ResultIdentity, current: dict[str, t.Any], candidate: dict[str, t.Any]
-) -> UnresolvedResultConflictError:
-    """Build the fail-closed error for an unresolved record conflict.
+) -> str:
+    """Describe an unresolved record conflict for fail-closed errors.
 
     Args:
         identity: Shared result identity.
@@ -35,7 +35,7 @@ def _unresolved_conflict(
         candidate: Conflicting contender.
 
     Returns:
-        An error describing differing record fields, or unknown differences.
+        An error message describing differing fields, or unknown differences.
     """
     differences = (
         ", ".join(
@@ -47,9 +47,7 @@ def _unresolved_conflict(
         )
         or "unknown differences"
     )
-    return UnresolvedResultConflictError(
-        f"Unresolved result conflict for {identity}: {differences}"
-    )
+    return f"Unresolved result conflict for {identity}: {differences}"
 
 
 def _validate_choice(
@@ -233,12 +231,14 @@ class _BatchChoices:
             The adapter's decision, to be validated by the comparison that needs it.
 
         Raises:
-            _unresolved_conflict: If no owner-choice adapter is configured.
+            UnresolvedResultConflictError: If there is no owner-choice adapter.
         """
         identity = identity_from_eee_record(current)
         if self._resolver is None:
-            raise _unresolved_conflict(
-                identity=identity, current=current, candidate=candidate
+            raise UnresolvedResultConflictError(
+                _unresolved_conflict_message(
+                    identity=identity, current=current, candidate=candidate
+                )
             )
         if self._resolver is result_conflict_prompt.resolve_result_interactively:
             return result_conflict_prompt.resolve_result_interactively(
@@ -405,7 +405,8 @@ def reconcile_final_winner(
         The selected record and any explicit incoming decision authorising it.
 
     Raises:
-        _unresolved_conflict: If policy requires a choice but none is available.
+        UnresolvedResultConflictError: If policy requires a choice but none is
+            available, or if the resolver returns evidence for a different pair.
     """
     stored = json.loads(source)
     candidate_bytes = serialise(candidate)
@@ -447,8 +448,10 @@ def reconcile_final_winner(
             break
     else:
         if conflict_resolver is None:
-            raise _unresolved_conflict(
-                identity=identity, current=stored, candidate=candidate
+            raise UnresolvedResultConflictError(
+                _unresolved_conflict_message(
+                    identity=identity, current=stored, candidate=candidate
+                )
             )
         decision = conflict_resolver(
             current=stored,

@@ -2210,7 +2210,6 @@ def ranked_model_language_pairs(
             continue
 
         models_in_language = datasets_by_language.get(code, {})
-        # Each affected category remains an independent alternative.
         required_sets = _required_dataset_sets(
             by_task=by_task,
             affected_categories=affected,

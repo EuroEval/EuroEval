@@ -196,3 +196,81 @@ fb8b5ae9a5ab  # zero_shot_classifier.py, typed_choice_classification.py; Laya re
 
 429a471deb5c  # scripts/review_volunteer_results.py, scripts/harvest.py; distinct validated-record and raw-record canary predicates
 3df6fb3513fe  # euroeval/canary_evidence.py, euroeval_api/canary.py; typed runtime evidence vs untrusted API payload validation
+
+
+# ---------- Dataset recipes and split adapters: reviewed Slopo 0.9.1 findings ----------
+
+027f13b43e4b  # Slopo 0.9.1: QA adapters already share prepare_squad_dataset; split mappings, answer modes and NQII limits differ; scripts/dataset_creation/create_nqii.py, scripts/dataset_creation/create_squad.py, scripts/dataset_creation/create_squad_it.py, scripts/dataset_creation/create_squad_nl.py, scripts/dataset_creation/create_squad_nl_old.py
+0357aab76ae6  # Slopo 0.9.1 CI variant: DatasetDict adapters process and cap at different stages; the shared utility only caps supplied splits; scripts/dataset_creation/create_berte_wd.py, scripts/dataset_creation/create_sklep_nli.py, scripts/dataset_creation/dataset_utils.py
+2ca0e7366e45  # Slopo 0.9.1: Two dataset columns use the same tiny nullable hashing callback in a standalone recipe; scripts/dataset_creation/create_fosent.py
+38045f284c27  # Slopo 0.9.1: Recipe-local answer rephrasing, answer-presence and answer-offset callbacks run at different cleaning stages; scripts/dataset_creation/create_icelandic_qa.py, scripts/dataset_creation/create_norglm_multiqa.py
+45f46a99ac08  # Slopo 0.9.1: Train and test answer-schema literals are intentionally explicit in one standalone recipe; scripts/dataset_creation/create_sqad.py
+4b29fdbe6e9f  # Slopo 0.9.1: Recipe-local answer rephrasing, answer-presence and answer-offset callbacks run at different cleaning stages; scripts/dataset_creation/create_icelandic_qa.py, scripts/dataset_creation/create_norglm_multiqa.py
+4ba953ee6f40  # Slopo 0.9.1: Three-class sentiment labels and five-star rating conversion are different mappings; scripts/dataset_creation/create_cross_domain_uk_reviews.py, scripts/dataset_creation/create_csfd_sentiment.py, scripts/dataset_creation/create_mms.py, scripts/dataset_creation/create_sentiment_headlines_es.py
+5936303df432  # Slopo 0.9.1: DANE and NorNE keep distinct annotation component selection and conversion maps in standalone parsing recipes; scripts/dataset_creation/create_dane.py, scripts/dataset_creation/create_norne.py
+6274be0a27a8  # Slopo 0.9.1: CoNLL and GermEval adapters already share prepare_ner_dataset; split caps intentionally differ; scripts/dataset_creation/create_conll_en.py, scripts/dataset_creation/create_conll_es.py, scripts/dataset_creation/create_conll_nl.py, scripts/dataset_creation/create_germeval.py
+718043f126de  # Slopo 0.9.1: DANE and NorNE keep distinct annotation component selection and conversion maps in standalone parsing recipes; scripts/dataset_creation/create_dane.py, scripts/dataset_creation/create_norne.py
+827d37393e8c  # Slopo 0.9.1 CI variant: Language-specific UD URLs already delegate parsing to load_ud_pos; retain explicit language adapters; scripts/dataset_creation/load_ud_pos.py
+829191799025  # Slopo 0.9.1: DANE and NorNE keep distinct annotation component selection and conversion maps in standalone parsing recipes; scripts/dataset_creation/create_dane.py, scripts/dataset_creation/create_norne.py
+8df8911fdfd9  # Slopo 0.9.1: Option-length filters use recipe-specific columns and length limits; scripts/dataset_creation/create_exam_et.py, scripts/dataset_creation/create_goldenswag.py, scripts/dataset_creation/create_hellaswag.py
+98f0641a3688  # Slopo 0.9.1: Recipe-local answer rephrasing, answer-presence and answer-offset callbacks run at different cleaning stages; scripts/dataset_creation/create_icelandic_qa.py, scripts/dataset_creation/create_norglm_multiqa.py
+b9099d0488e2  # Slopo 0.9.1: Language-specific UD URLs already delegate parsing to load_ud_pos; retain explicit language adapters; scripts/dataset_creation/load_ud_pos.py
+bd014b495e0e  # Slopo 0.9.1: Canonical path-compressing union-find belongs to separate FoBLiMP and MKQA grouping recipes; scripts/dataset_creation/create_foblimp_pairwise_linguistic_acceptability.py, scripts/dataset_creation/create_foblimp_translation_preferences.py, scripts/dataset_creation/create_mkqa.py
+cca3f4e12d28  # Slopo 0.9.1: DANE and NorNE keep distinct annotation component selection and conversion maps in standalone parsing recipes; scripts/dataset_creation/create_dane.py, scripts/dataset_creation/create_norne.py
+d58fb920c84f  # Slopo 0.9.1: Language-specific UD URLs already delegate parsing to load_ud_pos; retain explicit language adapters; scripts/dataset_creation/load_ud_pos.py
+f3ae9bdf3870  # Slopo 0.9.1 CI variant: Language-specific UD URLs already delegate parsing to load_ud_pos; retain explicit language adapters; scripts/dataset_creation/load_ud_pos.py
+
+
+# ---------- Synchronous and asynchronous GitHub adapters: reviewed Slopo 0.9.1 findings ----------
+
+0e56edaf8ee3  # Slopo 0.9.1: Issue PATCH adapters use synchronous, asynchronous and explicit-token request interfaces; euroeval_api/github.py, leaderboards/github_api.py, scripts/update_core_models.py
+37d78e5a4d99  # Slopo 0.9.1: Assignment and unassignment retain separate synchronous and asynchronous I/O interfaces; euroeval_api/github.py, leaderboards/github_api.py
+e027e559bfdb  # Slopo 0.9.1: Assignment and unassignment retain separate synchronous and asynchronous I/O interfaces; euroeval_api/github.py, leaderboards/github_api.py
+
+
+# ---------- Validation and ownership semantics: reviewed Slopo 0.9.1 findings ----------
+
+4c829fdca553  # Slopo 0.9.1: Required or defaulted integers differ from optional integers when a field is absent; euroeval_worker/types.py
+a20c15ebfad3  # Slopo 0.9.1: Promotion requires ownership markers; release permits genuinely absent markers but rejects malformed or unverified markers; euroeval_api/promotion.py, euroeval_api/release_lease.py
+e302684afc75  # Slopo 0.9.1: Required nonempty strings differ from strings allowed to be empty; euroeval/canary_evidence.py
+f47d67b83259  # Slopo 0.9.1: Tolerant optional-boolean coercion differs from strict untrusted-input validation returning invalid; euroeval/eee_utils.py, euroeval_api/eee.py
+
+
+# ---------- Deliberately distinct JSON encodings: reviewed Slopo 0.9.1 findings ----------
+
+640b2a9d2193  # Slopo 0.9.1: Conflict diagnostics permit default=str; publication encoding is strict and preserves Unicode; leaderboards/result_conflicts.py, leaderboards/result_reconciliation.py
+81308f98b7aa  # Slopo 0.9.1 CI variant: Canonical encoders sort keys while flow-local wire encoders do not; lightweight worker/API imports stay independent of the runtime; euroeval/canary_evidence.py, euroeval_api/finalise.py, euroeval_api/promotion.py, euroeval_worker/types.py
+ac4a327580b8  # Slopo 0.9.1: Fingerprint encoders intentionally differ in Unicode escaping, which changes digest bytes; leaderboards/canonical_publication.py, scripts/harvest.py
+
+
+# ---------- Backend protocol adapters: reviewed Slopo 0.9.1 findings ----------
+
+1a20729e33fe  # Slopo 0.9.1: Generative-type detection uses different tokenizer, Ollama capability, provider metadata and reasoning semantics; euroeval/benchmark_modules/litellm.py, euroeval/benchmark_modules/vllm.py
+97410fd5b03f  # Slopo 0.9.1: Backend label properties already delegate to the shared extraction helper while retaining their class interfaces; euroeval/benchmark_modules/dummy.py, euroeval/benchmark_modules/kev.py, euroeval/benchmark_modules/litellm.py, euroeval/benchmark_modules/vllm.py, euroeval/benchmark_modules/zero_shot_classifier.py
+
+
+# ---------- Benchmark and sampling semantics: reviewed Slopo 0.9.1 findings ----------
+
+0c0fe32482a3  # Slopo 0.9.1: Classification balances labels and deduplicates text; QA deduplicates context; text-to-text preserves candidate order; euroeval/generation_utils.py
+0e78568e3ac5  # Slopo 0.9.1: QA test features retain IDs and offsets with longest-first truncation; training uses only-second truncation and answer-span targets; euroeval/task_group_utils/question_answering.py
+10bf873dcc1a  # Slopo 0.9.1: Sequence-label serialization differs from token joining and NER-tag serialization; euroeval/generation_utils.py
+1b62c2655b53  # Slopo 0.9.1: Sentence constraints use default versus selected tokenizer languages and different accepted relation aliases; euroeval/metrics/ifeval/constraints.py
+423369f68e83  # Slopo 0.9.1: Separate language-specific registered uppercase/lowercase constraints retain opposite predicates and established language-detection failures; euroeval/metrics/ifeval/constraints.py
+46879f35ebf4  # Slopo 0.9.1: Separate language-specific registered uppercase/lowercase constraints retain opposite predicates and established language-detection failures; euroeval/metrics/ifeval/constraints.py
+4e18cef23015  # Slopo 0.9.1: Scalar classification labels and nested token labels require different normalization shapes; euroeval/generation.py
+6c3e9a896028  # Slopo 0.9.1: Separate language-specific registered uppercase/lowercase constraints retain opposite predicates and established language-detection failures; euroeval/metrics/ifeval/constraints.py
+6faf92943648  # Slopo 0.9.1: Credential attempts retain their ordering and deliberately different exception and retry contexts; euroeval/data_loading.py
+738658ce35cb  # Slopo 0.9.1: Classification balances labels and deduplicates text; QA deduplicates context; text-to-text preserves candidate order; euroeval/generation_utils.py
+a5ed2b4c8fae  # Slopo 0.9.1: Fresh results assign predictions; cached results preserve predictions unless absent; euroeval/generation.py
+bf2612f1245d  # Slopo 0.9.1: Separate language-specific registered uppercase/lowercase constraints retain opposite predicates and established language-detection failures; euroeval/metrics/ifeval/constraints.py
+c48abc433dc6  # Slopo 0.9.1: Classification balances labels and deduplicates text; QA deduplicates context; text-to-text preserves candidate order; euroeval/generation_utils.py
+
+
+# ---------- Small context-specific templates: reviewed Slopo 0.9.1 findings ----------
+
+1422b457752f  # Slopo 0.9.1: Tiny explicit public accessors return metric identifiers versus display names; leaderboards/task_metadata.py
+4c0871f35200  # Slopo 0.9.1 CI variant: Descriptor setup redirects streams while teardown restores and closes descriptors, including partial-setup cleanup; euroeval/logging_utils.py
+b7d15592c509  # Slopo 0.9.1: Loading repairs malformed JSON through reconstruction; save recovery clears live cache state; euroeval/model_cache.py
+e0aa721d7b49  # Slopo 0.9.1: Swap validation compares the outgoing task; add-only validation compares the first incoming task; scripts/swap_leaderboard_dataset.py
+e6de8ee6dbdf  # Slopo 0.9.1: CLI parsing retains requested providers in one flow and intersects providers present in the corpus in the other; scripts/run_core_model_evaluations.py, scripts/swap_leaderboard_dataset.py
+f5b1d543a636  # Slopo 0.9.1: Module and submodule rendering templates differ in heading levels, CSS classes and parse-error headings; scripts/build_api_reference.py
