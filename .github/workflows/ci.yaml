@@ -87,6 +87,9 @@ jobs:
           docker logs llama-server
           exit 1
 
+      - name: Install Slopo pre-commit environment
+        run: uvx pre-commit install-hooks
+
       - name: Run Slopo pre-commit hook
         run: uvx pre-commit run slopo --all-files
 
