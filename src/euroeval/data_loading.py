@@ -173,6 +173,7 @@ def load_raw_data(
     # Case where the dataset source is a Hugging Face ID
     if isinstance(dataset_config.source, str):
         num_attempts = 5
+        transient_error: Exception | None = None
         for _ in range(num_attempts):
             try:
                 with no_terminal_output():
@@ -195,7 +196,12 @@ def load_raw_data(
                 RepositoryNotFoundError,
                 requests.ConnectionError,
                 requests.ReadTimeout,
-            ):
+            ) as error:
+                if isinstance(
+                    error,
+                    (ConnectionError, requests.ConnectionError, requests.ReadTimeout),
+                ):
+                    transient_error = error
                 try:
                     with no_terminal_output():
                         dataset = load_dataset(
@@ -218,6 +224,15 @@ def load_raw_data(
                     requests.ConnectionError,
                     requests.ReadTimeout,
                 ) as e:
+                    if isinstance(
+                        e,
+                        (
+                            ConnectionError,
+                            requests.ConnectionError,
+                            requests.ReadTimeout,
+                        ),
+                    ):
+                        transient_error = e
                     log(
                         f"Failed to load dataset {dataset_config.source!r}, due to "
                         f"the following error: {e}. Retrying...",
@@ -228,6 +243,8 @@ def load_raw_data(
             except HfHubHTTPError:
                 raise HuggingFaceHubDown()
         else:
+            if transient_error is not None:
+                raise HuggingFaceHubDown() from transient_error
             raise InvalidBenchmark(
                 f"Failed to load dataset {dataset_config.source!r} after "
                 f"{num_attempts} attempts. Run with --verbose or set FULL_LOG=1 to see "

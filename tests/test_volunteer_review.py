@@ -1226,6 +1226,19 @@ def test_historical_manifest_missing_language_group_is_rejected() -> None:
         reviewer.show(SUBMISSION)
 
 
+def test_historical_review_accepts_empty_invalid_outcomes() -> None:
+    """An empty optional field preserves historical review evidence."""
+    api, reviewer, _ = _reviewer()
+    manifest = _manifest(api=api)
+    manifest["invalid_benchmarks"] = []
+    _store_manifest(api=api, manifest=manifest)
+
+    report = reviewer.show(submission_id=SUBMISSION)
+
+    assert report.expected_identities == (("org/model", "dataset-0", False, False),)
+    assert len(report.records) == 1
+
+
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
@@ -1379,6 +1392,189 @@ def test_inspection_batches_staged_and_canonical_records() -> None:
     ]
     assert len(staged) == len(canonical) == 1
     assert len(staged[0]) == len(canonical[0]) == 3
+
+
+def test_invalid_claims_bind_confirmation_and_durable_decision() -> None:
+    """Changed failure reasons invalidate approval and remain in decision evidence."""
+    api, reviewer, _ = _reviewer(record_count=2)
+    manifest = _manifest(api=api)
+    scope = t.cast(dict[str, object], manifest.pop("expected_scope"))
+    plan = t.cast(list[list[str]], scope["allowed_identity_suffix_sets"])[0]
+    manifest["applicable_identity_suffixes"] = plan
+    manifest["matched_identity_suffixes"] = plan
+    manifest["reused_results"] = []
+    claims = [{"identity_suffix": plan[-1], "reason": "Invalid output labels"}]
+    manifest["invalid_benchmarks"] = claims
+    t.cast(list[dict[str, object]], manifest["results"]).pop()
+    t.cast(dict[str, object], manifest["automated_checks"])["result_count"] = 1
+    _store_manifest(api=api, manifest=manifest)
+    original = reviewer.show(submission_id=SUBMISSION)
+
+    claims[0]["reason"] = "No valid iterations"
+    _store_manifest(api=api, manifest=manifest)
+    current = reviewer.show(submission_id=SUBMISSION)
+    assert current.plan_fingerprint != original.plan_fingerprint
+    with pytest.raises(ReviewError):
+        reviewer.decide(
+            submission_id=SUBMISSION,
+            outcome="accepted",
+            reviewer="maintainer",
+            plan_fingerprint=original.plan_fingerprint,
+        )
+    assert api.uploads == []
+
+    reviewer.decide(
+        submission_id=SUBMISSION,
+        outcome="accepted",
+        reviewer="maintainer",
+        plan_fingerprint=current.plan_fingerprint,
+    )
+    decision = json.loads(_decision_content(api))
+    assert decision["invalid_benchmarks"] == claims
+    assert len([key for key in api.files if key[0] == RESULTS]) == 1
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "not_list",
+        "not_object",
+        "empty_reason",
+        "long_reason",
+        "extra_field",
+        "noncanonical",
+        "numeric_flag",
+        "canary",
+        "canary_variant",
+        "duplicate",
+        "outside_plan",
+        "scored_overlap",
+        "canonical_overlap",
+        "missing_outcome",
+        "missing_canary",
+        "no_scored_record",
+        "historical_scope",
+    ],
+)
+def test_invalid_outcome_claims_fail_closed(failure: str) -> None:
+    """Invalid claims cannot replace scored evidence or weaken review safeguards.
+
+    Args:
+        failure:
+            Malformed claim or missing evidence to exercise.
+    """
+    api, reviewer, _ = _reviewer(record_count=2)
+    manifest = _manifest(api=api)
+    scope = t.cast(dict[str, object], manifest["expected_scope"])
+    plan = t.cast(list[list[str]], scope["allowed_identity_suffix_sets"])[0]
+    if failure != "historical_scope":
+        manifest.pop("expected_scope")
+        manifest["applicable_identity_suffixes"] = plan
+    manifest["matched_identity_suffixes"] = plan
+    manifest["reused_results"] = []
+    claim: dict[str, object] = {
+        "identity_suffix": plan[1],
+        "reason": "Dataset is incompatible",
+    }
+    manifest["invalid_benchmarks"] = [claim]
+    entries = t.cast(list[dict[str, object]], manifest["results"])
+    invalid_entry = entries.pop()
+    checks = t.cast(dict[str, object], manifest["automated_checks"])
+    checks["result_count"] = 1
+    if failure == "not_list":
+        manifest["invalid_benchmarks"] = None
+    elif failure == "not_object":
+        manifest["invalid_benchmarks"] = [plan[1]]
+    elif failure == "empty_reason":
+        claim["reason"] = "   "
+    elif failure == "long_reason":
+        claim["reason"] = "x" * 513
+    elif failure == "extra_field":
+        claim["score"] = 0
+    elif failure == "noncanonical":
+        claim["identity_suffix"] = '["dataset-1", false, false]'
+    elif failure == "numeric_flag":
+        claim["identity_suffix"] = '["dataset-1",0,false]'
+    elif failure in {"canary", "canary_variant"}:
+        dataset = (
+            "contamination-canary" if failure == "canary" else "contamination-canary-da"
+        )
+        claim["identity_suffix"] = json.dumps(
+            [dataset, None, None], separators=(",", ":")
+        )
+    elif failure == "duplicate":
+        manifest["invalid_benchmarks"] = [claim, dict(claim)]
+    elif failure == "outside_plan":
+        claim["identity_suffix"] = '["other",false,false]'
+    elif failure == "scored_overlap":
+        entries.append(invalid_entry)
+        checks["result_count"] = 2
+    elif failure == "canonical_overlap":
+        manifest["canonical_covered_identity_suffixes"] = [plan[1]]
+        api.files[(RESULTS, "org_model/dataset-1__test__zeroshot.json")] = api.files[
+            (STAGING, str(invalid_entry["path"]))
+        ]
+    elif failure == "missing_outcome":
+        manifest["invalid_benchmarks"] = []
+    elif failure == "missing_canary":
+        manifest["contamination_canary"] = {"status": "required"}
+    elif failure == "no_scored_record":
+        entries.clear()
+        checks["result_count"] = 0
+        manifest["invalid_benchmarks"] = [
+            {"identity_suffix": suffix, "reason": "Dataset is incompatible"}
+            for suffix in plan
+        ]
+    _store_manifest(api=api, manifest=manifest)
+
+    with pytest.raises(ReviewError):
+        reviewer.show(submission_id=SUBMISSION)
+
+    assert api.uploads == []
+
+
+@pytest.mark.parametrize("canonical_coverage", [False, True])
+def test_invalid_outcomes_account_for_plan_without_result_evidence(
+    canonical_coverage: bool,
+) -> None:
+    """Failure claims complete accounting without creating publishable records.
+
+    Args:
+        canonical_coverage:
+            Whether a separate scored record is already canonical.
+    """
+    api, reviewer, _ = _reviewer(record_count=3 if canonical_coverage else 2)
+    manifest = _manifest(api=api)
+    scope = t.cast(dict[str, object], manifest.pop("expected_scope"))
+    plan = t.cast(list[list[str]], scope["allowed_identity_suffix_sets"])[0]
+    manifest["applicable_identity_suffixes"] = plan
+    manifest["matched_identity_suffixes"] = plan
+    manifest["reused_results"] = []
+    manifest["invalid_benchmarks"] = [
+        {"identity_suffix": plan[-1], "reason": "Dataset is incompatible"}
+    ]
+    entries = t.cast(list[dict[str, object]], manifest["results"])
+    entries.pop()
+    if canonical_coverage:
+        covered = entries.pop()
+        manifest["canonical_covered_identity_suffixes"] = [plan[1]]
+        api.files[(RESULTS, "org_model/dataset-1__test__zeroshot.json")] = api.files[
+            (STAGING, str(covered["path"]))
+        ]
+    checks = t.cast(dict[str, object], manifest["automated_checks"])
+    checks["result_count"] = 1
+    _store_manifest(api=api, manifest=manifest)
+
+    report = reviewer.show(submission_id=SUBMISSION)
+
+    assert report.expected_identities == tuple(
+        ("org/model", f"dataset-{index}", False, False)
+        for index in range(2 if canonical_coverage else 1)
+    )
+    assert tuple(record.identity for record in report.records) == (
+        ("org/model", "dataset-0", False, False),
+    )
+    assert api.uploads == []
 
 
 @pytest.mark.parametrize(
@@ -1802,12 +1998,17 @@ def test_manifest_partial_scope_validates_canonical_coverage(version: str) -> No
 
 
 @pytest.mark.parametrize("partial", [False, True])
-def test_manifest_scope_alternative_excludes_required_canary(partial: bool) -> None:
+@pytest.mark.parametrize("invalid_mode", ["absent", "mixed", "only"])
+def test_manifest_scope_alternative_excludes_required_canary(
+    partial: bool, invalid_mode: str
+) -> None:
     """A private canary accompanies but does not alter the matched result scope.
 
     Args:
         partial:
             Whether canonical coverage has narrowed the ordinary scope.
+        invalid_mode:
+            Whether failure claims accompany or replace ordinary scored evidence.
     """
     api, reviewer, _ = _reviewer(record_count=2 if partial else 1)
     manifest = _manifest(api=api)
@@ -1858,7 +2059,28 @@ def test_manifest_scope_alternative_excludes_required_canary(partial: bool) -> N
     }
     automated = t.cast(dict[str, object], manifest["automated_checks"])
     automated["result_count"] = 2
+    if invalid_mode != "absent":
+        scope = t.cast(dict[str, object], manifest["expected_scope"])
+        alternatives = t.cast(list[list[str]], scope["allowed_identity_suffix_sets"])
+        plan = [*alternatives[0], '["invalid-dataset",false,false]']
+        manifest["applicable_identity_suffixes"] = plan
+        manifest["matched_identity_suffixes"] = plan
+        invalid_suffixes = plan[1:]
+        if invalid_mode == "only":
+            entries.pop(0)
+            automated["result_count"] = 1
+            invalid_suffixes = plan
+        manifest["invalid_benchmarks"] = [
+            {"identity_suffix": suffix, "reason": "Dataset is incompatible"}
+            for suffix in invalid_suffixes
+        ]
     _store_manifest(api=api, manifest=manifest)
+
+    if invalid_mode == "only":
+        with pytest.raises(ReviewError):
+            reviewer.show(submission_id=SUBMISSION)
+        assert api.uploads == []
+        return
 
     report = reviewer.show(submission_id=SUBMISSION)
 
@@ -2659,7 +2881,10 @@ def test_show_and_acceptance_allow_raw_records_without_metadata() -> None:
     assert broker_calls
 
 
-@pytest.mark.parametrize("case", ["clean", "corrupt", "rejected", "incomplete"])
+@pytest.mark.parametrize(
+    "case",
+    ["clean", "corrupt", "rejected", "incomplete", "invalid_mixed", "invalid_overlap"],
+)
 def test_show_validates_mixed_provenance_reuse(case: str) -> None:
     """Show accepts verified mixed-version reuse and rejects invalid coverage.
 
@@ -2729,6 +2954,17 @@ def test_show_validates_mixed_provenance_reuse(case: str) -> None:
     if case == "incomplete":
         manifest["reused_results"] = []
         checks["result_count"] = 1
+    elif case in {"invalid_mixed", "invalid_overlap"}:
+        invalid_suffix = (
+            '["invalid-dataset",false,false]'
+            if case == "invalid_mixed"
+            else allowed[0][1]
+        )
+        if case == "invalid_mixed":
+            manifest["applicable_identity_suffixes"] = [*allowed[0], invalid_suffix]
+        manifest["invalid_benchmarks"] = [
+            {"identity_suffix": invalid_suffix, "reason": "Dataset is incompatible"}
+        ]
     _store_manifest(api=api, manifest=manifest)
 
     if case == "rejected":
@@ -2746,12 +2982,16 @@ def test_show_validates_mixed_provenance_reuse(case: str) -> None:
             decision
         )
 
-    if case != "clean":
+    if case not in {"clean", "invalid_mixed"}:
         with pytest.raises(ReviewError):
             reviewer.show(submission_id=SUBMISSION)
         return
 
     report = reviewer.show(submission_id=SUBMISSION)
+    assert report.expected_identities == (
+        ("org/model", "dataset-0", False, False),
+        ("org/model", "dataset-1", False, False),
+    )
     assert len(report.records) == 2
     assert {record.staged_path for record in report.records} == {own_path, source_path}
     assert {

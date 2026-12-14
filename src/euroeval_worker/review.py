@@ -1934,6 +1934,10 @@ def _decision_bytes(
             for record in report.records
         ],
     }
+    if report.invalid_benchmarks:
+        decision["invalid_benchmarks"] = [
+            outcome.to_dict() for outcome in report.invalid_benchmarks
+        ]
     if predecessors is not None:
         decision["canonical_plan_fingerprint"] = report.plan_fingerprint
         decision["predecessors"] = predecessors
@@ -2190,6 +2194,8 @@ def _validate_existing_decision(
         or issue_number <= 0
         or issue_number != report.issue_number
         or decision.get("records") != expected_records
+        or decision.get("invalid_benchmarks", [])
+        != [item.to_dict() for item in report.invalid_benchmarks]
         or not isinstance(decision_warnings, list)
         or any(not isinstance(warning, str) for warning in decision_warnings)
         or decision_warnings != list(report.warnings)
@@ -2253,6 +2259,10 @@ def _plan_fingerprint(
             for item in observations
         ),
     }
+    if report.invalid_benchmarks:
+        payload["invalid_benchmarks"] = [
+            item.to_dict() for item in report.invalid_benchmarks
+        ]
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
 
