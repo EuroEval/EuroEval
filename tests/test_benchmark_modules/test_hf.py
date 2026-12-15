@@ -15,6 +15,8 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import (
+    FNetConfig,
+    FNetForSequenceClassification,
     GPT2Config,
     GPT2ForSequenceClassification,
     PreTrainedTokenizerFast,
@@ -369,6 +371,71 @@ def test_encoder_model_exists_returns_false_for_missing_repository(
             )
             is False
         )
+
+
+def test_fnet_preserves_static_padding_and_unrounded_collation(
+    dataset_config: DatasetConfig, benchmark_config: BenchmarkConfig
+) -> None:
+    """Models without `attention_mask` (e.g. FNet) keep static chunk padding.
+
+    Args:
+        dataset_config:
+            Dataset configuration fixture.
+        benchmark_config:
+            Benchmark configuration fixture.
+    """
+    config = FNetConfig(
+        vocab_size=32,
+        hidden_size=16,
+        num_hidden_layers=1,
+        intermediate_size=32,
+        max_position_embeddings=64,
+    )
+    config.num_labels = 2
+    config.label2id = {"negative": 0, "positive": 1}
+    model = FNetForSequenceClassification(config=config)
+
+    vocab = {
+        "[PAD]": 0,
+        "[UNK]": 1,
+        "good": 2,
+        "very": 3,
+        "bad": 4,
+        "movie": 5,
+        "today": 6,
+    }
+    backend = Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]"))
+    backend.pre_tokenizer = Whitespace()
+    tokeniser = PreTrainedTokenizerFast(
+        tokenizer_object=backend,
+        pad_token="[PAD]",
+        unk_token="[UNK]",
+        model_max_length=64,
+    )
+
+    encoder = object.__new__(HuggingFaceEncoderModel)
+    encoder._model = model
+    encoder._tokeniser = tokeniser
+    encoder.dataset_config = dataset_config
+    encoder.benchmark_config = dataclasses.replace(
+        benchmark_config, device=torch.device("mps")
+    )
+
+    raw = DatasetDict(
+        {
+            "train": Dataset.from_dict(
+                {
+                    "text": ["good", "very bad movie today"],
+                    "label": ["positive", "negative"],
+                }
+            )
+        }
+    )
+    prepared = encoder.prepare_dataset(dataset=raw, task=dataset_config.task, itr_idx=0)
+    assert len(prepared["train"]["input_ids"][0]) == len(
+        prepared["train"]["input_ids"][1]
+    )
+    assert getattr(encoder.data_collator, "pad_to_multiple_of", None) is None
 
 
 def test_generative_model_exists_does_not_require_root_config(

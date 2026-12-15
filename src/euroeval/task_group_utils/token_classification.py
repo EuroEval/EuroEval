@@ -424,7 +424,10 @@ def serialised_ner_content_length(serialised_tags: str) -> int:
 
 
 def tokenize_and_align_labels(
-    examples: dict, tokeniser: "PreTrainedTokenizer", label2id: dict[str, int]
+    examples: dict,
+    tokeniser: "PreTrainedTokenizer",
+    label2id: dict[str, int],
+    padding: bool = False,
 ) -> "BatchEncoding":
     """Tokenise all texts and align the labels with them.
 
@@ -435,6 +438,10 @@ def tokenize_and_align_labels(
             A pretrained tokeniser.
         label2id:
             A dictionary that converts NER tags to IDs.
+        padding (optional):
+            Whether to statically pad within the mapping chunk. Defaults to False so
+            the data collator pads dynamically per batch for attention-mask-aware
+            models.
 
     Returns:
         A dictionary containing the tokenized data as well as labels.
@@ -446,9 +453,8 @@ def tokenize_and_align_labels(
     """
     # Tokenise the texts. We use the `is_split_into_words` argument here because
     # the texts in our dataset are lists of words (with a label for each word).
-    # Leave padding disabled so the data collator pads dynamically per batch.
     tokenized_inputs = tokeniser(
-        examples["tokens"], is_split_into_words=True, truncation=True, padding=False
+        examples["tokens"], is_split_into_words=True, truncation=True, padding=padding
     )
 
     # Extract a mapping between all the tokens and their corresponding word. If the

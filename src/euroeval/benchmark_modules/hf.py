@@ -2,6 +2,7 @@
 
 import collections.abc as c
 import importlib
+import inspect
 import logging
 import re
 import typing as t
@@ -182,11 +183,17 @@ class HuggingFaceEncoderModel(BenchmarkModule):
             "The data collator property is only supported for models with a "
             "Hugging Face tokeniser."
         )
+        uses_attention_mask = _model_uses_attention_mask(model=self._model)
         effective_max_length = _get_effective_max_length(
             tokeniser=self._tokeniser, model_max_length=self.model_max_length
         )
-        pad_to_multiple_of = _get_pad_to_multiple_of(
-            device=self.benchmark_config.device, model_max_length=effective_max_length
+        pad_to_multiple_of = (
+            _get_pad_to_multiple_of(
+                device=self.benchmark_config.device,
+                model_max_length=effective_max_length,
+            )
+            if uses_attention_mask
+            else None
         )
         match self.dataset_config.task.task_group:
             case TaskGroup.SEQUENCE_CLASSIFICATION | TaskGroup.TEXT_TO_TEXT:
@@ -520,13 +527,14 @@ class HuggingFaceEncoderModel(BenchmarkModule):
             The prepared dataset.
         """
         label2id: dict[str, int] | None = self._model.config.label2id  # ty: ignore[invalid-assignment]
+        static_padding = not _model_uses_attention_mask(model=self._model)
         return dataset.map(
             partial(_numericalise_labels_batch, label2id=label2id),
             batched=True,
             load_from_cache_file=False,
             keep_in_memory=True,
         ).map(
-            partial(_tokenise_batch, tokeniser=self._tokeniser),
+            partial(_tokenise_batch, tokeniser=self._tokeniser, padding=static_padding),
             batched=True,
             load_from_cache_file=False,
             keep_in_memory=True,
@@ -542,8 +550,9 @@ class HuggingFaceEncoderModel(BenchmarkModule):
         Returns:
             The prepared dataset.
         """
+        static_padding = not _model_uses_attention_mask(model=self._model)
         return dataset.map(
-            partial(_tokenise_batch, tokeniser=self._tokeniser),
+            partial(_tokenise_batch, tokeniser=self._tokeniser, padding=static_padding),
             batched=True,
             load_from_cache_file=False,
             keep_in_memory=True,
@@ -559,11 +568,13 @@ class HuggingFaceEncoderModel(BenchmarkModule):
         Returns:
             The prepared dataset.
         """
+        static_padding = not _model_uses_attention_mask(model=self._model)
         return dataset.map(
             partial(
                 token_classification.tokenize_and_align_labels,
                 tokeniser=self._tokeniser,
                 label2id=self._model.config.label2id,  # ty: ignore[invalid-argument-type]
+                padding=static_padding,
             ),
             batched=True,
             load_from_cache_file=False,
@@ -673,6 +684,33 @@ def _get_pad_to_multiple_of(device: torch.device, model_max_length: int) -> int 
         if model_max_length >= multiple and model_max_length % multiple == 0:
             return multiple
     return None
+
+
+def _model_uses_attention_mask(model: torch.nn.Module) -> bool:
+    """Return whether `model.forward` accepts an `attention_mask` argument.
+
+    Architectures such as FNet mix padding positions into sequence transforms and do
+    not accept `attention_mask`, so changing padding width alters their outputs.
+
+    Args:
+        model:
+            The model whose `forward` signature should be inspected.
+
+    Returns:
+        False when the model omits `attention_mask` from `forward` (or is FNet),
+        otherwise True.
+    """
+    config = getattr(model, "config", None)
+    if getattr(config, "model_type", None) == "fnet":
+        return False
+    forward = getattr(model, "forward", None)
+    if not callable(forward):
+        return True
+    try:
+        params = inspect.signature(forward).parameters
+    except (TypeError, ValueError):
+        return True
+    return "attention_mask" in params
 
 
 def align_model_and_tokeniser(
@@ -1509,24 +1547,28 @@ def _numericalise_labels_batch(examples: dict, label2id: dict[str, int] | None) 
 
 
 def _tokenise_batch(
-    examples: dict, tokeniser: "PreTrainedTokenizer | MistralCommonTokenizer"
+    examples: dict,
+    tokeniser: "PreTrainedTokenizer | MistralCommonTokenizer",
+    padding: bool = False,
 ) -> "BatchEncoding":
-    """Tokenise a batch without static pre-padding or capturing the model object.
+    """Tokenise a batch without capturing the model object.
 
-    Omitting `padding=True` defers padding to the data collator so each training and
-    evaluation batch pads only to its own longest sample instead of the longest sample
-    in a 1,000-row `datasets.map` chunk.
+    Omitting `padding=True` for attention-mask-aware models defers padding to the
+    data collator so each training and evaluation batch pads only to its own longest
+    sample instead of the longest sample in a 1,000-row `datasets.map` chunk.
 
     Args:
         examples:
             The batch of examples containing a `text` column.
         tokeniser:
             The tokeniser to apply.
+        padding (optional):
+            Whether to statically pad within the mapping chunk. Defaults to False.
 
     Returns:
         The tokenised batch encoding.
     """
-    return tokeniser(text=examples["text"], truncation=True, padding=False)
+    return tokeniser(text=examples["text"], truncation=True, padding=padding)
 
 
 def get_model_repo_info(
