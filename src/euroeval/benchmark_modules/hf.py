@@ -94,6 +94,27 @@ if t.TYPE_CHECKING:
     from ..data_models import BenchmarkConfig, DatasetConfig, Task
     from ..types import ExtractLabelsFunction
 
+_PADDING_INVARIANT_MODEL_TYPES: frozenset[str] = frozenset(
+    {
+        "albert",
+        "bert",
+        "camembert",
+        "deberta",
+        "deberta-v2",
+        "distilbert",
+        "electra",
+        "eurobert",
+        "megatron-bert",
+        "modernbert",
+        "mpnet",
+        "rembert",
+        "roberta",
+        "roberta-prelayernorm",
+        "xlm-roberta",
+        "xlm-roberta-xl",
+    }
+)
+
 
 class HuggingFaceEncoderModel(BenchmarkModule):
     """An encoder model from the Hugging Face Hub."""
@@ -686,28 +707,6 @@ def _get_pad_to_multiple_of(device: torch.device, model_max_length: int) -> int 
     return None
 
 
-_PADDING_INVARIANT_MODEL_TYPES: frozenset[str] = frozenset(
-    {
-        "albert",
-        "bert",
-        "camembert",
-        "deberta",
-        "deberta-v2",
-        "distilbert",
-        "electra",
-        "eurobert",
-        "megatron-bert",
-        "modernbert",
-        "mpnet",
-        "rembert",
-        "roberta",
-        "roberta-prelayernorm",
-        "xlm-roberta",
-        "xlm-roberta-xl",
-    }
-)
-
-
 def _model_supports_dynamic_padding(model: torch.nn.Module) -> bool:
     """Return whether `model` is a verified padding-invariant encoder architecture.
 
@@ -736,66 +735,6 @@ def _model_supports_dynamic_padding(model: torch.nn.Module) -> bool:
     except (TypeError, ValueError):
         return True
     return "attention_mask" in params
-
-
-def _numericalise_labels_batch(examples: dict, label2id: dict[str, int] | None) -> dict:
-    """Numericalise labels in a batch without capturing the model object.
-
-    Keeping this as a module-level function prevents `datasets.Dataset.map` from
-    `dill`-pickling the full `HuggingFaceEncoderModel` (including weights) when
-    hashing the mapping function fingerprint.
-
-    Args:
-        examples:
-            The batch of examples to numericalise.
-        label2id:
-            Mapping from lowercase label strings to integer IDs, or None.
-
-    Returns:
-        The batch with numericalised labels.
-
-    Raises:
-        InvalidBenchmark:
-            If a label is not found in `label2id`.
-    """
-    if "label" in examples and label2id is not None:
-        new_labels: list[int] = []
-        for lbl in examples["label"]:
-            lbl_str = str(lbl).lower()
-            if lbl_str not in label2id:
-                raise InvalidBenchmark(
-                    f"One of the labels in the dataset, "
-                    f"{lbl_str}, does not occur in the "
-                    f"label2id dictionary {label2id}."
-                )
-            new_labels.append(label2id[lbl_str])
-        examples["label"] = new_labels
-    return examples
-
-
-def _tokenise_batch(
-    examples: dict,
-    tokeniser: "PreTrainedTokenizer | MistralCommonTokenizer",
-    padding: bool = False,
-) -> "BatchEncoding":
-    """Tokenise a batch without capturing the model object.
-
-    Omitting `padding=True` for attention-mask-aware models defers padding to the
-    data collator so each training and evaluation batch pads only to its own longest
-    sample instead of the longest sample in a 1,000-row `datasets.map` chunk.
-
-    Args:
-        examples:
-            The batch of examples containing a `text` column.
-        tokeniser:
-            The tokeniser to apply.
-        padding (optional):
-            Whether to statically pad within the mapping chunk. Defaults to False.
-
-    Returns:
-        The tokenised batch encoding.
-    """
-    return tokeniser(text=examples["text"], truncation=True, padding=padding)
 
 
 def align_model_and_tokeniser(
@@ -941,6 +880,719 @@ def _set_bos_token(tokeniser: Tokeniser) -> None:
     if tokeniser.bos_token is None and tokeniser.eos_token is not None:
         tokeniser.bos_token = tokeniser.eos_token
         tokeniser.bos_token_id = tokeniser.eos_token_id
+
+
+def load_model_and_tokeniser(
+    model_config: "ModelConfig",
+    dataset_config: "DatasetConfig",
+    benchmark_config: "BenchmarkConfig",
+    dtype_override: "DataType | None" = None,
+) -> tuple["PreTrainedModel", Tokeniser]:
+    """Load the model and tokeniser.
+
+    Args:
+        model_config:
+            The model configuration.
+        dataset_config:
+            The dataset configuration.
+        benchmark_config:
+            The benchmark configuration
+        dtype_override (optional):
+            An explicit data type to load the model weights in, taking precedence
+            over the hardware-derived default. Used by the finetuning NaN-retry to
+            force a full fp32 reload. Defaults to None.
+
+    Returns:
+        A pair (model, tokeniser), with the loaded model and tokeniser
+
+    Raises:
+        InvalidBenchmark:
+            If the model could not be loaded for this particular dataset.
+    """
+    block_terminal_output()
+
+    model_id = model_config.model_id
+    task_group = dataset_config.task.task_group
+
+    id2label = dataset_config.id2label
+    config = load_hf_model_config(
+        model_id=model_id,
+        num_labels=len(id2label),
+        id2label=HashableDict(id2label),
+        label2id=HashableDict({label: idx for idx, label in id2label.items()}),
+        revision=model_config.revision,
+        model_cache_dir=model_config.model_cache_dir,
+        api_key=benchmark_config.api_key,
+        trust_remote_code=benchmark_config.trust_remote_code,
+        run_with_cli=benchmark_config.run_with_cli,
+    )
+
+    # If the model is a DeBERTaV2 model then ensure `pooler_hidden_size` matches
+    if config.model_type == "deberta-v2":
+        config.pooler_hidden_size = config.hidden_size
+
+    model_kwargs: dict[str, t.Any] = dict(
+        config=config,
+        ignore_mismatched_sizes=False,
+        revision=model_config.revision,
+        token=get_hf_token(api_key=benchmark_config.api_key),
+        cache_dir=model_config.model_cache_dir,
+        trust_remote_code=benchmark_config.trust_remote_code,
+        dtype=get_dtype(
+            device=benchmark_config.device,
+            dtype_is_set=config.to_dict().get("dtype") is not None,
+            bf16_available=(
+                torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+            ),
+            dtype_override=dtype_override,
+        ),
+    )
+
+    model_cls_or_none: t.Type[PreTrainedModel] | None = t.cast(
+        "t.Type[PreTrainedModel] | None",
+        get_class_by_name(
+            class_name=task_group_to_class_name(task_group=task_group),
+            module_name="transformers",
+        ),
+    )
+
+    if not model_cls_or_none:
+        raise InvalidBenchmark(
+            f"The task group {task_group.value!r} does not correspond to a "
+            "Hugging Face AutoModel type (such as "
+            "`AutoModelForSequenceClassification`)."
+        )
+
+    model_or_tuple = _load_model_from_pretrained(
+        model_cls=model_cls_or_none,
+        model_id=model_config.model_id,
+        model_kwargs=model_kwargs,
+        task_group=task_group,
+    )
+
+    if isinstance(model_or_tuple, tuple):
+        model = t.cast(PreTrainedModel, model_or_tuple[0])
+    else:
+        model = t.cast(PreTrainedModel, model_or_tuple)
+
+    assert model is not None, "The model should not be None."
+    model = t.cast("PreTrainedModel", model)  # ty: ignore[redundant-cast]
+
+    model.eval()
+    model.to(benchmark_config.device)  # ty: ignore[invalid-argument-type]
+
+    if (
+        isinstance(model, PreTrainedModel)
+        and task_group == TaskGroup.QUESTION_ANSWERING
+    ):
+        model = setup_model_for_question_answering(model=model)
+
+    tokeniser = load_tokeniser(
+        model=model,
+        model_id=model_id,
+        trust_remote_code=benchmark_config.trust_remote_code,
+        model_config=model_config,
+    )
+
+    return model, tokeniser
+
+
+def _load_model_from_pretrained(
+    model_cls: t.Type[PreTrainedModel],
+    model_id: str,
+    model_kwargs: dict[str, t.Any],
+    task_group: TaskGroup,
+) -> PreTrainedModel | tuple[PreTrainedModel, ...]:
+    """Load a model from pretrained with error handling.
+
+    Args:
+        model_cls:
+            The model class to load.
+        model_id:
+            The model ID.
+        model_kwargs:
+            Keyword arguments for loading the model.
+        task_group:
+            The task group for error messages.
+
+    Returns:
+        The loaded model or tuple of models.
+
+    Raises:
+        InvalidModel:
+            If the model could not be loaded.
+        InvalidBenchmark:
+            If the model architecture doesn't support the task.
+    """
+    for _ in range(num_attempts := 5):
+        try:
+            return model_cls.from_pretrained(
+                pretrained_model_name_or_path=model_id, **model_kwargs
+            )
+        except (KeyError, RuntimeError) as e:
+            if not model_kwargs.get("ignore_mismatched_sizes", False):
+                log(
+                    f"{type(e).__name__} occurred during the loading "
+                    f"of the {model_id!r} model. Retrying with "
+                    "`ignore_mismatched_sizes` set to True.",
+                    level=logging.DEBUG,
+                )
+                model_kwargs["ignore_mismatched_sizes"] = True
+                continue
+            raise InvalidModel(
+                f"The model {model_id!r} could not be loaded. The error was {e!r}."
+            ) from e
+        except (TimeoutError, RequestError):
+            log(
+                f"Couldn't load the model {model_id!r}. Retrying.",
+                level=logging.WARNING,
+            )
+            sleep(5)
+            continue
+        except (OSError, ValueError) as e:
+            error_str = str(e)
+            if "checkpoint seems to be incorrect" in error_str:
+                raise InvalidModel(
+                    f"The model {model_id!r} has an incorrect checkpoint."
+                ) from e
+            if "trust_remote_code" in error_str:
+                raise InvalidModel(
+                    f"Loading the model {model_id!r} needs to trust remote code. "
+                    "If you trust the suppliers of this model, then you can enable "
+                    "this by setting the `--trust-remote-code` flag."
+                ) from e
+            if (
+                "Unrecognized configuration class" in error_str
+                and "AutoModelFor" in error_str
+            ):
+                raise InvalidBenchmark(
+                    f"The model {model_id!r} does not support the "
+                    f"task group {task_group.value!r} as its architecture is not "
+                    f"compatible with the required HuggingFace model class. "
+                    f"Error: {e}"
+                ) from e
+            raise InvalidModel(
+                f"The model {model_id!r} could not be loaded. The error was {e!r}."
+            ) from e
+    raise InvalidModel(
+        f"Could not load the model {model_id!r} after {num_attempts} attempts."
+    )
+
+
+def get_class_by_name(
+    class_name: str | c.Sequence[str], module_name: str
+) -> t.Type | None:
+    """Get a class by its name.
+
+    Args:
+        class_name:
+            The name of the class, written in kebab-case. The corresponding class name
+            must be the same, but written in PascalCase, and lying in a module with the
+            same name, but written in snake_case. If a list of strings is passed, the
+            first class that is found is returned.
+        module_name:
+            The name of the module where the class is located.
+
+    Returns:
+        The class. If the class is not found, None is returned.
+    """
+    if isinstance(class_name, str):
+        class_name = [class_name]
+
+    error_messages = list()
+    for name in class_name:
+        try:
+            module = importlib.import_module(name=module_name)
+            class_: t.Type = getattr(module, name)
+            return class_
+        except (ModuleNotFoundError, AttributeError) as e:
+            error_messages.append(str(e))
+
+    if error_messages:
+        errors = "\n- " + "\n- ".join(error_messages)
+        log(
+            f"Could not find the class with the name(s) {', '.join(class_name)}. The "
+            f"following error messages were raised: {errors}",
+            level=logging.DEBUG,
+        )
+
+    return None
+
+
+@cache_arguments()
+def get_dtype(
+    device: torch.device,
+    dtype_is_set: bool,
+    bf16_available: bool,
+    dtype_override: "DataType | None" = None,
+) -> str | torch.dtype:
+    """Get the torch dtype, used for loading the model.
+
+    Args:
+        device:
+            The device to use.
+        dtype_is_set:
+            Whether the data type is set in the model configuration.
+        bf16_available:
+            Whether bfloat16 is available.
+        dtype_override (optional):
+            An explicit data type to load the model weights in, taking precedence
+            over both the model configuration and the hardware-derived default. Used
+            by the finetuning NaN-retry, which reloads the model in full fp32 after
+            detecting NaN values under mixed precision; without honouring the
+            override the model would be reloaded in the same (NaN-producing) dtype.
+            Defaults to None.
+
+    Returns:
+        The dtype.
+    """
+    if dtype_override is not None:
+        return {
+            DataType.FP32: torch.float32,
+            DataType.FP16: torch.float16,
+            DataType.BF16: torch.bfloat16,
+        }[dtype_override]
+
+    using_cuda = device == torch.device("cuda")
+    if using_cuda and dtype_is_set:
+        return "auto"
+    elif using_cuda and bf16_available:
+        return torch.bfloat16
+    elif using_cuda:
+        return torch.float16
+    return torch.float32
+
+
+@cache_arguments("model_id", "revision", "num_labels", "id2label", "label2id")
+def load_hf_model_config(
+    model_id: str,
+    num_labels: int,
+    id2label: dict[int, str],
+    label2id: dict[str, int],
+    revision: str,
+    model_cache_dir: str | None,
+    api_key: str | None,
+    trust_remote_code: bool,
+    run_with_cli: bool,
+) -> "PretrainedConfig":
+    """Load the Hugging Face model configuration.
+
+    Args:
+        model_id:
+            The Hugging Face model ID.
+        num_labels:
+            The number of labels in the dataset.
+        id2label:
+            The mapping from label IDs to labels.
+        label2id:
+            The mapping from labels to label IDs.
+        revision:
+            The revision of the model.
+        model_cache_dir:
+            The directory to cache the model in.
+        api_key:
+            The Hugging Face API key.
+        trust_remote_code:
+            Whether to trust remote code.
+        run_with_cli:
+            Whether the script is being run with the CLI.
+
+    Returns:
+        The Hugging Face model configuration.
+
+    Raises:
+        InvalidModel:
+            If the model configuration could not be loaded.
+    """
+    for _ in range(num_attempts := 5):
+        try:
+            config = AutoConfig.from_pretrained(
+                pretrained_model_name_or_path=model_id,
+                num_labels=num_labels,
+                id2label=id2label,
+                label2id=label2id,
+                revision=revision,
+                token=get_hf_token(api_key=api_key),
+                trust_remote_code=trust_remote_code,
+                cache_dir=model_cache_dir,
+                local_files_only=not internet_connection_available(),
+            )
+            break
+        except Exception as e:
+            result = _handle_model_config_error(
+                error=e, model_id=model_id, run_with_cli=run_with_cli
+            )
+            if result == "retry":
+                continue
+            if isinstance(result, PretrainedConfig):
+                return result
+            if result is None:
+                raise
+            # result == "continue" - fall through to retry
+    else:
+        raise InvalidModel(
+            f"Couldn't load model config for {model_id!r} after {num_attempts} "
+            "attempts."
+        )
+
+    _set_pad_token_id(config=config)
+    return config
+
+
+@cache_arguments("model_id", "run_with_cli")
+def _handle_model_config_error(
+    error: Exception, model_id: str, run_with_cli: bool
+) -> t.Literal["retry", "continue"] | PretrainedConfig | None:
+    """Handle an error during model config loading.
+
+    Args:
+        error:
+            The exception that was raised.
+        model_id:
+            The model ID.
+        run_with_cli:
+            Whether running with CLI.
+
+    Returns:
+        "retry" to retry loading, "continue" to skip, a PretrainedConfig to return
+        immediately, or None to raise an exception.
+
+    Raises:
+        InvalidModel:
+            If the model config could not be loaded.
+        NeedsAdditionalArgument:
+            If trust_remote_code is required.
+    """
+    e = error
+    if isinstance(e, KeyError):
+        raise InvalidModel(
+            f"The model config for the model {model_id!r} could not be "
+            f"loaded, as the key {e.args[0]!r} was not found in the config."
+        ) from e
+
+    if isinstance(e, (OSError, GatedRepoError)):
+        if isinstance(e, GatedRepoError) or "gated repo" in str(e).lower():
+            raise InvalidModel(
+                f"The model {model_id!r} is a gated repository. Please ensure "
+                "that you are logged in with `hf auth login` or have provided a "
+                "valid Hugging Face access token with the `HUGGINGFACE_API_KEY` "
+                "or `HF_TOKEN` environment variable or the `--api-key` argument. "
+                "Also check that your account has access to this model."
+            ) from e
+        if not internet_connection_available():
+            log(
+                f"Couldn't load model config for {model_id!r} offline. "
+                f"The error was {e!r}. Returning minimal config.",
+                level=logging.WARNING,
+            )
+            return PretrainedConfig()
+        raise InvalidModel(
+            f"Couldn't load model config for {model_id!r}. The error was "
+            f"{e!r}. Skipping"
+        ) from e
+
+    if isinstance(e, (TimeoutError, RequestError)):
+        log(
+            f"Couldn't load model config for {model_id!r}. Retrying.",
+            level=logging.WARNING,
+        )
+        sleep(5)
+        return "retry"
+
+    if isinstance(e, ValueError):
+        if "awaiting a review from the repo authors" in str(e):
+            raise InvalidModel(
+                f"The model {model_id!r} is awaiting a review from the repository "
+                "authors. Please try again later."
+            ) from e
+        if "trust_remote_code" in str(e):
+            raise NeedsAdditionalArgument(
+                cli_argument="--trust-remote-code",
+                script_argument="trust_remote_code=True",
+                run_with_cli=run_with_cli,
+            ) from e
+        raise InvalidModel(
+            f"The config for the model {model_id!r} could not be loaded. The "
+            f"error was {e!r}."
+        ) from e
+
+    return None
+
+
+def _set_pad_token_id(config: PretrainedConfig) -> None:
+    """Set the PAD token ID from EOS token ID if not set.
+
+    Args:
+        config:
+            The model configuration to update.
+    """
+    if (
+        hasattr(config, "eos_token_id")
+        and config.eos_token_id is not None
+        and (not hasattr(config, "pad_token_id") or config.pad_token_id is None)
+    ):
+        if isinstance(config.eos_token_id, list):
+            config.pad_token_id = config.eos_token_id[0]
+        else:
+            config.pad_token_id = config.eos_token_id
+
+
+def load_tokeniser(
+    model: "PreTrainedModel | None",
+    model_id: str,
+    trust_remote_code: bool,
+    model_config: "ModelConfig",
+) -> Tokeniser:
+    """Load the tokeniser.
+
+    Args:
+        model:
+            The model, which is used to determine whether to add a prefix space to
+            the tokens. Can be None.
+        model_id:
+            The model identifier. Used for logging.
+        trust_remote_code:
+            Whether to trust remote code.
+        model_config:
+            The model configuration.
+
+    Returns:
+        The loaded tokeniser.
+
+    Raises:
+        InvalidModel:
+            If the tokeniser could not be loaded.
+    """
+    loading_kwargs: dict[str, bool | str] = dict(
+        use_fast=False if model_config.param == "slow-tokenizer" else True,
+        trust_remote_code=trust_remote_code,
+        padding_side="right",
+        truncation_side="right",
+        cache_dir=model_config.model_cache_dir,
+    )
+
+    # If the model is a subclass of a certain model types then we have to add a prefix
+    # space to the tokens, by the way the model is constructed.
+    if model is not None:
+        prefix_models = ["Roberta", "GPT", "Deberta"]
+        add_prefix = any(
+            model_type in type(model).__name__ for model_type in prefix_models
+        )
+        if add_prefix:
+            loading_kwargs["add_prefix_space"] = True
+
+    num_retries = 5
+    for attempt in range(num_retries):
+        try:
+            tokeniser: Tokeniser = AutoTokenizer.from_pretrained(
+                pretrained_model_name_or_path=model_id, **loading_kwargs
+            )  # ty: ignore[invalid-assignment]
+            break
+        except TypeError as e:
+            # XLM-RoBERTa variant models like 'EMBEDDIA/litlat-bert' raise TypeError
+            # when loading fast tokenizers. Fall back to slow tokenizer.
+            if loading_kwargs.get("use_fast", True):
+                log(
+                    f"TypeError occurred during the loading of the tokeniser for "
+                    f"{model_id!r}. Retrying with use_fast=False.",
+                    level=logging.DEBUG,
+                )
+                loading_kwargs["use_fast"] = False
+                continue
+            else:
+                raise InvalidModel(
+                    f"Could not load tokeniser for model {model_id!r}."
+                ) from e
+        except (JSONDecodeError, OSError) as e:
+            raise InvalidModel(
+                f"Could not load tokeniser for model {model_id!r}."
+            ) from e
+        except (TimeoutError, RequestError):
+            log(
+                f"Couldn't load tokeniser for {model_id!r}. Retrying.",
+                level=logging.WARNING,
+            )
+            sleep(5)
+            continue
+    else:
+        raise InvalidModel(
+            f"Could not load tokeniser for model {model_id!r} after {num_retries} "
+            "attempts."
+        )
+
+    tokeniser.bos_token, tokeniser.bos_token_id = get_bos_token(tokeniser=tokeniser)
+    tokeniser.eos_token, tokeniser.eos_token_id = get_eos_token(tokeniser=tokeniser)
+
+    return tokeniser
+
+
+def setup_model_for_question_answering(model: "PreTrainedModel") -> "PreTrainedModel":
+    """Setup a model for question answering.
+
+    Args:
+        model:
+            The model to setup.
+
+    Returns:
+        The setup model.
+
+    Raises:
+        InvalidModel:
+            If the model does not have token type embeddings.
+    """
+    children = get_children_of_module(name="model", module=model)
+    assert isinstance(children, dict)
+
+    if children:
+        attribute_list = list()
+        done = False
+        while not done:
+            for key, value in children.items():
+                attribute_list.append(key)
+                if isinstance(value, dict):
+                    children = value
+                else:
+                    done = True
+                break
+
+        token_type_embeddings = model
+        for attribute in attribute_list:
+            token_type_embeddings = getattr(token_type_embeddings, attribute)
+
+        token_type_embedding_tensor = token_type_embeddings.weight.data
+        assert isinstance(token_type_embedding_tensor, torch.Tensor)
+
+        # If the token type embeddings has shape (1, ...) then set the shape to
+        # (2, ...) by randomly initializing the second token type embedding
+        if token_type_embedding_tensor.shape[0] == 1:
+            if not hasattr(token_type_embeddings.weight, "data"):
+                raise InvalidModel(
+                    "The token type embeddings of the model do not have a `data` "
+                    "attribute, which is needed to modify the embeddings."
+                )
+            token_type_embeddings.weight.data = torch.cat(
+                tensors=(
+                    token_type_embedding_tensor,
+                    torch.rand_like(token_type_embedding_tensor),
+                ),
+                dim=0,
+            )
+            token_type_embeddings.num_embeddings = 2  # ty: ignore[invalid-assignment]
+
+        model.config.type_vocab_size = 2
+
+    return model
+
+
+def get_children_of_module(
+    name: str, module: nn.Module
+) -> nn.Module | dict[str, t.Any] | None:
+    """Get the children of a module.
+
+    Args:
+        name:
+            The name of the module.
+        module:
+            The module to get the children of.
+
+    Returns:
+        The children of the module, or None if the module has no children.
+    """
+    if len(list(module.children())) == 0:
+        if name == "token_type_embeddings":
+            return module
+        else:
+            return None
+    else:
+        submodules = dict()
+        for subname, submodule in module.named_children():
+            children = get_children_of_module(name=subname, module=submodule)
+            if children:
+                submodules[subname] = children
+        return submodules
+
+
+def task_group_to_class_name(task_group: TaskGroup) -> str:
+    """Convert a task group to a class name.
+
+    Args:
+        task_group:
+            The task group.
+
+    Returns:
+        The class name.
+    """
+    pascal_case = task_group.title().replace("_", "")
+
+    # Bridge task-group names that don't map 1:1 onto a Hugging Face AutoModel class:
+    # the multiple-choice group is internally named "..._classification" but the HF
+    # class is `AutoModelForMultipleChoice`, and `Speed` reuses the sequence
+    # classification head.
+    special_case_mapping = dict(
+        MultipleChoiceClassification="MultipleChoice", Speed="SequenceClassification"
+    )
+    pascal_case = special_case_mapping.get(pascal_case, pascal_case)
+    return f"AutoModelFor{pascal_case}"
+
+
+def _numericalise_labels_batch(examples: dict, label2id: dict[str, int] | None) -> dict:
+    """Numericalise labels in a batch without capturing the model object.
+
+    Keeping this as a module-level function prevents `datasets.Dataset.map` from
+    `dill`-pickling the full `HuggingFaceEncoderModel` (including weights) when
+    hashing the mapping function fingerprint.
+
+    Args:
+        examples:
+            The batch of examples to numericalise.
+        label2id:
+            Mapping from lowercase label strings to integer IDs, or None.
+
+    Returns:
+        The batch with numericalised labels.
+
+    Raises:
+        InvalidBenchmark:
+            If a label is not found in `label2id`.
+    """
+    if "label" in examples and label2id is not None:
+        new_labels: list[int] = []
+        for lbl in examples["label"]:
+            lbl_str = str(lbl).lower()
+            if lbl_str not in label2id:
+                raise InvalidBenchmark(
+                    f"One of the labels in the dataset, "
+                    f"{lbl_str}, does not occur in the "
+                    f"label2id dictionary {label2id}."
+                )
+            new_labels.append(label2id[lbl_str])
+        examples["label"] = new_labels
+    return examples
+
+
+def _tokenise_batch(
+    examples: dict,
+    tokeniser: "PreTrainedTokenizer | MistralCommonTokenizer",
+    padding: bool = False,
+) -> "BatchEncoding":
+    """Tokenise a batch without capturing the model object.
+
+    Omitting `padding=True` for attention-mask-aware models defers padding to the
+    data collator so each training and evaluation batch pads only to its own longest
+    sample instead of the longest sample in a 1,000-row `datasets.map` chunk.
+
+    Args:
+        examples:
+            The batch of examples containing a `text` column.
+        tokeniser:
+            The tokeniser to apply.
+        padding (optional):
+            Whether to statically pad within the mapping chunk. Defaults to False.
+
+    Returns:
+        The tokenised batch encoding.
+    """
+    return tokeniser(text=examples["text"], truncation=True, padding=padding)
 
 
 def get_model_repo_info(
@@ -1347,180 +1999,6 @@ def _infer_pipeline_tag(
     return "fill-mask"
 
 
-@cache_arguments("model_id", "revision", "num_labels", "id2label", "label2id")
-def load_hf_model_config(
-    model_id: str,
-    num_labels: int,
-    id2label: dict[int, str],
-    label2id: dict[str, int],
-    revision: str,
-    model_cache_dir: str | None,
-    api_key: str | None,
-    trust_remote_code: bool,
-    run_with_cli: bool,
-) -> "PretrainedConfig":
-    """Load the Hugging Face model configuration.
-
-    Args:
-        model_id:
-            The Hugging Face model ID.
-        num_labels:
-            The number of labels in the dataset.
-        id2label:
-            The mapping from label IDs to labels.
-        label2id:
-            The mapping from labels to label IDs.
-        revision:
-            The revision of the model.
-        model_cache_dir:
-            The directory to cache the model in.
-        api_key:
-            The Hugging Face API key.
-        trust_remote_code:
-            Whether to trust remote code.
-        run_with_cli:
-            Whether the script is being run with the CLI.
-
-    Returns:
-        The Hugging Face model configuration.
-
-    Raises:
-        InvalidModel:
-            If the model configuration could not be loaded.
-    """
-    for _ in range(num_attempts := 5):
-        try:
-            config = AutoConfig.from_pretrained(
-                pretrained_model_name_or_path=model_id,
-                num_labels=num_labels,
-                id2label=id2label,
-                label2id=label2id,
-                revision=revision,
-                token=get_hf_token(api_key=api_key),
-                trust_remote_code=trust_remote_code,
-                cache_dir=model_cache_dir,
-                local_files_only=not internet_connection_available(),
-            )
-            break
-        except Exception as e:
-            result = _handle_model_config_error(
-                error=e, model_id=model_id, run_with_cli=run_with_cli
-            )
-            if result == "retry":
-                continue
-            if isinstance(result, PretrainedConfig):
-                return result
-            if result is None:
-                raise
-            # result == "continue" - fall through to retry
-    else:
-        raise InvalidModel(
-            f"Couldn't load model config for {model_id!r} after {num_attempts} "
-            "attempts."
-        )
-
-    _set_pad_token_id(config=config)
-    return config
-
-
-@cache_arguments("model_id", "run_with_cli")
-def _handle_model_config_error(
-    error: Exception, model_id: str, run_with_cli: bool
-) -> t.Literal["retry", "continue"] | PretrainedConfig | None:
-    """Handle an error during model config loading.
-
-    Args:
-        error:
-            The exception that was raised.
-        model_id:
-            The model ID.
-        run_with_cli:
-            Whether running with CLI.
-
-    Returns:
-        "retry" to retry loading, "continue" to skip, a PretrainedConfig to return
-        immediately, or None to raise an exception.
-
-    Raises:
-        InvalidModel:
-            If the model config could not be loaded.
-        NeedsAdditionalArgument:
-            If trust_remote_code is required.
-    """
-    e = error
-    if isinstance(e, KeyError):
-        raise InvalidModel(
-            f"The model config for the model {model_id!r} could not be "
-            f"loaded, as the key {e.args[0]!r} was not found in the config."
-        ) from e
-
-    if isinstance(e, (OSError, GatedRepoError)):
-        if isinstance(e, GatedRepoError) or "gated repo" in str(e).lower():
-            raise InvalidModel(
-                f"The model {model_id!r} is a gated repository. Please ensure "
-                "that you are logged in with `hf auth login` or have provided a "
-                "valid Hugging Face access token with the `HUGGINGFACE_API_KEY` "
-                "or `HF_TOKEN` environment variable or the `--api-key` argument. "
-                "Also check that your account has access to this model."
-            ) from e
-        if not internet_connection_available():
-            log(
-                f"Couldn't load model config for {model_id!r} offline. "
-                f"The error was {e!r}. Returning minimal config.",
-                level=logging.WARNING,
-            )
-            return PretrainedConfig()
-        raise InvalidModel(
-            f"Couldn't load model config for {model_id!r}. The error was "
-            f"{e!r}. Skipping"
-        ) from e
-
-    if isinstance(e, (TimeoutError, RequestError)):
-        log(
-            f"Couldn't load model config for {model_id!r}. Retrying.",
-            level=logging.WARNING,
-        )
-        sleep(5)
-        return "retry"
-
-    if isinstance(e, ValueError):
-        if "awaiting a review from the repo authors" in str(e):
-            raise InvalidModel(
-                f"The model {model_id!r} is awaiting a review from the repository "
-                "authors. Please try again later."
-            ) from e
-        if "trust_remote_code" in str(e):
-            raise NeedsAdditionalArgument(
-                cli_argument="--trust-remote-code",
-                script_argument="trust_remote_code=True",
-                run_with_cli=run_with_cli,
-            ) from e
-        raise InvalidModel(
-            f"The config for the model {model_id!r} could not be loaded. The "
-            f"error was {e!r}."
-        ) from e
-
-    return None
-
-
-def _set_pad_token_id(config: PretrainedConfig) -> None:
-    """Set the PAD token ID from EOS token ID if not set.
-
-    Args:
-        config:
-            The model configuration to update.
-    """
-    if (
-        hasattr(config, "eos_token_id")
-        and config.eos_token_id is not None
-        and (not hasattr(config, "pad_token_id") or config.pad_token_id is None)
-    ):
-        if isinstance(config.eos_token_id, list):
-            config.pad_token_id = config.eos_token_id[0]
-        else:
-            config.pad_token_id = config.eos_token_id
-
-
 def get_model_release_date(
     hf_api: HfApi, model_id: str, revision: str, token: str | None
 ) -> str | None:
@@ -1670,482 +2148,3 @@ def _query_hub[T](
             )
             sleep(wait_time)
             attempt += 1
-
-
-def load_model_and_tokeniser(
-    model_config: "ModelConfig",
-    dataset_config: "DatasetConfig",
-    benchmark_config: "BenchmarkConfig",
-    dtype_override: "DataType | None" = None,
-) -> tuple["PreTrainedModel", Tokeniser]:
-    """Load the model and tokeniser.
-
-    Args:
-        model_config:
-            The model configuration.
-        dataset_config:
-            The dataset configuration.
-        benchmark_config:
-            The benchmark configuration
-        dtype_override (optional):
-            An explicit data type to load the model weights in, taking precedence
-            over the hardware-derived default. Used by the finetuning NaN-retry to
-            force a full fp32 reload. Defaults to None.
-
-    Returns:
-        A pair (model, tokeniser), with the loaded model and tokeniser
-
-    Raises:
-        InvalidBenchmark:
-            If the model could not be loaded for this particular dataset.
-    """
-    block_terminal_output()
-
-    model_id = model_config.model_id
-    task_group = dataset_config.task.task_group
-
-    id2label = dataset_config.id2label
-    config = load_hf_model_config(
-        model_id=model_id,
-        num_labels=len(id2label),
-        id2label=HashableDict(id2label),
-        label2id=HashableDict({label: idx for idx, label in id2label.items()}),
-        revision=model_config.revision,
-        model_cache_dir=model_config.model_cache_dir,
-        api_key=benchmark_config.api_key,
-        trust_remote_code=benchmark_config.trust_remote_code,
-        run_with_cli=benchmark_config.run_with_cli,
-    )
-
-    # If the model is a DeBERTaV2 model then ensure `pooler_hidden_size` matches
-    if config.model_type == "deberta-v2":
-        config.pooler_hidden_size = config.hidden_size
-
-    model_kwargs: dict[str, t.Any] = dict(
-        config=config,
-        ignore_mismatched_sizes=False,
-        revision=model_config.revision,
-        token=get_hf_token(api_key=benchmark_config.api_key),
-        cache_dir=model_config.model_cache_dir,
-        trust_remote_code=benchmark_config.trust_remote_code,
-        dtype=get_dtype(
-            device=benchmark_config.device,
-            dtype_is_set=config.to_dict().get("dtype") is not None,
-            bf16_available=(
-                torch.cuda.is_available() and torch.cuda.is_bf16_supported()
-            ),
-            dtype_override=dtype_override,
-        ),
-    )
-
-    model_cls_or_none: t.Type[PreTrainedModel] | None = t.cast(
-        "t.Type[PreTrainedModel] | None",
-        get_class_by_name(
-            class_name=task_group_to_class_name(task_group=task_group),
-            module_name="transformers",
-        ),
-    )
-
-    if not model_cls_or_none:
-        raise InvalidBenchmark(
-            f"The task group {task_group.value!r} does not correspond to a "
-            "Hugging Face AutoModel type (such as "
-            "`AutoModelForSequenceClassification`)."
-        )
-
-    model_or_tuple = _load_model_from_pretrained(
-        model_cls=model_cls_or_none,
-        model_id=model_config.model_id,
-        model_kwargs=model_kwargs,
-        task_group=task_group,
-    )
-
-    if isinstance(model_or_tuple, tuple):
-        model = t.cast(PreTrainedModel, model_or_tuple[0])
-    else:
-        model = t.cast(PreTrainedModel, model_or_tuple)
-
-    assert model is not None, "The model should not be None."
-    model = t.cast("PreTrainedModel", model)  # ty: ignore[redundant-cast]
-
-    model.eval()
-    model.to(benchmark_config.device)  # ty: ignore[invalid-argument-type]
-
-    if (
-        isinstance(model, PreTrainedModel)
-        and task_group == TaskGroup.QUESTION_ANSWERING
-    ):
-        model = setup_model_for_question_answering(model=model)
-
-    tokeniser = load_tokeniser(
-        model=model,
-        model_id=model_id,
-        trust_remote_code=benchmark_config.trust_remote_code,
-        model_config=model_config,
-    )
-
-    return model, tokeniser
-
-
-def _load_model_from_pretrained(
-    model_cls: t.Type[PreTrainedModel],
-    model_id: str,
-    model_kwargs: dict[str, t.Any],
-    task_group: TaskGroup,
-) -> PreTrainedModel | tuple[PreTrainedModel, ...]:
-    """Load a model from pretrained with error handling.
-
-    Args:
-        model_cls:
-            The model class to load.
-        model_id:
-            The model ID.
-        model_kwargs:
-            Keyword arguments for loading the model.
-        task_group:
-            The task group for error messages.
-
-    Returns:
-        The loaded model or tuple of models.
-
-    Raises:
-        InvalidModel:
-            If the model could not be loaded.
-        InvalidBenchmark:
-            If the model architecture doesn't support the task.
-    """
-    for _ in range(num_attempts := 5):
-        try:
-            return model_cls.from_pretrained(
-                pretrained_model_name_or_path=model_id, **model_kwargs
-            )
-        except (KeyError, RuntimeError) as e:
-            if not model_kwargs.get("ignore_mismatched_sizes", False):
-                log(
-                    f"{type(e).__name__} occurred during the loading "
-                    f"of the {model_id!r} model. Retrying with "
-                    "`ignore_mismatched_sizes` set to True.",
-                    level=logging.DEBUG,
-                )
-                model_kwargs["ignore_mismatched_sizes"] = True
-                continue
-            raise InvalidModel(
-                f"The model {model_id!r} could not be loaded. The error was {e!r}."
-            ) from e
-        except (TimeoutError, RequestError):
-            log(
-                f"Couldn't load the model {model_id!r}. Retrying.",
-                level=logging.WARNING,
-            )
-            sleep(5)
-            continue
-        except (OSError, ValueError) as e:
-            error_str = str(e)
-            if "checkpoint seems to be incorrect" in error_str:
-                raise InvalidModel(
-                    f"The model {model_id!r} has an incorrect checkpoint."
-                ) from e
-            if "trust_remote_code" in error_str:
-                raise InvalidModel(
-                    f"Loading the model {model_id!r} needs to trust remote code. "
-                    "If you trust the suppliers of this model, then you can enable "
-                    "this by setting the `--trust-remote-code` flag."
-                ) from e
-            if (
-                "Unrecognized configuration class" in error_str
-                and "AutoModelFor" in error_str
-            ):
-                raise InvalidBenchmark(
-                    f"The model {model_id!r} does not support the "
-                    f"task group {task_group.value!r} as its architecture is not "
-                    f"compatible with the required HuggingFace model class. "
-                    f"Error: {e}"
-                ) from e
-            raise InvalidModel(
-                f"The model {model_id!r} could not be loaded. The error was {e!r}."
-            ) from e
-    raise InvalidModel(
-        f"Could not load the model {model_id!r} after {num_attempts} attempts."
-    )
-
-
-def get_class_by_name(
-    class_name: str | c.Sequence[str], module_name: str
-) -> t.Type | None:
-    """Get a class by its name.
-
-    Args:
-        class_name:
-            The name of the class, written in kebab-case. The corresponding class name
-            must be the same, but written in PascalCase, and lying in a module with the
-            same name, but written in snake_case. If a list of strings is passed, the
-            first class that is found is returned.
-        module_name:
-            The name of the module where the class is located.
-
-    Returns:
-        The class. If the class is not found, None is returned.
-    """
-    if isinstance(class_name, str):
-        class_name = [class_name]
-
-    error_messages = list()
-    for name in class_name:
-        try:
-            module = importlib.import_module(name=module_name)
-            class_: t.Type = getattr(module, name)
-            return class_
-        except (ModuleNotFoundError, AttributeError) as e:
-            error_messages.append(str(e))
-
-    if error_messages:
-        errors = "\n- " + "\n- ".join(error_messages)
-        log(
-            f"Could not find the class with the name(s) {', '.join(class_name)}. The "
-            f"following error messages were raised: {errors}",
-            level=logging.DEBUG,
-        )
-
-    return None
-
-
-@cache_arguments()
-def get_dtype(
-    device: torch.device,
-    dtype_is_set: bool,
-    bf16_available: bool,
-    dtype_override: "DataType | None" = None,
-) -> str | torch.dtype:
-    """Get the torch dtype, used for loading the model.
-
-    Args:
-        device:
-            The device to use.
-        dtype_is_set:
-            Whether the data type is set in the model configuration.
-        bf16_available:
-            Whether bfloat16 is available.
-        dtype_override (optional):
-            An explicit data type to load the model weights in, taking precedence
-            over both the model configuration and the hardware-derived default. Used
-            by the finetuning NaN-retry, which reloads the model in full fp32 after
-            detecting NaN values under mixed precision; without honouring the
-            override the model would be reloaded in the same (NaN-producing) dtype.
-            Defaults to None.
-
-    Returns:
-        The dtype.
-    """
-    if dtype_override is not None:
-        return {
-            DataType.FP32: torch.float32,
-            DataType.FP16: torch.float16,
-            DataType.BF16: torch.bfloat16,
-        }[dtype_override]
-
-    using_cuda = device == torch.device("cuda")
-    if using_cuda and dtype_is_set:
-        return "auto"
-    elif using_cuda and bf16_available:
-        return torch.bfloat16
-    elif using_cuda:
-        return torch.float16
-    return torch.float32
-
-
-def load_tokeniser(
-    model: "PreTrainedModel | None",
-    model_id: str,
-    trust_remote_code: bool,
-    model_config: "ModelConfig",
-) -> Tokeniser:
-    """Load the tokeniser.
-
-    Args:
-        model:
-            The model, which is used to determine whether to add a prefix space to
-            the tokens. Can be None.
-        model_id:
-            The model identifier. Used for logging.
-        trust_remote_code:
-            Whether to trust remote code.
-        model_config:
-            The model configuration.
-
-    Returns:
-        The loaded tokeniser.
-
-    Raises:
-        InvalidModel:
-            If the tokeniser could not be loaded.
-    """
-    loading_kwargs: dict[str, bool | str] = dict(
-        use_fast=False if model_config.param == "slow-tokenizer" else True,
-        trust_remote_code=trust_remote_code,
-        padding_side="right",
-        truncation_side="right",
-        cache_dir=model_config.model_cache_dir,
-    )
-
-    # If the model is a subclass of a certain model types then we have to add a prefix
-    # space to the tokens, by the way the model is constructed.
-    if model is not None:
-        prefix_models = ["Roberta", "GPT", "Deberta"]
-        add_prefix = any(
-            model_type in type(model).__name__ for model_type in prefix_models
-        )
-        if add_prefix:
-            loading_kwargs["add_prefix_space"] = True
-
-    num_retries = 5
-    for attempt in range(num_retries):
-        try:
-            tokeniser: Tokeniser = AutoTokenizer.from_pretrained(
-                pretrained_model_name_or_path=model_id, **loading_kwargs
-            )  # ty: ignore[invalid-assignment]
-            break
-        except TypeError as e:
-            # XLM-RoBERTa variant models like 'EMBEDDIA/litlat-bert' raise TypeError
-            # when loading fast tokenizers. Fall back to slow tokenizer.
-            if loading_kwargs.get("use_fast", True):
-                log(
-                    f"TypeError occurred during the loading of the tokeniser for "
-                    f"{model_id!r}. Retrying with use_fast=False.",
-                    level=logging.DEBUG,
-                )
-                loading_kwargs["use_fast"] = False
-                continue
-            else:
-                raise InvalidModel(
-                    f"Could not load tokeniser for model {model_id!r}."
-                ) from e
-        except (JSONDecodeError, OSError) as e:
-            raise InvalidModel(
-                f"Could not load tokeniser for model {model_id!r}."
-            ) from e
-        except (TimeoutError, RequestError):
-            log(
-                f"Couldn't load tokeniser for {model_id!r}. Retrying.",
-                level=logging.WARNING,
-            )
-            sleep(5)
-            continue
-    else:
-        raise InvalidModel(
-            f"Could not load tokeniser for model {model_id!r} after {num_retries} "
-            "attempts."
-        )
-
-    tokeniser.bos_token, tokeniser.bos_token_id = get_bos_token(tokeniser=tokeniser)
-    tokeniser.eos_token, tokeniser.eos_token_id = get_eos_token(tokeniser=tokeniser)
-
-    return tokeniser
-
-
-def setup_model_for_question_answering(model: "PreTrainedModel") -> "PreTrainedModel":
-    """Setup a model for question answering.
-
-    Args:
-        model:
-            The model to setup.
-
-    Returns:
-        The setup model.
-
-    Raises:
-        InvalidModel:
-            If the model does not have token type embeddings.
-    """
-    children = get_children_of_module(name="model", module=model)
-    assert isinstance(children, dict)
-
-    if children:
-        attribute_list = list()
-        done = False
-        while not done:
-            for key, value in children.items():
-                attribute_list.append(key)
-                if isinstance(value, dict):
-                    children = value
-                else:
-                    done = True
-                break
-
-        token_type_embeddings = model
-        for attribute in attribute_list:
-            token_type_embeddings = getattr(token_type_embeddings, attribute)
-
-        token_type_embedding_tensor = token_type_embeddings.weight.data
-        assert isinstance(token_type_embedding_tensor, torch.Tensor)
-
-        # If the token type embeddings has shape (1, ...) then set the shape to
-        # (2, ...) by randomly initializing the second token type embedding
-        if token_type_embedding_tensor.shape[0] == 1:
-            if not hasattr(token_type_embeddings.weight, "data"):
-                raise InvalidModel(
-                    "The token type embeddings of the model do not have a `data` "
-                    "attribute, which is needed to modify the embeddings."
-                )
-            token_type_embeddings.weight.data = torch.cat(
-                tensors=(
-                    token_type_embedding_tensor,
-                    torch.rand_like(token_type_embedding_tensor),
-                ),
-                dim=0,
-            )
-            token_type_embeddings.num_embeddings = 2  # ty: ignore[invalid-assignment]
-
-        model.config.type_vocab_size = 2
-
-    return model
-
-
-def get_children_of_module(
-    name: str, module: nn.Module
-) -> nn.Module | dict[str, t.Any] | None:
-    """Get the children of a module.
-
-    Args:
-        name:
-            The name of the module.
-        module:
-            The module to get the children of.
-
-    Returns:
-        The children of the module, or None if the module has no children.
-    """
-    if len(list(module.children())) == 0:
-        if name == "token_type_embeddings":
-            return module
-        else:
-            return None
-    else:
-        submodules = dict()
-        for subname, submodule in module.named_children():
-            children = get_children_of_module(name=subname, module=submodule)
-            if children:
-                submodules[subname] = children
-        return submodules
-
-
-def task_group_to_class_name(task_group: TaskGroup) -> str:
-    """Convert a task group to a class name.
-
-    Args:
-        task_group:
-            The task group.
-
-    Returns:
-        The class name.
-    """
-    pascal_case = task_group.title().replace("_", "")
-
-    # Bridge task-group names that don't map 1:1 onto a Hugging Face AutoModel class:
-    # the multiple-choice group is internally named "..._classification" but the HF
-    # class is `AutoModelForMultipleChoice`, and `Speed` reuses the sequence
-    # classification head.
-    special_case_mapping = dict(
-        MultipleChoiceClassification="MultipleChoice", Speed="SequenceClassification"
-    )
-    pascal_case = special_case_mapping.get(pascal_case, pascal_case)
-    return f"AutoModelFor{pascal_case}"
