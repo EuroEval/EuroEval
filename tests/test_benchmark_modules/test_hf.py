@@ -207,7 +207,8 @@ def test_encoder_data_collator_pad_to_multiple_of(
     encoder._model = SimpleNamespace(  # ty: ignore[invalid-assignment]
         config=SimpleNamespace(
             max_position_embeddings=config_max_length, model_type="bert"
-        )
+        ),
+        forward=lambda input_ids=None, attention_mask=None: None,
     )
 
     collator = encoder.data_collator
@@ -824,7 +825,8 @@ def test_qa_data_collator_keeps_unrounded_padding(
         benchmark_config, device=torch.device("mps")
     )
     encoder._model = SimpleNamespace(  # ty: ignore[invalid-assignment]
-        config=SimpleNamespace(max_position_embeddings=160, model_type="bert")
+        config=SimpleNamespace(max_position_embeddings=160, model_type="bert"),
+        forward=lambda input_ids=None, attention_mask=None: None,
     )
 
     collator = encoder.data_collator
@@ -925,6 +927,19 @@ def test_sequence_classification_prepare_dataset_uses_dynamic_lengths(
             nonlocal pickle_attempts
             pickle_attempts += 1
             raise RuntimeError("Model should not be pickled during dataset.map")
+
+        def forward(
+            self, input_ids: object = None, attention_mask: object = None
+        ) -> None:
+            """Expose an `attention_mask`-aware forward signature for dynamic padding.
+
+            Args:
+                input_ids (optional):
+                    Token IDs placeholder.
+                attention_mask (optional):
+                    Attention mask placeholder.
+            """
+            return None
 
     vocab = {
         "[PAD]": 0,
@@ -1042,7 +1057,8 @@ def test_tokenizer_without_attention_mask_preserves_static_padding(
             max_position_embeddings=128,
             model_type="bert",
             label2id={"negative": 0, "positive": 1},
-        )
+        ),
+        forward=lambda input_ids=None, attention_mask=None: None,
     )
     encoder._tokeniser = tokeniser
     encoder.dataset_config = dataset_config

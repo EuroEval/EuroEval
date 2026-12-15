@@ -747,12 +747,14 @@ def _model_supports_dynamic_padding(
         return False
     forward = getattr(model, "forward", None)
     if not callable(forward):
-        return True
+        return False
     try:
         params = inspect.signature(forward).parameters
     except (TypeError, ValueError):
-        return True
-    return "attention_mask" in params
+        return False
+    return "attention_mask" in params or any(
+        param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values()
+    )
 
 
 def align_model_and_tokeniser(
