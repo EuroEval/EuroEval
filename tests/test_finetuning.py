@@ -1,5 +1,6 @@
 """Tests for the `finetuning` module."""
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -493,7 +494,13 @@ class TestGetTrainingArgs:
         assert args.logging_nan_inf_filter is False
 
     @pytest.mark.parametrize(
-        argnames=["mode"], argvalues=[("fsdp_env",), ("deepspeed_plugin",)]
+        argnames=["mode"],
+        argvalues=[
+            ("fsdp_env_true",),
+            ("fsdp_env_one",),
+            ("deepspeed_env_one",),
+            ("deepspeed_plugin",),
+        ],
     )
     def test_save_only_model_disabled_for_fsdp_and_deepspeed(
         self,
@@ -514,8 +521,19 @@ class TestGetTrainingArgs:
             mode:
                 Which distributed backend mechanism to simulate.
         """
-        if mode == "fsdp_env":
+        if mode == "fsdp_env_true":
             monkeypatch.setenv("ACCELERATE_USE_FSDP", "true")
+        elif mode == "fsdp_env_one":
+            monkeypatch.setenv("ACCELERATE_USE_FSDP", "1")
+        elif mode == "deepspeed_env_one":
+            monkeypatch.setenv("ACCELERATE_USE_DEEPSPEED", "1")
+            monkeypatch.setattr(
+                "accelerate.utils.DeepSpeedPlugin",
+                lambda **kwargs: SimpleNamespace(
+                    set_mixed_precision=lambda *args: None,
+                    set_deepspeed_weakref=lambda: None,
+                ),
+            )
         else:
             monkeypatch.setitem(
                 AcceleratorState._shared_state, "deepspeed_plugin", object()

@@ -648,6 +648,40 @@ def test_load_model_from_pretrained_keyerror_retry_and_message() -> None:
     assert mock_model_cls.from_pretrained.call_count == 2
 
 
+def test_qa_data_collator_keeps_unrounded_padding(
+    benchmark_config: BenchmarkConfig,
+) -> None:
+    """QA collation omits `pad_to_multiple_of` so QA window widths stay unchanged.
+
+    Args:
+        benchmark_config:
+            Benchmark configuration fixture.
+    """
+    qa_dataset_config = SimpleNamespace(
+        task=SimpleNamespace(task_group=TaskGroup.QUESTION_ANSWERING)
+    )
+    tokeniser = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(
+            WordLevel(vocab={"[PAD]": 0, "[UNK]": 1}, unk_token="[UNK]")
+        ),
+        pad_token="[PAD]",
+        unk_token="[UNK]",
+        model_max_length=160,
+    )
+    encoder = object.__new__(HuggingFaceEncoderModel)
+    encoder._tokeniser = tokeniser
+    encoder.dataset_config = qa_dataset_config  # ty: ignore[invalid-assignment]
+    encoder.benchmark_config = dataclasses.replace(
+        benchmark_config, device=torch.device("mps")
+    )
+    encoder._model = SimpleNamespace(  # ty: ignore[invalid-assignment]
+        config=SimpleNamespace(max_position_embeddings=160)
+    )
+
+    collator = encoder.data_collator
+    assert getattr(collator, "pad_to_multiple_of", None) is None
+
+
 @pytest.mark.parametrize(
     argnames=["repo_files", "requires_safetensors", "model_exists"],
     argvalues=[

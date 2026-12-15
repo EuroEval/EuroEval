@@ -347,12 +347,14 @@ def get_training_args(
         else OptimizerNames.ADAMW_TORCH
     )
 
+    save_only_model = _can_save_only_model()
+
     training_args = TrainingArguments(
         output_dir=model_config.model_cache_dir,
         eval_strategy=IntervalStrategy.STEPS,
         logging_strategy=logging_strategy,
         save_strategy="best",
-        save_only_model=_can_save_only_model(),
+        save_only_model=save_only_model,
         eval_steps=30,
         logging_steps=30,
         save_steps=30,
@@ -375,6 +377,8 @@ def get_training_args(
         ddp_find_unused_parameters=False,
         logging_nan_inf_filter=False,
     )
+    if not _can_save_only_model(training_args=training_args):
+        training_args.save_only_model = False
 
     # TEMP: Use only 1 GPU for now for finetuning
     if benchmark_config.device == torch.device("cuda"):
@@ -383,19 +387,33 @@ def get_training_args(
     return training_args
 
 
-def _can_save_only_model() -> bool:
+def _can_save_only_model(training_args: "TrainingArguments | None" = None) -> bool:
     """Return whether `save_only_model=True` is safe with `load_best_model_at_end`.
 
     Hugging Face `Trainer` rejects `save_only_model=True` together with
     `load_best_model_at_end=True` whenever FSDP or DeepSpeed is active.
 
+    Args:
+        training_args (optional):
+            A constructed `TrainingArguments` instance whose resolved FSDP and
+            DeepSpeed plugins should be checked. Defaults to None.
+
     Returns:
-        False when FSDP or DeepSpeed is configured via Accelerate environment
-        variables or initialized state, otherwise True.
+        False when FSDP or DeepSpeed is configured via `training_args`, Accelerate
+        environment variables, or initialized Accelerate state, otherwise True.
     """
+    if training_args is not None and (
+        getattr(training_args, "deepspeed_plugin", None) is not None
+        or bool(getattr(training_args, "fsdp_plugin_args", None))
+        or bool(getattr(training_args, "fsdp", None))
+        or bool(getattr(training_args, "deepspeed", None))
+    ):
+        return False
+    truthy_values = {"1", "true", "t", "yes", "y", "on"}
     if (
-        os.environ.get("ACCELERATE_USE_FSDP", "false").lower() == "true"
-        or os.environ.get("ACCELERATE_USE_DEEPSPEED", "false").lower() == "true"
+        os.environ.get("ACCELERATE_USE_FSDP", "false").strip().lower() in truthy_values
+        or os.environ.get("ACCELERATE_USE_DEEPSPEED", "false").strip().lower()
+        in truthy_values
     ):
         return False
     shared_state = AcceleratorState._shared_state

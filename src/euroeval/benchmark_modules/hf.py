@@ -189,15 +189,15 @@ class HuggingFaceEncoderModel(BenchmarkModule):
             device=self.benchmark_config.device, model_max_length=effective_max_length
         )
         match self.dataset_config.task.task_group:
-            case (
-                TaskGroup.SEQUENCE_CLASSIFICATION
-                | TaskGroup.TEXT_TO_TEXT
-                | TaskGroup.QUESTION_ANSWERING
-            ):
+            case TaskGroup.SEQUENCE_CLASSIFICATION | TaskGroup.TEXT_TO_TEXT:
                 return DataCollatorWithPadding(
                     tokenizer=self._tokeniser,
                     padding="longest",
                     pad_to_multiple_of=pad_to_multiple_of,
+                )
+            case TaskGroup.QUESTION_ANSWERING:
+                return DataCollatorWithPadding(
+                    tokenizer=self._tokeniser, padding="longest"
                 )
             case TaskGroup.MULTIPLE_CHOICE_CLASSIFICATION:
                 return encoder_multiple_choice.VariableChoiceCollator(
