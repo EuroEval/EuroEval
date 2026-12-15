@@ -9,6 +9,10 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Added the Swedish summarisation dataset `riksdagen-summ-sv`, built from CC0
+  public-domain Swedish parliamentary committee reports and government bills
+  (`naiss-se/riksdagen-summ-sv`). It is marked as `unofficial` for now. This was
+  contributed by @BirgerMoell ✨
 - Added an optional invalid-benchmark callback so callers can record unscorable planned
   evaluations while continuing the benchmark run.
 - Added resumable benchmark plan callbacks for broker-covered results.
