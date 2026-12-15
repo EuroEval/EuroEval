@@ -824,7 +824,7 @@ def test_qa_data_collator_keeps_unrounded_padding(
         benchmark_config, device=torch.device("mps")
     )
     encoder._model = SimpleNamespace(  # ty: ignore[invalid-assignment]
-        config=SimpleNamespace(max_position_embeddings=160)
+        config=SimpleNamespace(max_position_embeddings=160, model_type="bert")
     )
 
     collator = encoder.data_collator
@@ -1005,3 +1005,63 @@ def test_setup_model_for_qa_expands_single_row_token_type_embeddings() -> None:
     # Assert config and embedding sizes are updated
     assert model.config.type_vocab_size == 2
     assert token_type_embeddings.num_embeddings == 2
+
+
+def test_tokenizer_without_attention_mask_preserves_static_padding(
+    dataset_config: DatasetConfig, benchmark_config: BenchmarkConfig
+) -> None:
+    """Even allowlisted encoders keep static padding if tokenizer omits attention_mask.
+
+    Args:
+        dataset_config:
+            Dataset configuration fixture.
+        benchmark_config:
+            Benchmark configuration fixture.
+    """
+    vocab = {
+        "[PAD]": 0,
+        "[UNK]": 1,
+        "good": 2,
+        "very": 3,
+        "bad": 4,
+        "movie": 5,
+        "today": 6,
+    }
+    backend = Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]"))
+    backend.pre_tokenizer = Whitespace()
+    tokeniser = PreTrainedTokenizerFast(
+        tokenizer_object=backend,
+        pad_token="[PAD]",
+        unk_token="[UNK]",
+        model_max_length=128,
+        model_input_names=["input_ids"],
+    )
+    encoder = object.__new__(HuggingFaceEncoderModel)
+    encoder._model = SimpleNamespace(  # ty: ignore[invalid-assignment]
+        config=SimpleNamespace(
+            max_position_embeddings=128,
+            model_type="bert",
+            label2id={"negative": 0, "positive": 1},
+        )
+    )
+    encoder._tokeniser = tokeniser
+    encoder.dataset_config = dataset_config
+    encoder.benchmark_config = dataclasses.replace(
+        benchmark_config, device=torch.device("mps")
+    )
+
+    raw = DatasetDict(
+        {
+            "train": Dataset.from_dict(
+                {
+                    "text": ["good", "very bad movie today"],
+                    "label": ["positive", "negative"],
+                }
+            )
+        }
+    )
+    prepared = encoder.prepare_dataset(dataset=raw, task=dataset_config.task, itr_idx=0)
+    assert len(prepared["train"]["input_ids"][0]) == len(
+        prepared["train"]["input_ids"][1]
+    )
+    assert getattr(encoder.data_collator, "pad_to_multiple_of", None) is None

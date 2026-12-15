@@ -204,7 +204,9 @@ class HuggingFaceEncoderModel(BenchmarkModule):
             "The data collator property is only supported for models with a "
             "Hugging Face tokeniser."
         )
-        supports_dynamic_padding = _model_supports_dynamic_padding(model=self._model)
+        supports_dynamic_padding = _model_supports_dynamic_padding(
+            model=self._model, tokeniser=self._tokeniser
+        )
         effective_max_length = _get_effective_max_length(
             tokeniser=self._tokeniser, model_max_length=self.model_max_length
         )
@@ -548,7 +550,9 @@ class HuggingFaceEncoderModel(BenchmarkModule):
             The prepared dataset.
         """
         label2id: dict[str, int] | None = self._model.config.label2id  # ty: ignore[invalid-assignment]
-        static_padding = not _model_supports_dynamic_padding(model=self._model)
+        static_padding = not _model_supports_dynamic_padding(
+            model=self._model, tokeniser=self._tokeniser
+        )
         return dataset.map(
             partial(_numericalise_labels_batch, label2id=label2id),
             batched=True,
@@ -571,7 +575,9 @@ class HuggingFaceEncoderModel(BenchmarkModule):
         Returns:
             The prepared dataset.
         """
-        static_padding = not _model_supports_dynamic_padding(model=self._model)
+        static_padding = not _model_supports_dynamic_padding(
+            model=self._model, tokeniser=self._tokeniser
+        )
         return dataset.map(
             partial(_tokenise_batch, tokeniser=self._tokeniser, padding=static_padding),
             batched=True,
@@ -589,7 +595,9 @@ class HuggingFaceEncoderModel(BenchmarkModule):
         Returns:
             The prepared dataset.
         """
-        static_padding = not _model_supports_dynamic_padding(model=self._model)
+        static_padding = not _model_supports_dynamic_padding(
+            model=self._model, tokeniser=self._tokeniser
+        )
         return dataset.map(
             partial(
                 token_classification.tokenize_and_align_labels,
@@ -707,25 +715,35 @@ def _get_pad_to_multiple_of(device: torch.device, model_max_length: int) -> int 
     return None
 
 
-def _model_supports_dynamic_padding(model: torch.nn.Module) -> bool:
-    """Return whether `model` is a verified padding-invariant encoder architecture.
+def _model_supports_dynamic_padding(
+    model: torch.nn.Module, tokeniser: "PreTrainedTokenizer | MistralCommonTokenizer"
+) -> bool:
+    """Return whether `model` and `tokeniser` support padding-invariant dynamic batches.
 
-    Only models whose `config.model_type` is in `_PADDING_INVARIANT_MODEL_TYPES`
-    and whose `forward` accepts `attention_mask` switch to dynamic per-batch
-    padding. Architectures whose transforms or attention depend on padded sequence
-    width (such as FNet, Reformer, BigBird, Nystromformer, or custom models) keep
-    static chunk padding and unrounded collation to preserve score parity.
+    Only models whose `config.model_type` is in `_PADDING_INVARIANT_MODEL_TYPES`,
+    whose `forward` accepts `attention_mask`, and whose tokeniser emits
+    `attention_mask` (`"attention_mask" in tokeniser.model_input_names`) switch to
+    dynamic per-batch padding. Architectures or tokenisers that do not mask padded
+    positions keep static chunk padding and unrounded collation to preserve score
+    parity.
 
     Args:
         model:
             The model to inspect.
+        tokeniser:
+            The active tokeniser supplying model inputs.
 
     Returns:
         True if dynamic padding and `pad_to_multiple_of` collation are safe for
-        this model, otherwise False.
+        this model and tokeniser, otherwise False.
     """
     config = getattr(model, "config", None)
     if getattr(config, "model_type", None) not in _PADDING_INVARIANT_MODEL_TYPES:
+        return False
+    model_input_names = getattr(tokeniser, "model_input_names", None)
+    if not isinstance(model_input_names, c.Collection) or (
+        "attention_mask" not in model_input_names
+    ):
         return False
     forward = getattr(model, "forward", None)
     if not callable(forward):
