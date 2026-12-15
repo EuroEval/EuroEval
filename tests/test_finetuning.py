@@ -412,7 +412,7 @@ class TestGetTrainingArgs:
     @pytest.mark.parametrize(
         argnames=["device_name", "expected_optim"],
         argvalues=[
-            ("cuda", OptimizerNames.ADAMW_TORCH_FUSED),
+            ("cuda", OptimizerNames.ADAMW_TORCH),
             ("mps", OptimizerNames.ADAMW_TORCH_FUSED),
             ("cpu", OptimizerNames.ADAMW_TORCH),
         ],
@@ -424,7 +424,7 @@ class TestGetTrainingArgs:
         device_name: str,
         expected_optim: OptimizerNames,
     ) -> None:
-        """Use fused AdamW on accelerators and standard AdamW on CPU.
+        """Use fused AdamW on MPS and standard AdamW on CUDA and CPU.
 
         Args:
             benchmark_config:

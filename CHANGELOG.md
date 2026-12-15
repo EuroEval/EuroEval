@@ -27,7 +27,7 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   `datasets.map` model pickling during encoder dataset preparation, skip gathering QA
   logits on validation-only steps, and enable best-model-only checkpointing (outside
   FSDP/DeepSpeed), aligned `pad_to_multiple_of` collator rounding, and fused AdamW on
-  accelerators.
+  MPS.
 
 ### Removed
 

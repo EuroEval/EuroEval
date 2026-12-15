@@ -343,7 +343,7 @@ def get_training_args(
 
     optim = (
         OptimizerNames.ADAMW_TORCH_FUSED
-        if benchmark_config.device.type in {"cuda", "mps"}
+        if benchmark_config.device.type == "mps"
         else OptimizerNames.ADAMW_TORCH
     )
 
