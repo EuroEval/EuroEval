@@ -6,8 +6,6 @@ import typing as t
 from collections import defaultdict
 
 import numpy as np
-import torch.utils.data
-from torch.utils.data import SequentialSampler
 from transformers.tokenization_utils_base import (
     PreTrainedTokenizerBase,
     TruncationStrategy,
@@ -82,29 +80,6 @@ class QuestionAnsweringTrainer(Trainer):
 
         # Set the label names
         self.label_names = ["start_positions", "end_positions"]
-
-    def _get_eval_sampler(
-        self, eval_dataset: torch.utils.data.Dataset | None
-    ) -> SequentialSampler | None:
-        """Return a sequential sampler so QA predictions stay aligned with features.
-
-        `Trainer._get_eval_sampler` switches to `LengthGroupedSampler` when
-        `train_sampling_strategy == "group_by_length"`, which reorders evaluation
-        batches and misaligns `output.predictions` with `prepared_dataset` during
-        QA post-processing.
-
-        Args:
-            eval_dataset:
-                The dataset to sample for evaluation, or None.
-
-        Returns:
-            A sequential sampler on single-process runs, or None.
-        """
-        if eval_dataset is None or not isinstance(eval_dataset, c.Sized):
-            return None
-        if self.args.world_size <= 1:
-            return SequentialSampler(eval_dataset)
-        return None
 
     def evaluate(  # ty: ignore[invalid-method-override]
         self,
@@ -430,15 +405,9 @@ def find_valid_answers(
         A list of the valid answers, each being a dictionary with keys "text" and
         "score", the score being the sum of the start and end logits.
     """
-    # Fetch the top-k predictions for the start- and end token indices, slicing to the
-    # feature's unpadded length so right-padded batch logits cannot enter top-k.
-    num_tokens = len(offset_mapping)
-    start_indexes = np.argsort(start_logits[:num_tokens])[
-        -1 : -num_best_logits - 1 : -1
-    ].tolist()
-    end_indexes = np.argsort(end_logits[:num_tokens])[
-        -1 : -num_best_logits - 1 : -1
-    ].tolist()
+    # Fetch the top-k predictions for the start- and end token indices
+    start_indexes = np.argsort(start_logits)[-1 : -num_best_logits - 1 : -1].tolist()
+    end_indexes = np.argsort(end_logits)[-1 : -num_best_logits - 1 : -1].tolist()
 
     # We loop over all combinations of starting and ending indexes for valid answers
     valid_answers = list()
@@ -621,7 +590,7 @@ def prepare_test_examples(
         stride=stride,
         return_overflowing_tokens=True,
         return_offsets_mapping=True,
-        padding=False,
+        padding="max_length",
     )
 
     # Since one example might give us several features if it has a long context, we
@@ -716,7 +685,7 @@ def prepare_train_examples(
         stride=stride,
         return_overflowing_tokens=True,
         return_offsets_mapping=True,
-        padding=False,
+        padding="max_length",
     )
 
     # Since one example might give us several features if it has a long context, we

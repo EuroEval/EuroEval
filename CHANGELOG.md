@@ -23,11 +23,11 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - Transfer encoder ownership to finetuning so prior encoder instances can be released
   before subsequent iterations or out-of-memory retries.
 - Release encoder models after alignment instead of retaining them in argument caches.
-- Avoid static chunk/max-length pre-padding and bound-method `datasets.map` model
-  pickling during encoder dataset preparation, keep QA evaluation sequentially ordered
-  and loss-only on validation steps, and enable best-model-only checkpointing,
-  length-grouped training batches, safe `pad_to_multiple_of` collator rounding, and
-  fused AdamW on accelerators.
+- Avoid static chunk pre-padding for sequence/token classification and bound-method
+  `datasets.map` model pickling during encoder dataset preparation, skip gathering QA
+  logits on validation-only steps, and enable best-model-only checkpointing (outside
+  FSDP/DeepSpeed), aligned `pad_to_multiple_of` collator rounding, and fused AdamW on
+  accelerators.
 
 ### Removed
 

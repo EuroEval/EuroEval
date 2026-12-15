@@ -3,11 +3,13 @@
 import collections.abc as c
 import json
 import logging
+import os
 import sys
 import typing as t
 from functools import partial
 
 import torch
+from accelerate.state import AcceleratorState
 from transformers.trainer_callback import (
     EarlyStoppingCallback,
     PrinterCallback,
@@ -350,7 +352,7 @@ def get_training_args(
         eval_strategy=IntervalStrategy.STEPS,
         logging_strategy=logging_strategy,
         save_strategy="best",
-        save_only_model=True,
+        save_only_model=_can_save_only_model(),
         eval_steps=30,
         logging_steps=30,
         save_steps=30,
@@ -371,7 +373,6 @@ def get_training_args(
         bf16=dtype == DataType.BF16,
         disable_tqdm=not benchmark_config.progress_bar,
         ddp_find_unused_parameters=False,
-        train_sampling_strategy="group_by_length",
         logging_nan_inf_filter=False,
     )
 
@@ -380,6 +381,31 @@ def get_training_args(
         training_args._n_gpu = 1
 
     return training_args
+
+
+def _can_save_only_model() -> bool:
+    """Return whether `save_only_model=True` is safe with `load_best_model_at_end`.
+
+    Hugging Face `Trainer` rejects `save_only_model=True` together with
+    `load_best_model_at_end=True` whenever FSDP or DeepSpeed is active.
+
+    Returns:
+        False when FSDP or DeepSpeed is configured via Accelerate environment
+        variables or initialized state, otherwise True.
+    """
+    if (
+        os.environ.get("ACCELERATE_USE_FSDP", "false").lower() == "true"
+        or os.environ.get("ACCELERATE_USE_DEEPSPEED", "false").lower() == "true"
+    ):
+        return False
+    shared_state = AcceleratorState._shared_state
+    if (
+        shared_state.get("fsdp_plugin") is not None
+        or shared_state.get("deepspeed_plugin") is not None
+        or shared_state.get("deepspeed_plugins") is not None
+    ):
+        return False
+    return True
 
 
 def remove_extra_tensors_from_logits(

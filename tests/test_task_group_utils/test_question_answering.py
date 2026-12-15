@@ -21,8 +21,6 @@ from euroeval.task_group_utils.question_answering import (
     QuestionAnsweringTrainer,
     _answer_text_from_offsets,
     find_valid_answers,
-    prepare_test_examples,
-    prepare_train_examples,
 )
 
 
@@ -70,38 +68,36 @@ class TestAnswerTextFromOffsets:
         assert _answer_text_from_offsets(offsets, 2, 2, context) == "Amsterdam"
 
 
-class TestDynamicQAPreparationAndEvaluation:
-    """Verify QA preparation avoids max-length padding and keeps eval order aligned."""
+class TestFindValidAnswersRobbertOffsets:
+    """`find_valid_answers` must emit the repaired span, not the truncated one."""
 
-    def test_prepare_examples_do_not_pad_to_max_length(self) -> None:
-        """Short QA examples remain unpadded instead of padding to `max_length`."""
-        tokeniser = _make_fast_qa_tokeniser(model_max_length=128)
-        train_batch = {
-            "id": ["short", "longer"],
-            "question": ["where", "where is paris"],
-            "context": ["paris", "paris is capital of france located"],
-            "answers": [
-                {"text": ["paris"], "answer_start": [0]},
-                {"text": ["france"], "answer_start": [20]},
-            ],
-        }
-        train_prepared = prepare_train_examples(
-            examples=train_batch,  # ty: ignore[invalid-argument-type]
-            tokeniser=tokeniser,  # ty: ignore[invalid-argument-type]
+    def test_best_answer_keeps_the_leading_letter(self) -> None:
+        """The predicted span is the full gold word despite a +1 start offset."""
+        context = "Amsterdam is the capital"
+        offset_mapping = [(-1, -1), (1, 9), (10, 12), (13, 16), (17, 24)]
+        start_logits = np.array([-10.0, 5.0, 0.0, 0.0, 0.0])
+        end_logits = np.array([-10.0, 5.0, 0.0, 0.0, 0.0])
+        answers = find_valid_answers(
+            start_logits=start_logits,
+            end_logits=end_logits,
+            offset_mapping=offset_mapping,
+            context=context,
+            max_answer_length=30,
+            num_best_logits=5,
+            min_null_score=-100.0,
         )
-        test_prepared = prepare_test_examples(
-            examples={k: v for k, v in train_batch.items() if k != "answers"},  # ty: ignore[invalid-argument-type]
-            tokeniser=tokeniser,  # ty: ignore[invalid-argument-type]
-        )
-        assert len(train_prepared["input_ids"][0]) < len(train_prepared["input_ids"][1])
-        assert len(train_prepared["input_ids"][1]) < 96
-        assert len(test_prepared["input_ids"][0]) < len(test_prepared["input_ids"][1])
-        assert len(test_prepared["input_ids"][1]) < 96
+        texts = {answer["text"] for answer in answers}
+        assert "Amsterdam" in texts
+        assert "msterdam" not in texts
 
-    def test_qa_trainer_evaluate_preserves_order_and_loss_only_mode(
+
+class TestQuestionAnsweringTrainerEvaluate:
+    """Verify QA validation skips logits while test evaluation computes spans."""
+
+    def test_evaluate_uses_prediction_loss_only_without_orig_dataset(
         self, tmp_path: Path
     ) -> None:
-        """QA evaluation skips logits on val-only checks and preserves test order.
+        """Validation-only evaluation passes `prediction_loss_only=True` to steps.
 
         Args:
             tmp_path:
@@ -157,8 +153,6 @@ class TestDynamicQAPreparationAndEvaluation:
                     end_logits=t.cast(torch.FloatTensor, end_logits),
                 )
 
-        # Put a shorter example before a longer example so LengthGroupedSampler would
-        # invert their order if _get_eval_sampler did not enforce SequentialSampler.
         orig_test = Dataset.from_dict(
             {
                 "id": ["first-short", "second-long"],
@@ -191,6 +185,7 @@ class TestDynamicQAPreparationAndEvaluation:
         )
 
         captured_predictions: list[dict[str, t.Any]] = []
+        observed_loss_only_flags: list[bool] = []
 
         def capture_metrics(eval_pred: EvalPrediction) -> dict[str, float]:
             """Capture post-processed QA predictions for assertion.
@@ -207,7 +202,40 @@ class TestDynamicQAPreparationAndEvaluation:
             )
             return {"f1": 100.0}
 
-        trainer = QuestionAnsweringTrainer(
+        class RecordingQATrainer(QuestionAnsweringTrainer):
+            """Record `prediction_loss_only` passed into `prediction_step`."""
+
+            def prediction_step(
+                self,
+                model: torch.nn.Module,
+                inputs: dict[str, torch.Tensor | t.Any],
+                prediction_loss_only: bool,
+                ignore_keys: list[str] | None = None,
+            ) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
+                """Record `prediction_loss_only` and delegate to base `prediction_step`.
+
+                Args:
+                    model:
+                        The model under evaluation.
+                    inputs:
+                        Batch inputs dictionary.
+                    prediction_loss_only:
+                        Whether logits should be omitted.
+                    ignore_keys (optional):
+                        Output keys to ignore. Defaults to None.
+
+                Returns:
+                    The `(loss, logits, labels)` tuple from `super().prediction_step`.
+                """
+                observed_loss_only_flags.append(prediction_loss_only)
+                return super().prediction_step(
+                    model=model,
+                    inputs=inputs,
+                    prediction_loss_only=prediction_loss_only,
+                    ignore_keys=ignore_keys,
+                )
+
+        trainer = RecordingQATrainer(
             model=SequenceAwareQAModel(),
             processing_class=tokeniser,
             args=TrainingArguments(
@@ -215,7 +243,6 @@ class TestDynamicQAPreparationAndEvaluation:
                 per_device_eval_batch_size=1,
                 use_cpu=True,
                 report_to=[],
-                train_sampling_strategy="group_by_length",
             ),
             train_dataset=prepared_val,
             eval_dataset=prepared_val,
@@ -229,13 +256,18 @@ class TestDynamicQAPreparationAndEvaluation:
         val_metrics = trainer.evaluate()
         assert "eval_loss" in val_metrics
         assert captured_predictions == []
+        assert observed_loss_only_flags
+        assert all(flag is True for flag in observed_loss_only_flags)
 
+        observed_loss_only_flags.clear()
         test_metrics = trainer.evaluate(
             eval_dataset=prepared_test,
             orig_eval_dataset=orig_test,
             metric_key_prefix="test",
         )
         assert test_metrics["test_f1"] == 100.0
+        assert observed_loss_only_flags
+        assert all(flag is False for flag in observed_loss_only_flags)
         assert [p["prediction_text"] for p in captured_predictions] == [
             "paris",
             "france",
@@ -276,43 +308,3 @@ def _make_fast_qa_tokeniser(model_max_length: int = 128) -> PreTrainedTokenizerF
         model_max_length=model_max_length,
         padding_side="right",
     )
-
-
-class TestFindValidAnswersRobbertOffsets:
-    """`find_valid_answers` must emit the repaired span, not the truncated one."""
-
-    def test_best_answer_keeps_the_leading_letter(self) -> None:
-        """The predicted span is the full gold word despite a +1 start offset."""
-        context = "Amsterdam is the capital"
-        offset_mapping = [(-1, -1), (1, 9), (10, 12), (13, 16), (17, 24)]
-        start_logits = np.array([-10.0, 5.0, 0.0, 0.0, 0.0])
-        end_logits = np.array([-10.0, 5.0, 0.0, 0.0, 0.0])
-        answers = find_valid_answers(
-            start_logits=start_logits,
-            end_logits=end_logits,
-            offset_mapping=offset_mapping,
-            context=context,
-            max_answer_length=30,
-            num_best_logits=5,
-            min_null_score=-100.0,
-        )
-        texts = {answer["text"] for answer in answers}
-        assert "Amsterdam" in texts
-        assert "msterdam" not in texts
-
-    def test_trailing_padding_logits_are_ignored(self) -> None:
-        """Right-padded logits beyond `offset_mapping` cannot displace valid spans."""
-        context = "Amsterdam is the capital"
-        offset_mapping = [(-1, -1), (0, 9), (10, 12), (13, 16), (17, 24)]
-        start_logits = np.array([-10.0, 2.0, 0.0, 0.0, 0.0, 99.0, 98.0, 97.0])
-        end_logits = np.array([-10.0, 2.0, 0.0, 0.0, 0.0, 99.0, 98.0, 97.0])
-        answers = find_valid_answers(
-            start_logits=start_logits,
-            end_logits=end_logits,
-            offset_mapping=offset_mapping,
-            context=context,
-            max_answer_length=30,
-            num_best_logits=2,
-            min_null_score=-100.0,
-        )
-        assert [answer["text"] for answer in answers][0] == "Amsterdam"

@@ -14,7 +14,11 @@ from huggingface_hub.hf_api import HfApi
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
-from transformers import PreTrainedTokenizerFast
+from transformers import (
+    GPT2Config,
+    GPT2ForSequenceClassification,
+    PreTrainedTokenizerFast,
+)
 from transformers.models.xlm_roberta import (
     XLMRobertaConfig,
     XLMRobertaForQuestionAnswering,
@@ -23,6 +27,7 @@ from transformers.models.xlm_roberta import (
 from euroeval.benchmark_modules.hf import (
     HuggingFaceEncoderModel,
     _load_model_from_pretrained,
+    align_model_and_tokeniser,
     get_dtype,
     get_model_release_date,
     get_model_repo_info,
@@ -65,28 +70,99 @@ class TestBPCGating:
             )
 
 
+def test_aligned_collator_never_exceeds_probed_context_limit(
+    dataset_config: DatasetConfig, benchmark_config: BenchmarkConfig
+) -> None:
+    """Collator padding stays within the probed context limit even with an override.
+
+    Regression test: setting `max_context_length=136` on a 130-position model aligns
+    the tokeniser to 130; rounding batches to a multiple of 8/32 would pad to 136 and
+    raise an `IndexError` in the model's positional embeddings.
+
+    Args:
+        dataset_config:
+            Dataset configuration fixture.
+        benchmark_config:
+            Benchmark configuration fixture.
+    """
+    config = GPT2Config(
+        vocab_size=128,
+        n_embd=16,
+        n_layer=1,
+        n_head=2,
+        n_positions=130,
+        bos_token_id=0,
+        eos_token_id=0,
+        pad_token_id=0,
+    )
+    config.num_labels = 2
+    model = GPT2ForSequenceClassification(config=config)
+    tokeniser = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(
+            WordLevel(vocab={"[PAD]": 0, "[UNK]": 1, "word": 2}, unk_token="[UNK]")
+        ),
+        pad_token="[PAD]",
+        unk_token="[UNK]",
+        model_max_length=136,
+    )
+    model, tokeniser = align_model_and_tokeniser(
+        model=model,
+        tokeniser=tokeniser,  # ty: ignore[invalid-argument-type]
+        model_max_length=136,
+    )
+    assert tokeniser.model_max_length == 130
+
+    encoder = object.__new__(HuggingFaceEncoderModel)
+    encoder._model = model
+    encoder._tokeniser = tokeniser
+    encoder.dataset_config = dataset_config
+    encoder.benchmark_config = dataclasses.replace(
+        benchmark_config, device=torch.device("mps"), max_context_length=136
+    )
+
+    collator = encoder.data_collator
+    assert getattr(collator, "pad_to_multiple_of", None) is None
+
+    batch = collator(
+        [{"input_ids": [2] * 130, "attention_mask": [1] * 130, "label": 0}]
+    )
+    assert batch["input_ids"].shape == (1, 130)
+    with torch.inference_mode():
+        outputs = model(
+            input_ids=batch["input_ids"], attention_mask=batch["attention_mask"]
+        )
+    assert outputs.logits.shape == (1, 2)
+
+
 @pytest.mark.parametrize(
-    argnames=["device_name", "model_max_length", "expected_multiple"],
+    argnames=[
+        "device_name",
+        "tokeniser_max_length",
+        "config_max_length",
+        "expected_multiple",
+    ],
     argvalues=[
-        ("mps", 512, 32),
-        ("mps", 2048, 32),
-        ("mps", 144, 16),
-        ("mps", 136, 8),
-        ("mps", 500, None),
-        ("mps", 64, None),
-        ("cuda", 512, 8),
-        ("cpu", 512, 8),
-        ("cpu", 500, None),
+        ("mps", 512, 512, 32),
+        ("mps", 2048, 2048, 32),
+        ("mps", 144, 144, 16),
+        ("mps", 136, 136, 8),
+        ("mps", 130, 136, None),
+        ("mps", 500, 500, None),
+        ("mps", 64, 64, 32),
+        ("cuda", 512, 512, 8),
+        ("cpu", 512, 512, 8),
+        ("cpu", 500, 500, None),
     ],
 )
 def test_encoder_data_collator_pad_to_multiple_of(
     dataset_config: DatasetConfig,
     benchmark_config: BenchmarkConfig,
     device_name: str,
-    model_max_length: int,
+    tokeniser_max_length: int,
+    config_max_length: int,
     expected_multiple: int | None,
 ) -> None:
-    """`data_collator` chooses a safe `pad_to_multiple_of` dividing `model_max_length`.
+    """`data_collator` chooses a safe `pad_to_multiple_of` dividing the aligned limit.
 
     Args:
         dataset_config:
@@ -95,8 +171,10 @@ def test_encoder_data_collator_pad_to_multiple_of(
             Benchmark configuration fixture.
         device_name:
             Target device name for this case.
-        model_max_length:
-            Advertised context length for the model.
+        tokeniser_max_length:
+            Aligned maximum length on the tokeniser.
+        config_max_length:
+            Maximum position length reported by the model config.
         expected_multiple:
             Expected `pad_to_multiple_of` value on the returned collator.
     """
@@ -106,7 +184,7 @@ def test_encoder_data_collator_pad_to_multiple_of(
         ),
         pad_token="[PAD]",
         unk_token="[UNK]",
-        model_max_length=model_max_length,
+        model_max_length=tokeniser_max_length,
     )
     encoder = object.__new__(HuggingFaceEncoderModel)
     encoder._tokeniser = tokeniser
@@ -115,7 +193,7 @@ def test_encoder_data_collator_pad_to_multiple_of(
         benchmark_config, device=torch.device(device_name)
     )
     encoder._model = SimpleNamespace(  # ty: ignore[invalid-assignment]
-        config=SimpleNamespace(max_position_embeddings=model_max_length)
+        config=SimpleNamespace(max_position_embeddings=config_max_length)
     )
 
     collator = encoder.data_collator
@@ -647,19 +725,22 @@ def test_sequence_classification_prepare_dataset_uses_dynamic_lengths(
         benchmark_config:
             Benchmark configuration fixture.
     """
+    pickle_attempts = 0
 
     class UnpicklableModel:
-        """Fail if `datasets.map` attempts to pickle `self._model`."""
+        """Record any attempt by `datasets.map` to pickle `self._model`."""
 
         config = MagicMock(label2id={"negative": 0, "positive": 1})
 
         def __reduce__(self) -> tuple:
-            """Raise if pickled during dataset fingerprinting.
+            """Count serialization attempts during dataset fingerprinting.
 
             Raises:
                 RuntimeError:
-                    Always raised to prove `self._model` is never pickled.
+                    Always raised after recording the attempt.
             """
+            nonlocal pickle_attempts
+            pickle_attempts += 1
             raise RuntimeError("Model should not be pickled during dataset.map")
 
     vocab = {
@@ -698,6 +779,7 @@ def test_sequence_classification_prepare_dataset_uses_dynamic_lengths(
     )
     prepared = encoder.prepare_dataset(dataset=raw, task=dataset_config.task, itr_idx=0)
 
+    assert pickle_attempts == 0
     assert len(prepared["train"]["input_ids"][0]) == 1
     assert len(prepared["train"]["input_ids"][1]) == 4
     assert prepared["train"]["label"] == [1, 0]

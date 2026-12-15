@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import torch
+from accelerate.state import AcceleratorState
 from transformers.trainer_utils import IntervalStrategy, SaveStrategy
 from transformers.training_args import OptimizerNames, TrainingArguments
 
@@ -471,7 +472,7 @@ class TestGetTrainingArgs:
     def test_save_and_sampling_defaults(
         self, benchmark_config: BenchmarkConfig, model_config: ModelConfig
     ) -> None:
-        """Save only the best model weights and group training batches by length.
+        """Save only the best model weights while keeping random training batches.
 
         Args:
             benchmark_config:
@@ -488,8 +489,45 @@ class TestGetTrainingArgs:
         )
         assert args.save_strategy == SaveStrategy.BEST
         assert args.save_only_model is True
-        assert args.train_sampling_strategy == "group_by_length"
+        assert args.train_sampling_strategy == "random"
         assert args.logging_nan_inf_filter is False
+
+    @pytest.mark.parametrize(
+        argnames=["mode"], argvalues=[("fsdp_env",), ("deepspeed_plugin",)]
+    )
+    def test_save_only_model_disabled_for_fsdp_and_deepspeed(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        benchmark_config: BenchmarkConfig,
+        model_config: ModelConfig,
+        mode: str,
+    ) -> None:
+        """Retain full checkpoints when FSDP or DeepSpeed is configured.
+
+        Args:
+            monkeypatch:
+                Pytest fixture for setting environment variables or shared state.
+            benchmark_config:
+                Benchmark configuration exercised by the test.
+            model_config:
+                Model configuration exercised by the test.
+            mode:
+                Which distributed backend mechanism to simulate.
+        """
+        if mode == "fsdp_env":
+            monkeypatch.setenv("ACCELERATE_USE_FSDP", "true")
+        else:
+            monkeypatch.setitem(
+                AcceleratorState._shared_state, "deepspeed_plugin", object()
+            )
+        args = get_training_args(
+            benchmark_config=benchmark_config,
+            model_config=model_config,
+            iteration_idx=0,
+            dtype=DataType.FP32,
+            batch_size=None,
+        )
+        assert args.save_only_model is False
 
     @pytest.mark.parametrize(
         argnames=["device_name", "expected_use_cpu"],
