@@ -15,11 +15,17 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import (
+    BigBirdConfig,
+    BigBirdForSequenceClassification,
     FNetConfig,
     FNetForSequenceClassification,
-    GPT2Config,
-    GPT2ForSequenceClassification,
+    MPNetConfig,
+    MPNetForSequenceClassification,
+    NystromformerConfig,
+    NystromformerForSequenceClassification,
     PreTrainedTokenizerFast,
+    ReformerConfig,
+    ReformerForSequenceClassification,
 )
 from transformers.models.xlm_roberta import (
     XLMRobertaConfig,
@@ -87,24 +93,28 @@ def test_aligned_collator_never_exceeds_probed_context_limit(
         benchmark_config:
             Benchmark configuration fixture.
     """
-    config = GPT2Config(
+    config = MPNetConfig(
         vocab_size=128,
-        n_embd=16,
-        n_layer=1,
-        n_head=2,
-        n_positions=130,
-        bos_token_id=0,
-        eos_token_id=0,
-        pad_token_id=0,
+        hidden_size=16,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        intermediate_size=32,
+        max_position_embeddings=132,
+        pad_token_id=1,
     )
     config.num_labels = 2
-    model = GPT2ForSequenceClassification(config=config)
+    model = MPNetForSequenceClassification(config=config)
     tokeniser = PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(
-            WordLevel(vocab={"[PAD]": 0, "[UNK]": 1, "word": 2}, unk_token="[UNK]")
+            WordLevel(
+                vocab={"<s>": 0, "<pad>": 1, "</s>": 2, "<unk>": 3, "word": 4},
+                unk_token="<unk>",
+            )
         ),
-        pad_token="[PAD]",
-        unk_token="[UNK]",
+        pad_token="<pad>",
+        unk_token="<unk>",
+        bos_token="<s>",
+        eos_token="</s>",
         model_max_length=136,
     )
     model, tokeniser = align_model_and_tokeniser(
@@ -126,7 +136,7 @@ def test_aligned_collator_never_exceeds_probed_context_limit(
     assert getattr(collator, "pad_to_multiple_of", None) is None
 
     batch = collator(
-        [{"input_ids": [2] * 130, "attention_mask": [1] * 130, "label": 0}]
+        [{"input_ids": [4] * 130, "attention_mask": [1] * 130, "label": 0}]
     )
     assert batch["input_ids"].shape == (1, 130)
     with torch.inference_mode():
@@ -195,7 +205,9 @@ def test_encoder_data_collator_pad_to_multiple_of(
         benchmark_config, device=torch.device(device_name)
     )
     encoder._model = SimpleNamespace(  # ty: ignore[invalid-assignment]
-        config=SimpleNamespace(max_position_embeddings=config_max_length)
+        config=SimpleNamespace(
+            max_position_embeddings=config_max_length, model_type="bert"
+        )
     )
 
     collator = encoder.data_collator
@@ -371,71 +383,6 @@ def test_encoder_model_exists_returns_false_for_missing_repository(
             )
             is False
         )
-
-
-def test_fnet_preserves_static_padding_and_unrounded_collation(
-    dataset_config: DatasetConfig, benchmark_config: BenchmarkConfig
-) -> None:
-    """Models without `attention_mask` (e.g. FNet) keep static chunk padding.
-
-    Args:
-        dataset_config:
-            Dataset configuration fixture.
-        benchmark_config:
-            Benchmark configuration fixture.
-    """
-    config = FNetConfig(
-        vocab_size=32,
-        hidden_size=16,
-        num_hidden_layers=1,
-        intermediate_size=32,
-        max_position_embeddings=64,
-    )
-    config.num_labels = 2
-    config.label2id = {"negative": 0, "positive": 1}
-    model = FNetForSequenceClassification(config=config)
-
-    vocab = {
-        "[PAD]": 0,
-        "[UNK]": 1,
-        "good": 2,
-        "very": 3,
-        "bad": 4,
-        "movie": 5,
-        "today": 6,
-    }
-    backend = Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]"))
-    backend.pre_tokenizer = Whitespace()
-    tokeniser = PreTrainedTokenizerFast(
-        tokenizer_object=backend,
-        pad_token="[PAD]",
-        unk_token="[UNK]",
-        model_max_length=64,
-    )
-
-    encoder = object.__new__(HuggingFaceEncoderModel)
-    encoder._model = model
-    encoder._tokeniser = tokeniser
-    encoder.dataset_config = dataset_config
-    encoder.benchmark_config = dataclasses.replace(
-        benchmark_config, device=torch.device("mps")
-    )
-
-    raw = DatasetDict(
-        {
-            "train": Dataset.from_dict(
-                {
-                    "text": ["good", "very bad movie today"],
-                    "label": ["positive", "negative"],
-                }
-            )
-        }
-    )
-    prepared = encoder.prepare_dataset(dataset=raw, task=dataset_config.task, itr_idx=0)
-    assert len(prepared["train"]["input_ids"][0]) == len(
-        prepared["train"]["input_ids"][1]
-    )
-    assert getattr(encoder.data_collator, "pad_to_multiple_of", None) is None
 
 
 def test_generative_model_exists_does_not_require_root_config(
@@ -715,6 +662,141 @@ def test_load_model_from_pretrained_keyerror_retry_and_message() -> None:
     assert mock_model_cls.from_pretrained.call_count == 2
 
 
+@pytest.mark.parametrize(
+    argnames=["arch"],
+    argvalues=[("fnet",), ("reformer",), ("big_bird",), ("nystromformer",)],
+)
+def test_padding_sensitive_architectures_preserve_static_padding(
+    dataset_config: DatasetConfig, benchmark_config: BenchmarkConfig, arch: str
+) -> None:
+    """Padding-sensitive encoders keep static chunk padding and unrounded collation.
+
+    Args:
+        dataset_config:
+            Dataset configuration fixture.
+        benchmark_config:
+            Benchmark configuration fixture.
+        arch:
+            Padding-sensitive architecture identifier to verify.
+    """
+    model: torch.nn.Module
+    if arch == "fnet":
+        cfg = FNetConfig(
+            vocab_size=32,
+            hidden_size=16,
+            num_hidden_layers=1,
+            intermediate_size=32,
+            max_position_embeddings=128,
+        )
+        cfg.num_labels = 2
+        cfg.label2id = {"negative": 0, "positive": 1}
+        model = FNetForSequenceClassification(config=cfg)
+        long_text = "very bad movie today"
+    elif arch == "reformer":
+        cfg = ReformerConfig(
+            vocab_size=32,
+            attention_head_size=8,
+            num_attention_heads=2,
+            hidden_size=16,
+            feed_forward_size=32,
+            attn_layers=["local"],
+            local_attn_chunk_length=8,
+            axial_pos_shape=(8, 16),
+            axial_pos_embds_dim=(8, 8),
+            max_position_embeddings=128,
+            is_decoder=False,
+        )
+        cfg.num_labels = 2
+        cfg.label2id = {"negative": 0, "positive": 1}
+        model = ReformerForSequenceClassification(config=cfg)
+        long_text = " ".join(["movie"] * 128)
+    elif arch == "big_bird":
+        cfg = BigBirdConfig(
+            vocab_size=32,
+            hidden_size=16,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            intermediate_size=32,
+            max_position_embeddings=128,
+            attention_type="block_sparse",
+            block_size=16,
+            num_random_blocks=1,
+        )
+        cfg.num_labels = 2
+        cfg.label2id = {"negative": 0, "positive": 1}
+        model = BigBirdForSequenceClassification(config=cfg)
+        long_text = "very bad movie today"
+    else:
+        cfg = NystromformerConfig(
+            vocab_size=32,
+            hidden_size=16,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            intermediate_size=32,
+            max_position_embeddings=128,
+            num_landmarks=16,
+            segment_means_seq_len=16,
+            conv_kernel_size=3,
+        )
+        cfg.num_labels = 2
+        cfg.label2id = {"negative": 0, "positive": 1}
+        model = NystromformerForSequenceClassification(config=cfg)
+        long_text = " ".join(["movie"] * 16)
+
+    vocab = {
+        "[PAD]": 0,
+        "[UNK]": 1,
+        "good": 2,
+        "very": 3,
+        "bad": 4,
+        "movie": 5,
+        "today": 6,
+    }
+    backend = Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]"))
+    backend.pre_tokenizer = Whitespace()
+    tokeniser = PreTrainedTokenizerFast(
+        tokenizer_object=backend,
+        pad_token="[PAD]",
+        unk_token="[UNK]",
+        model_max_length=128,
+    )
+
+    encoder = object.__new__(HuggingFaceEncoderModel)
+    encoder._model = model
+    encoder._tokeniser = tokeniser
+    encoder.dataset_config = dataset_config
+    encoder.benchmark_config = dataclasses.replace(
+        benchmark_config, device=torch.device("mps")
+    )
+
+    raw = DatasetDict(
+        {
+            "train": Dataset.from_dict(
+                {"text": ["good", long_text], "label": ["positive", "negative"]}
+            )
+        }
+    )
+    prepared = encoder.prepare_dataset(dataset=raw, task=dataset_config.task, itr_idx=0)
+    assert len(prepared["train"]["input_ids"][0]) == len(
+        prepared["train"]["input_ids"][1]
+    )
+    collator = encoder.data_collator
+    assert getattr(collator, "pad_to_multiple_of", None) is None
+
+    row0 = {
+        k: v
+        for k, v in prepared["train"][0].items()
+        if k in {"input_ids", "attention_mask", "label"}
+    }
+    batch = collator([row0])
+    with torch.inference_mode():
+        kwargs: dict[str, torch.Tensor] = {"input_ids": batch["input_ids"]}
+        if arch != "fnet":
+            kwargs["attention_mask"] = batch["attention_mask"]
+        outputs = model(**kwargs)
+    assert outputs.logits.shape == (1, 2)
+
+
 def test_qa_data_collator_keeps_unrounded_padding(
     benchmark_config: BenchmarkConfig,
 ) -> None:
@@ -831,7 +913,7 @@ def test_sequence_classification_prepare_dataset_uses_dynamic_lengths(
     class UnpicklableModel:
         """Record any attempt by `datasets.map` to pickle `self._model`."""
 
-        config = MagicMock(label2id={"negative": 0, "positive": 1})
+        config = MagicMock(label2id={"negative": 0, "positive": 1}, model_type="bert")
 
         def __reduce__(self) -> tuple:
             """Count serialization attempts during dataset fingerprinting.
