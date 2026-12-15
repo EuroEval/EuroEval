@@ -445,9 +445,10 @@ def tokenize_and_align_labels(
             extracted, or if a label was not found in the model's config.
     """
     # Tokenise the texts. We use the `is_split_into_words` argument here because
-    # the texts in our dataset are lists of words (with a label for each word)
+    # the texts in our dataset are lists of words (with a label for each word).
+    # Leave padding disabled so the data collator pads dynamically per batch.
     tokenized_inputs = tokeniser(
-        examples["tokens"], is_split_into_words=True, truncation=True, padding=True
+        examples["tokens"], is_split_into_words=True, truncation=True, padding=False
     )
 
     # Extract a mapping between all the tokens and their corresponding word. If the

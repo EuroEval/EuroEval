@@ -3,12 +3,18 @@
 import dataclasses
 import datetime
 import hashlib
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 import torch
+from datasets import Dataset, DatasetDict
 from huggingface_hub.errors import HfHubHTTPError, RepositoryNotFoundError
 from huggingface_hub.hf_api import HfApi
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from tokenizers.pre_tokenizers import Whitespace
+from transformers import PreTrainedTokenizerFast
 from transformers.models.xlm_roberta import (
     XLMRobertaConfig,
     XLMRobertaForQuestionAnswering,
@@ -57,6 +63,63 @@ class TestBPCGating:
                 dataset_config=dataset_config,
                 benchmark_config=bpc_config,
             )
+
+
+@pytest.mark.parametrize(
+    argnames=["device_name", "model_max_length", "expected_multiple"],
+    argvalues=[
+        ("mps", 512, 32),
+        ("mps", 2048, 32),
+        ("mps", 144, 16),
+        ("mps", 136, 8),
+        ("mps", 500, None),
+        ("mps", 64, None),
+        ("cuda", 512, 8),
+        ("cpu", 512, 8),
+        ("cpu", 500, None),
+    ],
+)
+def test_encoder_data_collator_pad_to_multiple_of(
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+    device_name: str,
+    model_max_length: int,
+    expected_multiple: int | None,
+) -> None:
+    """`data_collator` chooses a safe `pad_to_multiple_of` dividing `model_max_length`.
+
+    Args:
+        dataset_config:
+            Dataset configuration fixture.
+        benchmark_config:
+            Benchmark configuration fixture.
+        device_name:
+            Target device name for this case.
+        model_max_length:
+            Advertised context length for the model.
+        expected_multiple:
+            Expected `pad_to_multiple_of` value on the returned collator.
+    """
+    tokeniser = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(
+            WordLevel(vocab={"[PAD]": 0, "[UNK]": 1}, unk_token="[UNK]")
+        ),
+        pad_token="[PAD]",
+        unk_token="[UNK]",
+        model_max_length=model_max_length,
+    )
+    encoder = object.__new__(HuggingFaceEncoderModel)
+    encoder._tokeniser = tokeniser
+    encoder.dataset_config = dataset_config
+    encoder.benchmark_config = dataclasses.replace(
+        benchmark_config, device=torch.device(device_name)
+    )
+    encoder._model = SimpleNamespace(  # ty: ignore[invalid-assignment]
+        config=SimpleNamespace(max_position_embeddings=model_max_length)
+    )
+
+    collator = encoder.data_collator
+    assert getattr(collator, "pad_to_multiple_of", None) == expected_multiple
 
 
 def test_encoder_model_exists_propagates_exhausted_rate_limit(
@@ -571,6 +634,73 @@ def test_safetensors_check(
         assert (result is not None) == model_exists
         if result is not None and repo_files:
             assert result.release_date == "2024-02-03"
+
+
+def test_sequence_classification_prepare_dataset_uses_dynamic_lengths(
+    dataset_config: DatasetConfig, benchmark_config: BenchmarkConfig
+) -> None:
+    """`prepare_dataset` leaves classification inputs unpadded without pickling.
+
+    Args:
+        dataset_config:
+            Dataset configuration fixture.
+        benchmark_config:
+            Benchmark configuration fixture.
+    """
+
+    class UnpicklableModel:
+        """Fail if `datasets.map` attempts to pickle `self._model`."""
+
+        config = MagicMock(label2id={"negative": 0, "positive": 1})
+
+        def __reduce__(self) -> tuple:
+            """Raise if pickled during dataset fingerprinting.
+
+            Raises:
+                RuntimeError:
+                    Always raised to prove `self._model` is never pickled.
+            """
+            raise RuntimeError("Model should not be pickled during dataset.map")
+
+    vocab = {
+        "[PAD]": 0,
+        "[UNK]": 1,
+        "good": 2,
+        "very": 3,
+        "bad": 4,
+        "movie": 5,
+        "today": 6,
+    }
+    backend = Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]"))
+    backend.pre_tokenizer = Whitespace()
+    tokeniser = PreTrainedTokenizerFast(
+        tokenizer_object=backend,
+        pad_token="[PAD]",
+        unk_token="[UNK]",
+        model_max_length=64,
+    )
+
+    encoder = object.__new__(HuggingFaceEncoderModel)
+    encoder._model = UnpicklableModel()  # ty: ignore[invalid-assignment]
+    encoder._tokeniser = tokeniser
+    encoder.dataset_config = dataset_config
+    encoder.benchmark_config = benchmark_config
+
+    raw = DatasetDict(
+        {
+            "train": Dataset.from_dict(
+                {
+                    "text": ["good", "very bad movie today"],
+                    "label": ["positive", "negative"],
+                }
+            )
+        }
+    )
+    prepared = encoder.prepare_dataset(dataset=raw, task=dataset_config.task, itr_idx=0)
+
+    assert len(prepared["train"]["input_ids"][0]) == 1
+    assert len(prepared["train"]["input_ids"][1]) == 4
+    assert prepared["train"]["label"] == [1, 0]
 
 
 def test_setup_model_for_qa_expands_single_row_token_type_embeddings() -> None:

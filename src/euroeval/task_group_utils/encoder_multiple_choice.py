@@ -12,14 +12,20 @@ from transformers.utils import ModelOutput
 class VariableChoiceCollator:
     """Pad tokens and choice dimensions for batches with mixed choice counts."""
 
-    def __init__(self, tokenizer: PreTrainedTokenizerBase) -> None:
+    def __init__(
+        self, tokenizer: PreTrainedTokenizerBase, pad_to_multiple_of: int | None = None
+    ) -> None:
         """Initialise the collator.
 
         Args:
             tokenizer: The tokenizer used to pad token sequences.
+            pad_to_multiple_of (optional): Pad token sequences to a multiple of this
+                value when set. Defaults to None.
         """
         self._token_collator = DataCollatorWithPadding(
-            tokenizer=tokenizer, padding="longest"
+            tokenizer=tokenizer,
+            padding="longest",
+            pad_to_multiple_of=pad_to_multiple_of,
         )
 
     def __call__(self, features: list[dict[str, t.Any]]) -> dict[str, torch.Tensor]:

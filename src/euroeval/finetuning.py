@@ -339,11 +339,18 @@ def get_training_args(
     max_steps = 1 if hasattr(sys, "_called_from_test") else 10_000
     warmup_steps = max(1, max_steps // 100)
 
+    optim = (
+        OptimizerNames.ADAMW_TORCH_FUSED
+        if benchmark_config.device.type in {"cuda", "mps"}
+        else OptimizerNames.ADAMW_TORCH
+    )
+
     training_args = TrainingArguments(
         output_dir=model_config.model_cache_dir,
         eval_strategy=IntervalStrategy.STEPS,
         logging_strategy=logging_strategy,
-        save_strategy=IntervalStrategy.STEPS,
+        save_strategy="best",
+        save_only_model=True,
         eval_steps=30,
         logging_steps=30,
         save_steps=30,
@@ -354,7 +361,7 @@ def get_training_args(
         per_device_train_batch_size=batch_size,
         per_device_eval_batch_size=batch_size,
         eval_accumulation_steps=32,
-        optim=OptimizerNames.ADAMW_TORCH,
+        optim=optim,
         learning_rate=2e-5,
         warmup_steps=warmup_steps,
         gradient_accumulation_steps=32 // batch_size,
@@ -364,6 +371,8 @@ def get_training_args(
         bf16=dtype == DataType.BF16,
         disable_tqdm=not benchmark_config.progress_bar,
         ddp_find_unused_parameters=False,
+        train_sampling_strategy="group_by_length",
+        logging_nan_inf_filter=False,
     )
 
     # TEMP: Use only 1 GPU for now for finetuning

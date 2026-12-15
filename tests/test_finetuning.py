@@ -4,8 +4,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import torch
-from transformers.trainer_utils import IntervalStrategy
-from transformers.training_args import TrainingArguments
+from transformers.trainer_utils import IntervalStrategy, SaveStrategy
+from transformers.training_args import OptimizerNames, TrainingArguments
 
 from euroeval.data_models import BenchmarkConfig, DatasetConfig, ModelConfig
 from euroeval.enums import DataType
@@ -407,6 +407,47 @@ class TestGetTrainingArgs:
         assert args.logging_strategy == expected_logging_strategy
         benchmark_config.verbose = old_verbose
 
+    @pytest.mark.parametrize(
+        argnames=["device_name", "expected_optim"],
+        argvalues=[
+            ("cuda", OptimizerNames.ADAMW_TORCH_FUSED),
+            ("mps", OptimizerNames.ADAMW_TORCH_FUSED),
+            ("cpu", OptimizerNames.ADAMW_TORCH),
+        ],
+    )
+    def test_optimizer_selection_by_device(
+        self,
+        benchmark_config: BenchmarkConfig,
+        model_config: ModelConfig,
+        device_name: str,
+        expected_optim: OptimizerNames,
+    ) -> None:
+        """Use fused AdamW on accelerators and standard AdamW on CPU.
+
+        Args:
+            benchmark_config:
+                Benchmark configuration exercised by the test.
+            model_config:
+                Model configuration exercised by the test.
+            device_name:
+                Target device name for this case.
+            expected_optim:
+                Expected optimizer identifier.
+        """
+        old_device = benchmark_config.device
+        benchmark_config.device = torch.device(device_name)
+        try:
+            args = get_training_args(
+                benchmark_config=benchmark_config,
+                model_config=model_config,
+                iteration_idx=0,
+                dtype=DataType.FP32,
+                batch_size=None,
+            )
+            assert args.optim == expected_optim
+        finally:
+            benchmark_config.device = old_device
+
     def test_return_type(
         self, benchmark_config: BenchmarkConfig, model_config: ModelConfig
     ) -> None:
@@ -426,6 +467,29 @@ class TestGetTrainingArgs:
             batch_size=None,
         )
         assert isinstance(args, TrainingArguments)
+
+    def test_save_and_sampling_defaults(
+        self, benchmark_config: BenchmarkConfig, model_config: ModelConfig
+    ) -> None:
+        """Save only the best model weights and group training batches by length.
+
+        Args:
+            benchmark_config:
+                Benchmark configuration exercised by the test.
+            model_config:
+                Model configuration exercised by the test.
+        """
+        args = get_training_args(
+            benchmark_config=benchmark_config,
+            model_config=model_config,
+            iteration_idx=0,
+            dtype=DataType.FP32,
+            batch_size=None,
+        )
+        assert args.save_strategy == SaveStrategy.BEST
+        assert args.save_only_model is True
+        assert args.train_sampling_strategy == "group_by_length"
+        assert args.logging_nan_inf_filter is False
 
     @pytest.mark.parametrize(
         argnames=["device_name", "expected_use_cpu"],

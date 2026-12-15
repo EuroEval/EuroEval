@@ -2,9 +2,14 @@
 
 import json
 
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from transformers import PreTrainedTokenizerFast
+
 from euroeval.task_group_utils.token_classification import (
     serialise_ner_tags,
     serialised_ner_content_length,
+    tokenize_and_align_labels,
 )
 
 
@@ -80,3 +85,40 @@ class TestSerialisedNerContentLength:
             prompt_label_mapping=self.prompt_label_mapping,
         )
         assert serialised_ner_content_length(serialised) == 0
+
+
+class TestTokenizeAndAlignLabels:
+    """Tests for `tokenize_and_align_labels`."""
+
+    def test_preserves_dynamic_sequence_lengths(self) -> None:
+        """Short sequences are not statically padded to the longest batch example."""
+        vocab = {
+            "[PAD]": 0,
+            "[UNK]": 1,
+            "John": 2,
+            "visited": 3,
+            "New": 4,
+            "York": 5,
+            "yesterday": 6,
+        }
+        tokeniser = PreTrainedTokenizerFast(
+            tokenizer_object=Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]")),
+            pad_token="[PAD]",
+            unk_token="[UNK]",
+            model_max_length=64,
+        )
+        examples = {
+            "tokens": [["John"], ["John", "visited", "New", "York", "yesterday"]],
+            "labels": [["b-per"], ["b-per", "o", "b-loc", "i-loc", "o"]],
+        }
+        label2id = {"o": 0, "b-per": 1, "b-loc": 2, "i-loc": 3}
+
+        encoded = tokenize_and_align_labels(
+            examples=examples,
+            tokeniser=tokeniser,  # ty: ignore[invalid-argument-type]
+            label2id=label2id,
+        )
+
+        assert len(encoded["input_ids"][0]) == 1
+        assert len(encoded["input_ids"][1]) == 5
+        assert encoded["labels"] == [[1], [1, 0, 2, 3, 0]]
