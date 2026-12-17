@@ -16,6 +16,16 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - Added resumable benchmark plan callbacks for broker-covered results.
 - Added Schibsted-sv as an official Swedish summarisation dataset.
 
+### Changed
+
+- Masked padding logits (`attention_mask == 0` and right-padded evaluation tails) to
+  `-inf` in question-answering training loss and answer extraction, and enabled
+  dynamic per-batch padding with aligned `pad_to_multiple_of` collation for verified
+  padding-invariant encoder architectures on question-answering tasks (preserving
+  `padding="max_length"` and unrounded collation for unverified architectures). This
+  is an intentional QA objective change that may slightly shift QA scores while
+  eliminating long-context padding waste and MPS segfaults.
+
 ### Fixed
 
 - Reduce LiteLLM request concurrency after gateway timeout errors.
