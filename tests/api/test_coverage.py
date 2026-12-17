@@ -118,6 +118,36 @@ async def test_coverage_is_cross_revision_and_version() -> None:
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
+    ("stored_model", "stored_revision", "covered"),
+    [
+        ("org/model@release-a", "release-a", True),
+        ("org/model@release-b", "release-b", False),
+        (MODEL, "main", False),
+    ],
+)
+async def test_coverage_keeps_explicit_revision_identities_distinct(
+    stored_model: str, stored_revision: str, covered: bool
+) -> None:
+    """Only reuse results for the explicitly selected non-main model identity.
+
+    Args:
+        stored_model: Model identity in the canonical result.
+        stored_revision: Producer revision metadata in the canonical result.
+        covered: Whether the result belongs to the requested revision identity.
+    """
+    canonical = record()
+    canonical["model_info"] = {"id": stored_model, "revision": stored_revision}
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=canonical))
+    ) as client:
+        result = await read_coverage(
+            http=client, identity_suffixes=[SUFFIX], model_id="org/model@release-a"
+        )
+    assert result["covered_identity_suffixes"] == ([SUFFIX] if covered else [])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
     "response",
     [
         httpx.Response(200, content=b"not-json"),
