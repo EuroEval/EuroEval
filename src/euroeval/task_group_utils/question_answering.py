@@ -224,24 +224,27 @@ class QuestionAnsweringTrainer(Trainer):
         # Temporarily disable metric computation, we will do it in the loop here.
         compute_metrics = self.compute_metrics
         self.compute_metrics = None
+        need_predictions = orig_eval_dataset is not None and eval_dataset is not None
         try:
             output = self.evaluation_loop(
                 eval_dataloader,
                 description="Evaluation",
-                prediction_loss_only=True if compute_metrics is None else None,
+                prediction_loss_only=(
+                    True if (compute_metrics is None or not need_predictions) else None
+                ),
                 ignore_keys=ignore_keys,
                 metric_key_prefix=metric_key_prefix,
             )
         finally:
             self.compute_metrics = compute_metrics
 
-        predictions = output.predictions
-        assert isinstance(predictions, tuple)
-
         metrics = output.metrics
         assert metrics is not None
 
-        if orig_eval_dataset is not None and eval_dataset is not None:
+        if need_predictions:
+            predictions = output.predictions
+            assert isinstance(predictions, tuple)
+            assert orig_eval_dataset is not None
             preds_and_labels = postprocess_predictions_and_labels(
                 predictions=t.cast("tuple[np.ndarray, ...]", predictions),
                 dataset=orig_eval_dataset,

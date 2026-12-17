@@ -25,6 +25,9 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   `padding="max_length"` and unrounded collation for unverified architectures). This
   is an intentional QA objective change that may slightly shift QA scores while
   eliminating long-context padding waste and MPS segfaults.
+- Reduce encoder finetuning overhead by saving only the best checkpoint's model weights
+  (outside FSDP/DeepSpeed), disabling Trainer NaN/Inf log filtering, and skipping unused
+  question-answering validation logit gathering.
 
 ### Fixed
 
