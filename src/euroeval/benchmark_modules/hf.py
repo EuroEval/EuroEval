@@ -167,48 +167,6 @@ class HuggingFaceEncoderModel(BenchmarkModule):
             log_metadata=log_metadata,
         )
 
-    def _numericalise_labels(self, examples: dict) -> dict:
-        """Numericalise labels in examples.
-
-        Args:
-            examples:
-                The examples to numericalise.
-
-        Returns:
-            The numericalised examples.
-
-        Raises:
-            InvalidBenchmark:
-                If a label is not found in the label2id dictionary.
-        """
-        if "label" in examples:
-            label2id: dict[str, int] | None = self._model.config.label2id  # ty: ignore[invalid-assignment]
-            if label2id is not None:
-                new_labels: list[int] = []
-                for lbl in examples["label"]:
-                    lbl_str = str(lbl).lower()
-                    if lbl_str not in label2id:
-                        raise InvalidBenchmark(
-                            f"One of the labels in the dataset, "
-                            f"{lbl_str}, does not occur in the "
-                            f"label2id dictionary {label2id}."
-                        )
-                    new_labels.append(label2id[lbl_str])
-                examples["label"] = new_labels
-        return examples
-
-    def _tokenise(self, examples: dict) -> "BatchEncoding":
-        """Tokenise examples.
-
-        Args:
-            examples:
-                The examples to tokenise.
-
-        Returns:
-            The tokenised examples.
-        """
-        return self._tokeniser(text=examples["text"], truncation=True, padding=True)
-
     @property
     def data_collator(self) -> c.Callable[[list[dict[str, t.Any]]], dict[str, t.Any]]:
         """The data collator used to prepare samples during finetuning.
@@ -551,9 +509,18 @@ class HuggingFaceEncoderModel(BenchmarkModule):
         Returns:
             The prepared dataset.
         """
+        label2id: dict[str, int] | None = self._model.config.label2id  # ty: ignore[invalid-assignment]
         return dataset.map(
-            self._numericalise_labels, batched=True, load_from_cache_file=False
-        ).map(self._tokenise, batched=True, load_from_cache_file=False)
+            partial(_numericalise_labels_batch, label2id=label2id),
+            batched=True,
+            load_from_cache_file=False,
+            keep_in_memory=True,
+        ).map(
+            partial(_tokenise_batch, tokeniser=self._tokeniser),
+            batched=True,
+            load_from_cache_file=False,
+            keep_in_memory=True,
+        )
 
     def _prepare_text_to_text(self, dataset: DatasetDict) -> DatasetDict:
         """Prepare dataset for text-to-text tasks.
@@ -566,7 +533,7 @@ class HuggingFaceEncoderModel(BenchmarkModule):
             The prepared dataset.
         """
         return dataset.map(
-            self._tokenise,
+            partial(_tokenise_batch, tokeniser=self._tokeniser),
             batched=True,
             load_from_cache_file=False,
             keep_in_memory=True,
@@ -1439,6 +1406,62 @@ def task_group_to_class_name(task_group: TaskGroup) -> str:
     )
     pascal_case = special_case_mapping.get(pascal_case, pascal_case)
     return f"AutoModelFor{pascal_case}"
+
+
+def _numericalise_labels_batch(examples: dict, label2id: dict[str, int] | None) -> dict:
+    """Numericalise labels in a batch without capturing the model object.
+
+    Keeping this as a module-level function prevents `datasets.Dataset.map` from
+    `dill`-pickling the full `HuggingFaceEncoderModel` (including weights) when
+    hashing the mapping function fingerprint.
+
+    Args:
+        examples:
+            The batch of examples to numericalise.
+        label2id:
+            Mapping from lowercase label strings to integer IDs, or None.
+
+    Returns:
+        The batch with numericalised labels.
+
+    Raises:
+        InvalidBenchmark:
+            If a label is not found in `label2id`.
+    """
+    if "label" in examples and label2id is not None:
+        new_labels: list[int] = []
+        for lbl in examples["label"]:
+            lbl_str = str(lbl).lower()
+            if lbl_str not in label2id:
+                raise InvalidBenchmark(
+                    f"One of the labels in the dataset, "
+                    f"{lbl_str}, does not occur in the "
+                    f"label2id dictionary {label2id}."
+                )
+            new_labels.append(label2id[lbl_str])
+        examples["label"] = new_labels
+    return examples
+
+
+def _tokenise_batch(
+    examples: dict, tokeniser: "PreTrainedTokenizer | MistralCommonTokenizer"
+) -> "BatchEncoding":
+    """Tokenise a batch without capturing the model object.
+
+    Keeping this as a module-level function prevents `datasets.Dataset.map` from
+    `dill`-pickling the full `HuggingFaceEncoderModel` (including weights) when
+    hashing the mapping function fingerprint.
+
+    Args:
+        examples:
+            The batch of examples containing a `text` column.
+        tokeniser:
+            The tokeniser to apply.
+
+    Returns:
+        The tokenised batch encoding.
+    """
+    return tokeniser(text=examples["text"], truncation=True, padding=True)
 
 
 def get_model_repo_info(
