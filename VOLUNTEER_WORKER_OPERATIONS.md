@@ -663,16 +663,17 @@ validation.
 
 After claim admission, the worker registers its runtime-derived ordinary identities.
 The broker freezes the full plan and returns canonical coverage for those identities.
-EuroEval producer version does not gate canonical coverage reuse. Model revisions are
-part of result identity only when the request explicitly names a non-main revision; the
-existing `@revision` model identity then selects that revision's result path. Implicit or
-explicit `main` requests reuse otherwise matching results across main movement, including
-historical records without revision metadata. Unknown revisions, invalid records and
-unavailable coverage are not proof that evaluation is complete. Finalisation and review
-recheck coverage against canonical records; submitted records plus reusable coverage
-must account for the frozen plan, with no arbitrary post-registration omissions or
-out-of-plan uploads. Producer provenance checks for newly submitted worker results
-remain in force.
+EuroEval producer version does not gate canonical coverage reuse. In the general
+benchmark and storage identity convention, explicitly selected non-main revisions use
+`@revision` model identities and distinct result paths. The public volunteer queue
+currently accepts untagged model IDs and selects `main`; this is not pinned-request
+syntax for that queue. Implicit or explicit `main` identities reuse otherwise matching
+results across main movement, including historical records without revision metadata.
+Invalid records and unavailable coverage are not proof that evaluation is complete.
+Finalisation and review recheck coverage against canonical records; submitted records
+plus reusable coverage must account for the frozen plan, with no arbitrary
+post-registration omissions or out-of-plan uploads. Producer provenance checks for newly
+submitted worker results remain in force.
 
 Current workers advertise `runtime_plan_v1` and `canonical_coverage_v1`, evaluate the
 missing ordinary identities, and run only `contamination-detection` for a required
@@ -681,11 +682,12 @@ pull in the ordinary tasks again. New claims without `runtime_plan_v1` receive `
 when work would otherwise be admitted. Active legacy plan-reporting leases can finish;
 no-plan legacy workers must update before uploading or finalising.
 
-The broker persists the authoritative `record_revision_required` flag: modern leases
-require the expected revision in every record, while legacy full-scope leases can omit
-it with a warning. Explicitly wrong or null revisions still fail. Do not manufacture a
-revision or edit raw records to get through validation. Missing-revision canonical
-records cannot establish reusable coverage.
+For newly submitted worker results, the broker persists the authoritative
+`record_revision_required` flag: modern leases require the expected revision in every
+submitted record, while legacy full-scope leases can omit it with a warning. Explicitly
+wrong or null revisions still fail submission validation. Do not manufacture a revision
+or edit raw records to get through validation. These producer-provenance checks do not
+disqualify historical canonical records from reuse.
 
 Local validated bucket refreshes also replace changed canonical objects atomically,
 track content hashes/generations outside the result glob, and invalidate result caches.

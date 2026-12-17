@@ -31,7 +31,9 @@ existing `@revision` model identity convention. Implicit/default or explicit `ma
 requests may reuse otherwise matching results regardless of the resolved current main
 revision, and missing historical revision metadata does not disqualify a record. A valid
 EuroEval producer version is required for record trust but its ordering does not affect
-reuse. This does not relax validation of provenance for newly submitted worker results.
+reuse. The public volunteer queue currently accepts untagged model IDs and selects
+`main`; this decision does not add pinned-request syntax. This does not relax validation
+of provenance for newly submitted worker results.
 
 ## Consequences
 
