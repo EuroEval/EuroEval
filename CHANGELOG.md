@@ -28,6 +28,9 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - Reduce encoder finetuning overhead by saving only the best checkpoint's model weights
   (outside FSDP/DeepSpeed), disabling Trainer NaN/Inf log filtering, and skipping unused
   question-answering validation logit gathering.
+- Raised the minimum PyTorch requirement to `torch>=2.13.0` and enabled the fused
+  `adamw_torch_fused` optimizer for finetuning on MPS and CUDA devices, keeping
+  `adamw_torch` on CPU.
 
 ### Fixed
 

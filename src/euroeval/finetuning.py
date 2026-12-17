@@ -340,6 +340,11 @@ def get_training_args(
 
     max_steps = 1 if hasattr(sys, "_called_from_test") else 10_000
     warmup_steps = max(1, max_steps // 100)
+    optim = (
+        OptimizerNames.ADAMW_TORCH_FUSED
+        if benchmark_config.device.type in {"mps", "cuda"}
+        else OptimizerNames.ADAMW_TORCH
+    )
 
     save_only_model = _can_save_only_model()
 
@@ -359,7 +364,7 @@ def get_training_args(
         per_device_train_batch_size=batch_size,
         per_device_eval_batch_size=batch_size,
         eval_accumulation_steps=32,
-        optim=OptimizerNames.ADAMW_TORCH,
+        optim=optim,
         learning_rate=2e-5,
         warmup_steps=warmup_steps,
         gradient_accumulation_steps=32 // batch_size,
