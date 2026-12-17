@@ -663,11 +663,16 @@ validation.
 
 After claim admission, the worker registers its runtime-derived ordinary identities.
 The broker freezes the full plan and returns canonical coverage for those identities.
-Coverage reuse requires the exact immutable model revision and the requested or a newer
-EuroEval version. Unknown revisions, invalid records and unavailable coverage are not
-proof that evaluation is complete. Finalisation and review recheck coverage against
-canonical records; submitted records plus reusable coverage must account for the frozen
-plan, with no arbitrary post-registration omissions or out-of-plan uploads.
+EuroEval producer version does not gate canonical coverage reuse. Model revisions are
+part of result identity only when the request explicitly names a non-main revision; the
+existing `@revision` model identity then selects that revision's result path. Implicit or
+explicit `main` requests reuse otherwise matching results across main movement, including
+historical records without revision metadata. Unknown revisions, invalid records and
+unavailable coverage are not proof that evaluation is complete. Finalisation and review
+recheck coverage against canonical records; submitted records plus reusable coverage
+must account for the frozen plan, with no arbitrary post-registration omissions or
+out-of-plan uploads. Producer provenance checks for newly submitted worker results
+remain in force.
 
 Current workers advertise `runtime_plan_v1` and `canonical_coverage_v1`, evaluate the
 missing ordinary identities, and run only `contamination-detection` for a required

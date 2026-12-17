@@ -43,22 +43,20 @@ async def test_cancellation_propagates_from_canonical_lookup() -> None:
 
 
 @pytest.mark.anyio
-async def test_coverage_checks_each_runtime_identity() -> None:
-    """Report reusable suffixes without changing the worker's original plan."""
-    paths: list[str] = []
+async def test_coverage_accepts_historical_record_without_revision() -> None:
+    """Reuse historical canonical results that predate revision metadata."""
+    historical = record(version="0.2.1")
+    model = historical["model_info"]
+    assert isinstance(model, dict)
+    model.pop("revision")
 
-    def respond(request: httpx.Request) -> httpx.Response:
-        paths.append(request.url.path)
-        if "dataset__val__fewshot.json" in request.url.path:
-            return httpx.Response(200, json=record())
-        return httpx.Response(404)
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=historical))
+    ) as client:
         result = await read_coverage(
-            http=client, identity_suffixes=SUFFIXES, model_id=MODEL
+            http=client, identity_suffixes=[SUFFIX], model_id=MODEL
         )
     assert result["covered_identity_suffixes"] == [SUFFIX]
-    assert len(paths) == 2
 
 
 def record(
@@ -83,6 +81,25 @@ def record(
         },
         "evaluation_results": [],
     }
+
+
+@pytest.mark.anyio
+async def test_coverage_checks_each_runtime_identity() -> None:
+    """Report reusable suffixes without changing the worker's original plan."""
+    paths: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if "dataset__val__fewshot.json" in request.url.path:
+            return httpx.Response(200, json=record())
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        result = await read_coverage(
+            http=client, identity_suffixes=SUFFIXES, model_id=MODEL
+        )
+    assert result["covered_identity_suffixes"] == [SUFFIX]
+    assert len(paths) == 2
 
 
 @pytest.mark.anyio
