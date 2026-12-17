@@ -211,8 +211,15 @@ class HuggingFaceEncoderModel(BenchmarkModule):
                     pad_to_multiple_of=pad_to_multiple_of,
                 )
             case TaskGroup.QUESTION_ANSWERING:
+                qa_pad_to_multiple_of = (
+                    pad_to_multiple_of
+                    if getattr(self._tokeniser, "padding_side", "right") == "right"
+                    else None
+                )
                 return DataCollatorWithPadding(
-                    tokenizer=self._tokeniser, padding="longest"
+                    tokenizer=self._tokeniser,
+                    padding="longest",
+                    pad_to_multiple_of=qa_pad_to_multiple_of,
                 )
             case TaskGroup.MULTIPLE_CHOICE_CLASSIFICATION:
                 return encoder_multiple_choice.VariableChoiceCollator(
@@ -494,6 +501,13 @@ class HuggingFaceEncoderModel(BenchmarkModule):
         """
         data_dict = dict()
         test_columns = dataset["test"].column_names if "test" in dataset else []
+        supports_dynamic_padding = (
+            _model_supports_dynamic_padding(
+                model=self._model, tokeniser=self._tokeniser
+            )
+            and getattr(self._tokeniser, "padding_side", "right") == "right"
+        )
+        padding: bool | str = False if supports_dynamic_padding else "max_length"
 
         for split_name in ["train", "val", "test"]:
             if split_name not in dataset:
@@ -506,7 +520,7 @@ class HuggingFaceEncoderModel(BenchmarkModule):
                 prep_func = question_answering.prepare_train_examples
 
             data_dict[split_name] = split.map(
-                partial(prep_func, tokeniser=self._tokeniser),
+                partial(prep_func, tokeniser=self._tokeniser, padding=padding),
                 batched=True,
                 batch_size=10,
                 remove_columns=test_columns,

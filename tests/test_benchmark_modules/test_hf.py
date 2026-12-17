@@ -16,12 +16,14 @@ from huggingface_hub.hf_api import HfApi
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
+from tokenizers.processors import TemplateProcessing
 from transformers import (
     BertConfig,
     BertForSequenceClassification,
     BigBirdConfig,
     BigBirdForSequenceClassification,
     FNetConfig,
+    FNetForQuestionAnswering,
     FNetForSequenceClassification,
     MPNetConfig,
     MPNetForSequenceClassification,
@@ -52,7 +54,7 @@ from euroeval.data_models import BenchmarkConfig, DatasetConfig, ModelConfig, Ta
 from euroeval.enums import TaskGroup
 from euroeval.exceptions import InvalidModel
 from euroeval.model_loading import load_model
-from euroeval.tasks import NER, SENT, SUMM
+from euroeval.tasks import NER, RC, SENT, SUMM
 
 
 class TestBPCGating:
@@ -292,6 +294,133 @@ def _build_wordlevel_tokeniser(
     if model_input_names is not None:
         kwargs["model_input_names"] = model_input_names
     return PreTrainedTokenizerFast(**kwargs)  # ty: ignore[invalid-argument-type]
+
+
+@pytest.mark.parametrize(
+    argnames=["model_type"],
+    argvalues=[("bert",), ("modernbert",)],
+    ids=["bert", "modernbert"],
+)
+def test_allowlisted_qa_encoder_uses_dynamic_padding_and_aligned_collator(
+    benchmark_config: BenchmarkConfig, model_type: str
+) -> None:
+    """Allowlisted QA encoders emit unpadded features and aligned collation.
+
+    Args:
+        benchmark_config:
+            Benchmark configuration fixture.
+        model_type:
+            Allowlisted encoder `model_type` string to test.
+    """
+    qa_dataset_config = SimpleNamespace(task=RC)
+    tokeniser = _build_qa_wordlevel_tokeniser(model_max_length=128)
+    encoder = object.__new__(HuggingFaceEncoderModel)
+    encoder._tokeniser = tokeniser
+    encoder.dataset_config = qa_dataset_config  # ty: ignore[invalid-assignment]
+    encoder.benchmark_config = dataclasses.replace(
+        benchmark_config, device=torch.device("mps")
+    )
+    encoder._model = SimpleNamespace(  # ty: ignore[invalid-assignment]
+        config=SimpleNamespace(max_position_embeddings=128, model_type=model_type),
+        forward=lambda input_ids=None, attention_mask=None: None,
+    )
+
+    prepared = encoder.prepare_dataset(
+        dataset=_build_sample_qa_dataset(), task=RC, itr_idx=0
+    )
+
+    train_lengths = [len(ids) for ids in prepared["train"]["input_ids"]]
+    test_lengths = [len(ids) for ids in prepared["test"]["input_ids"]]
+    offset_lengths = [len(offsets) for offsets in prepared["test"]["offset_mapping"]]
+
+    assert train_lengths[0] < train_lengths[1] < 96
+    assert test_lengths[0] < test_lengths[1] < 96
+    assert offset_lengths == test_lengths
+    assert getattr(encoder.data_collator, "pad_to_multiple_of", None) == 32
+
+
+def _build_qa_wordlevel_tokeniser(
+    model_max_length: int = 128,
+    model_input_names: list[str] | None = None,
+    padding_side: str = "right",
+) -> PreTrainedTokenizerFast:
+    """Create a minimal fast WordLevel tokeniser with CLS/SEP for QA tests.
+
+    Args:
+        model_max_length (optional):
+            Maximum sequence length configured on the tokeniser. Defaults to 128.
+        model_input_names (optional):
+            Optional override for `tokeniser.model_input_names`. Defaults to None.
+        padding_side (optional):
+            Padding side configured on the tokeniser. Defaults to ``"right"``.
+
+    Returns:
+        A configured fast WordLevel tokeniser supporting question/context pairs.
+    """
+    vocab = {
+        "[PAD]": 0,
+        "[UNK]": 1,
+        "[CLS]": 2,
+        "[SEP]": 3,
+        "what": 4,
+        "capital": 5,
+        "is": 6,
+        "paris": 7,
+        "amsterdam": 8,
+        "good": 9,
+        "movie": 10,
+        "today": 11,
+        "yesterday": 12,
+    }
+    backend = Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]"))
+    backend.pre_tokenizer = Whitespace()
+    backend.post_processor = TemplateProcessing(
+        single="[CLS] $A [SEP]",
+        pair="[CLS] $A [SEP] $B:1 [SEP]:1",
+        special_tokens=[("[CLS]", 2), ("[SEP]", 3)],
+    )
+    kwargs: dict[str, object] = dict(
+        tokenizer_object=backend,
+        pad_token="[PAD]",
+        unk_token="[UNK]",
+        cls_token="[CLS]",
+        sep_token="[SEP]",
+        model_max_length=model_max_length,
+        padding_side=padding_side,
+    )
+    if model_input_names is not None:
+        kwargs["model_input_names"] = model_input_names
+    return PreTrainedTokenizerFast(**kwargs)  # ty: ignore[invalid-argument-type]
+
+
+def _build_sample_qa_dataset() -> DatasetDict:
+    """Create a minimal QA `DatasetDict` with short and longer examples.
+
+    Returns:
+        A `DatasetDict` with `train` and `test` splits containing varying-length
+        QA examples.
+    """
+    train_rows = {
+        "id": ["q1", "q2"],
+        "question": ["what", "what is capital"],
+        "context": ["paris", "paris is good movie today yesterday amsterdam"],
+        "answers": [
+            {"text": ["paris"], "answer_start": [0]},
+            {"text": ["amsterdam"], "answer_start": [36]},
+        ],
+    }
+    test_rows = {
+        "id": ["t1", "t2"],
+        "question": ["what", "what is capital"],
+        "context": ["paris", "paris is good movie today yesterday amsterdam"],
+        "answers": [
+            {"text": ["paris"], "answer_start": [0]},
+            {"text": ["amsterdam"], "answer_start": [36]},
+        ],
+    }
+    return DatasetDict(
+        {"train": Dataset.from_dict(train_rows), "test": Dataset.from_dict(test_rows)}
+    )
 
 
 @pytest.mark.parametrize(
@@ -1120,6 +1249,82 @@ def test_load_model_from_pretrained_keyerror_retry_and_message() -> None:
     assert mock_model_cls.from_pretrained.call_count == 2
 
 
+@pytest.mark.parametrize(
+    argnames=["model_type", "model_input_names", "padding_side", "use_real_fnet"],
+    argvalues=[
+        ("fnet", ["input_ids", "attention_mask"], "right", True),
+        ("reformer", ["input_ids", "attention_mask"], "right", False),
+        ("unknown_custom_encoder", ["input_ids", "attention_mask"], "right", False),
+        ("bert", ["input_ids"], "right", False),
+        ("bert", ["input_ids", "attention_mask"], "left", False),
+    ],
+    ids=[
+        "fnet",
+        "reformer",
+        "unknown_model_type",
+        "tokeniser_without_attention_mask",
+        "left_padded_tokeniser",
+    ],
+)
+def test_non_allowlisted_qa_encoder_preserves_max_length_and_unrounded_collator(
+    benchmark_config: BenchmarkConfig,
+    model_type: str,
+    model_input_names: list[str],
+    padding_side: str,
+    use_real_fnet: bool,
+) -> None:
+    """Non-allowlisted or incompatible QA encoders keep `max_length` static padding.
+
+    Args:
+        benchmark_config:
+            Benchmark configuration fixture.
+        model_type:
+            Encoder `model_type` string for the fallback test case.
+        model_input_names:
+            `model_input_names` configured on the tokeniser.
+        padding_side:
+            Padding side configured on the tokeniser.
+        use_real_fnet:
+            Whether to instantiate a real `FNetForQuestionAnswering` model.
+    """
+    qa_dataset_config = SimpleNamespace(task=RC)
+    tokeniser = _build_qa_wordlevel_tokeniser(
+        model_max_length=128,
+        model_input_names=model_input_names,
+        padding_side=padding_side,
+    )
+    encoder = object.__new__(HuggingFaceEncoderModel)
+    encoder._tokeniser = tokeniser
+    encoder.dataset_config = qa_dataset_config  # ty: ignore[invalid-assignment]
+    encoder.benchmark_config = dataclasses.replace(
+        benchmark_config, device=torch.device("mps")
+    )
+    if use_real_fnet:
+        fnet_cfg = FNetConfig(
+            vocab_size=32,
+            hidden_size=16,
+            num_hidden_layers=1,
+            intermediate_size=32,
+            max_position_embeddings=128,
+        )
+        encoder._model = FNetForQuestionAnswering(config=fnet_cfg)
+    else:
+        encoder._model = SimpleNamespace(  # ty: ignore[invalid-assignment]
+            config=SimpleNamespace(max_position_embeddings=128, model_type=model_type),
+            forward=lambda input_ids=None, attention_mask=None: None,
+        )
+
+    prepared = encoder.prepare_dataset(
+        dataset=_build_sample_qa_dataset(), task=RC, itr_idx=0
+    )
+
+    # With model_max_length=128, stride=32 -> max_length=96 for padding="max_length".
+    assert [len(ids) for ids in prepared["train"]["input_ids"]] == [96, 96]
+    assert [len(ids) for ids in prepared["test"]["input_ids"]] == [96, 96]
+    assert [len(offsets) for offsets in prepared["test"]["offset_mapping"]] == [96, 96]
+    assert getattr(encoder.data_collator, "pad_to_multiple_of", None) is None
+
+
 def test_padding_invariant_encoder_allowlist_contains_verified_types() -> None:
     """The public allowlist exposes the 16 verified padding-invariant model types."""
     assert PADDING_INVARIANT_ENCODER_MODEL_TYPES == frozenset(
@@ -1338,34 +1543,6 @@ def test_prepare_dataset_avoids_pickling_model_and_preserves_padding(
     assert prepared["train"].cache_files == []
     if task.task_group == TaskGroup.SEQUENCE_CLASSIFICATION:
         assert prepared["train"]["label"] == [1, 0]
-
-
-def test_qa_data_collator_keeps_unrounded_padding(
-    benchmark_config: BenchmarkConfig,
-) -> None:
-    """QA collation omits `pad_to_multiple_of` so QA window widths stay unchanged.
-
-    Args:
-        benchmark_config:
-            Benchmark configuration fixture.
-    """
-    qa_dataset_config = SimpleNamespace(
-        task=SimpleNamespace(task_group=TaskGroup.QUESTION_ANSWERING)
-    )
-    tokeniser = _build_wordlevel_tokeniser(model_max_length=160)
-    encoder = object.__new__(HuggingFaceEncoderModel)
-    encoder._tokeniser = tokeniser
-    encoder.dataset_config = qa_dataset_config  # ty: ignore[invalid-assignment]
-    encoder.benchmark_config = dataclasses.replace(
-        benchmark_config, device=torch.device("mps")
-    )
-    encoder._model = SimpleNamespace(  # ty: ignore[invalid-assignment]
-        config=SimpleNamespace(max_position_embeddings=160, model_type="bert"),
-        forward=lambda input_ids=None, attention_mask=None: None,
-    )
-
-    collator = encoder.data_collator
-    assert getattr(collator, "pad_to_multiple_of", None) is None
 
 
 @pytest.mark.parametrize(
