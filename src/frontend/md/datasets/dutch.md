@@ -472,11 +472,12 @@ euroeval --model <model-id> --dataset sick-nl
 
 ### WiC-NL
 
-[WiC-NL](https://github.com/wietsedv/dumb) is the Dutch word-in-context task from the
-DUMB Dutch benchmark. Each example presents a target lemma in two sentences and asks
+[WiC-NL](https://aclanthology.org/2023.emnlp-main.447/) is the Dutch word-in-context
+task from the DUMB benchmark (de Vries et al., EMNLP 2023). Each example presents a
+target lemma in two sentences and asks
 whether the word has the same sense in both contexts. The source annotation files are
 the filtered human DutchSemCor annotations; source sentence text is retrieved from
-SoNaRCorpus NC 1.2.1. Only annotation sentence IDs present in the SoNaR 500 DCOI
+the SoNaR 500 corpus. Only annotation sentence IDs present in the SoNaR 500 DCOI
 files can be paired.
 
 The upstream WiC-NL lemma assignments define independent train, validation and test
@@ -487,15 +488,6 @@ caps. This produced 1,024 / 256 / 1,331 examples (2,611 total); train and valida
 were truncated, while test was not. The annotation selectors referenced 331,223 distinct
 sentence IDs; 232,203 had matching SoNaR 500 DCOI sentences, while 99,020 were absent
 and could not be paired.
-
-The sources have different terms: SoNaRCorpus is marked non-commercial (NC), while the
-separate filtered DutchSemCor annotation files state CC BY 3.0. CC BY applies to those
-annotations, not to the SoNaR sentence text. The [SoNaR agreement][sonar-terms],
-articles 4.2 and 4.6, restricts redistribution and third-party access without written INT
-permission; no such permission has been verified. This dataset is uploaded
-privately; no open or commercial redistribution licence is asserted.
-
-[sonar-terms]: https://taalmaterialen.ivdnt.org/wp-content/uploads/voorwaarden/voorwaarden_sonar-corpus.pdf
 
 DutchSemCor annotations are copyright Ruben Izquierdo and VU University Amsterdam,
 licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The annotations
