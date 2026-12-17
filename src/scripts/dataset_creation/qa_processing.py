@@ -118,26 +118,7 @@ def prepare_squad_dataset(
         if "id" in frame.columns:
             frame["id"] = frame["id"].astype(str)
             frame = frame.drop_duplicates(subset="id")
-        frame = filter_by_character_lengths(
-            frame=frame,
-            bounds={
-                "context": (MIN_NUM_CHARS_IN_CONTEXT, MAX_NUM_CHARS_IN_CONTEXT),
-                "question": (MIN_NUM_CHARS_IN_QUESTION, MAX_NUM_CHARS_IN_QUESTION),
-            },
-        )
-        frame["answers"] = pd.Series(
-            [
-                _validate_answers(
-                    context=row["context"], answers=row["answers"], mode=mode
-                )
-                for _, row in frame.iterrows()
-            ],
-            index=frame.index,
-            dtype=object,
-        )
-        frames[name] = frame.loc[
-            frame["answers"].map(lambda value: bool(value["text"]))
-        ]
+        frames[name] = _prepare_qa_frame(frame=frame, mode=mode)
     output = {name: frames[original] for name, original in source_splits.items()}
     if source_splits["val"] == source_splits["test"]:
         heldout = output["val"]
@@ -147,6 +128,46 @@ def prepare_squad_dataset(
     return dataset_dict_from_frames(
         frames=capped, columns=list(capped["train"].columns)
     )
+
+
+def _prepare_qa_frame(
+    source: Dataset | None = None,
+    mode: str = "provided",
+    frame: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Apply shared length and answer validation to question rows.
+
+    Args:
+        source: Source dataset to convert when no frame is supplied.
+        mode: Answer-offset validation policy.
+        frame: Existing rows, optionally supplied after split-specific deduplication.
+
+    Returns:
+        Eligible question rows with validated answers.
+
+    Raises:
+        ValueError: If neither a source dataset nor dataframe is supplied.
+    """
+    if frame is None:
+        if source is None:
+            raise ValueError("A source dataset or dataframe is required")
+        frame = source.to_pandas().reset_index(drop=True)
+    frame = filter_by_character_lengths(
+        frame=frame,
+        bounds={
+            "context": (MIN_NUM_CHARS_IN_CONTEXT, MAX_NUM_CHARS_IN_CONTEXT),
+            "question": (MIN_NUM_CHARS_IN_QUESTION, MAX_NUM_CHARS_IN_QUESTION),
+        },
+    )
+    frame["answers"] = pd.Series(
+        [
+            _validate_answers(context=row["context"], answers=row["answers"], mode=mode)
+            for _, row in frame.iterrows()
+        ],
+        index=frame.index,
+        dtype=object,
+    )
+    return frame.loc[frame["answers"].map(lambda value: bool(value["text"]))]
 
 
 def _validate_answers(context: str, answers: Answers, mode: str) -> Answers:
@@ -182,7 +203,7 @@ def _validate_answers(context: str, answers: Answers, mode: str) -> Answers:
     return valid
 
 
-def prepare_unsplit_squad_dataset(source: Dataset) -> DatasetDict:
+def prepare_unsplit_squad_dataset(source: Dataset) -> tuple[DatasetDict, bool]:
     """Filter an unsplit SQuAD-style source and create disjoint capped outputs.
 
     Args:
@@ -190,44 +211,36 @@ def prepare_unsplit_squad_dataset(source: Dataset) -> DatasetDict:
             The single upstream split to partition.
 
     Returns:
-        Dataset with disjoint train, validation and test partitions.
+        Dataset with disjoint train, validation and test partitions, and whether
+        eligible questions were removed by the caps.
+
+    Raises:
+        ValueError: If fewer than three eligible questions remain.
     """
-    frame = source.to_pandas().reset_index(drop=True)
-    if "id" in frame.columns:
-        frame["id"] = frame["id"].astype(str)
-        frame = frame.drop_duplicates(subset="id")
-    frame = filter_by_character_lengths(
-        frame=frame,
-        bounds={
-            "context": (MIN_NUM_CHARS_IN_CONTEXT, MAX_NUM_CHARS_IN_CONTEXT),
-            "question": (MIN_NUM_CHARS_IN_QUESTION, MAX_NUM_CHARS_IN_QUESTION),
-        },
-    )
-    frame["answers"] = pd.Series(
-        [
-            _validate_answers(
-                context=row["context"], answers=row["answers"], mode="infer"
-            )
-            for _, row in frame.iterrows()
-        ],
-        index=frame.index,
-        dtype=object,
-    )
-    frame = frame.loc[frame["answers"].map(lambda value: bool(value["text"]))]
-    remaining = frame
+    frame = _prepare_qa_frame(source=source, mode="infer")
+    if len(frame) < 3:
+        raise ValueError("At least three eligible questions are required")
+    total = min(len(frame), sum(STANDARD_LIMITS.values()))
+    weights = {name: STANDARD_LIMITS[name] for name in ("train", "val", "test")}
+    sizes = {
+        name: max(1, total * weight // sum(weights.values()))
+        for name, weight in weights.items()
+    }
+    while sum(sizes.values()) > total:
+        name = max(sizes, key=sizes.get)
+        sizes[name] -= 1
+    while sum(sizes.values()) < total:
+        name = max(weights, key=lambda key: weights[key] - sizes[key])
+        sizes[name] += 1
+    sampled = frame.sample(n=total, random_state=4242)
     outputs = {}
-    for name in ("val", "test", "train"):
-        selected = sample_dataframe(frame=remaining, maximum=STANDARD_LIMITS[name])
-        outputs[name] = selected
-        remaining = remaining.loc[~remaining.index.isin(selected.index)]
-    return dataset_dict_from_frames(
-        frames={
-            "train": outputs["train"],
-            "val": outputs["val"],
-            "test": outputs["test"],
-        },
-        columns=list(frame.columns),
-    )
+    start = 0
+    for name in ("train", "val", "test"):
+        outputs[name] = sampled.iloc[start : start + sizes[name]]
+        start += sizes[name]
+    truncated = len(frame) > total
+    result = dataset_dict_from_frames(frames=outputs, columns=list(frame.columns))
+    return result, truncated
 
 
 def squad_articles_to_dataset(articles: list[Article]) -> Dataset:

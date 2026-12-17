@@ -62,10 +62,10 @@ def main() -> None:
 
     for language in tqdm(LANGUAGES, desc="Generating datasets"):
         source = load_dataset(dataset_id, name=language, token=True, split="train")
-        dataset = prepare_unsplit_squad_dataset(source=source)
+        dataset, truncated = prepare_unsplit_squad_dataset(source=source)
 
         target_dataset_id = f"EuroEval/multi-wiki-qa-{language}"
-        if sum(len(dataset[split]) for split in dataset) == 3328:
+        if truncated:
             target_dataset_id += "-mini"
 
         # Push the dataset to the Hugging Face Hub
