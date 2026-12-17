@@ -182,6 +182,54 @@ def _validate_answers(context: str, answers: Answers, mode: str) -> Answers:
     return valid
 
 
+def prepare_unsplit_squad_dataset(source: Dataset) -> DatasetDict:
+    """Filter an unsplit SQuAD-style source and create disjoint capped outputs.
+
+    Args:
+        source:
+            The single upstream split to partition.
+
+    Returns:
+        Dataset with disjoint train, validation and test partitions.
+    """
+    frame = source.to_pandas().reset_index(drop=True)
+    if "id" in frame.columns:
+        frame["id"] = frame["id"].astype(str)
+        frame = frame.drop_duplicates(subset="id")
+    frame = filter_by_character_lengths(
+        frame=frame,
+        bounds={
+            "context": (MIN_NUM_CHARS_IN_CONTEXT, MAX_NUM_CHARS_IN_CONTEXT),
+            "question": (MIN_NUM_CHARS_IN_QUESTION, MAX_NUM_CHARS_IN_QUESTION),
+        },
+    )
+    frame["answers"] = pd.Series(
+        [
+            _validate_answers(
+                context=row["context"], answers=row["answers"], mode="infer"
+            )
+            for _, row in frame.iterrows()
+        ],
+        index=frame.index,
+        dtype=object,
+    )
+    frame = frame.loc[frame["answers"].map(lambda value: bool(value["text"]))]
+    remaining = frame
+    outputs = {}
+    for name in ("val", "test", "train"):
+        selected = sample_dataframe(frame=remaining, maximum=STANDARD_LIMITS[name])
+        outputs[name] = selected
+        remaining = remaining.loc[~remaining.index.isin(selected.index)]
+    return dataset_dict_from_frames(
+        frames={
+            "train": outputs["train"],
+            "val": outputs["val"],
+            "test": outputs["test"],
+        },
+        columns=list(frame.columns),
+    )
+
+
 def squad_articles_to_dataset(articles: list[Article]) -> Dataset:
     """Flatten every paragraph and question from raw SQuAD articles.
 
