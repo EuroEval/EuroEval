@@ -481,11 +481,12 @@ files can be paired.
 
 The upstream WiC-NL lemma assignments define independent train, validation and test
 splits. The EuroEval conversion preserves those assignments and the upstream per-lemma
-pairing procedure, then caps the splits at 1,024 / 256 / 2,048 examples. The resulting
-sizes are 1,024 / 256 / 1,331, or 2,611 examples total. The annotation selectors
-referenced 331,223 distinct sentence IDs; 232,203 had matching SoNaR 500 DCOI sentences,
-while 99,020 were absent and could not be paired. Train and validation were truncated;
-the 1,331 test examples were not.
+pairing procedure. Identical-context pairs are omitted, then each complete source split
+is deterministically shuffled with seed 42 before applying the 1,024 / 256 / 2,048
+caps. This produced 1,024 / 256 / 1,331 examples (2,611 total); train and validation
+were truncated, while test was not. The annotation selectors referenced 331,223 distinct
+sentence IDs; 232,203 had matching SoNaR 500 DCOI sentences, while 99,020 were absent
+and could not be paired.
 
 The sources have different terms: SoNaRCorpus is marked non-commercial (NC), while the
 separate filtered DutchSemCor annotation files state CC BY 3.0. CC BY applies to those
@@ -497,21 +498,21 @@ Here are examples from the training split:
 
 ```json
 {
-  "text": "Woord: vitaal\nZin 1: Een **vitale** , levenslustige , joviale vrouw van 51 jaar was ze .\nZin 2: Fouten of onachtzaamheden hebben een negatieve invloed op de betrekkingen , betreffen min of meer **vitale** gegevens voor beslissingen van de leiding of hebben een negatief effect op stemming en sfeer in het bedrijf .",
+  "text": "Woord: rally\nZin 1: De Pinzgauer heeft meegedaan aan de **rally** Parijs-Dakar en doet ook tegenwoordig nog mee in behendigheidswedstrijden ( Truck trial ) .\nZin 2: Maar een aantal jaren terug maakte men zich zorgen over de teloorgang van het tennis door het verdwijnen van de **rally** door de service-volley specialisten en nu is de rally in ere hersteld dankzij een fabelachtig reactievermogen en atletisch vermogen bij een nieuwe generatie .",
   "label": "different_sense"
 }
 ```
 
 ```json
 {
-  "text": "Woord: vitaal\nZin 1: Een 65-plusser is nu immers **vitaler** dan een leeftijdsgenoot van - pakweg - 50 jaar geleden .\nZin 2: Het balletgezelschap Introdans zoekt **vitale** dames van 70 + voor het dansprojecten Jong geleerd , oud gedanst .",
+  "text": "Woord: achten\nZin 1: De waarborging van Hongkongs onafhankelijkheid volgens het ' one country , two systems ' principe wordt door Nederland van groot belang **geacht** .\nZin 2: Zwitserland **acht** het van het grootste belang dat grensoverschrijdende milieuproblemen ook in internationaal verband worden aangepakt .",
   "label": "same_sense"
 }
 ```
 
 ```json
 {
-  "text": "Woord: vitaal\nZin 1: Leverscirrose , **vitale** organen die aangetast worden , karakterstoornissen .... Hoe je 't ook draait of keert , een verslaving is nooit gezond , vooral omdat het uit de geest komt .\nZin 2: Fouten in het werk hebben betrekking op dagelijkse maar **vitale** gegevens voor belangrijke sectoren of het gehele bedrijf en leiden tot financiële schade en / of aantasting van het imago .",
+  "text": "Woord: overheid\nZin 1: Industrie 7,5 % , bouwnijverheid 2,9 % , handel en diensten 43,7 % , **overheid** 18,5 % , bank- en verzekeringswezen 19,2 % , transport en communicatie 7,9 % ( 2004 , CIA schatting )\nZin 2: En laat de **overheid** asjeblief ophouden met belastinggeld uit te geven aan de ontwikkeling van computers die Nederlands moeten verstaan .",
   "label": "different_sense"
 }
 ```

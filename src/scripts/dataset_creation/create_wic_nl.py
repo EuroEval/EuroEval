@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+import random
 import tarfile
 import xml.etree.ElementTree as ET
 import zipfile
@@ -2716,7 +2717,9 @@ def main() -> None:
             "---\n"
             + "language:\n- nl\n"
             + "---\n\n# WiC-NL\n\n"
-            + "Dutch word-in-context examples from the upstream WiC-NL splits.\n\n"
+            + "Dutch word-in-context examples from the upstream WiC-NL splits. "
+            + "Identical-context pairs are omitted; each source split is shuffled with "
+            + "seed 42 before caps of 1,024 / 256 / 2,048 examples are applied.\n\n"
             + "## Provenance and rights\n\n"
             + "The sentence data is derived from SoNaRCorpus NC 1.2.1, which is marked "
             "non-commercial (NC). The separate filtered DutchSemCor annotation files "
@@ -2754,6 +2757,12 @@ def make_dataset(
             sentences=sentences,
             lemma_limit=SOURCE_SPLITS[split_name][1],
         )
+        examples = [
+            example
+            for example in examples
+            if example["text"].splitlines()[1] != example["text"].splitlines()[2]
+        ]
+        random.Random(42).shuffle(examples)
         limit = SPLIT_LIMITS[split_name]
         if len(examples) > limit:
             truncated = True
