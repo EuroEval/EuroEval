@@ -7,12 +7,17 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import torch
+from datasets import Dataset, DatasetDict
 from huggingface_hub.errors import HfHubHTTPError, RepositoryNotFoundError
 from huggingface_hub.hf_api import HfApi
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from tokenizers.pre_tokenizers import Whitespace
 from transformers.models.xlm_roberta import (
     XLMRobertaConfig,
     XLMRobertaForQuestionAnswering,
 )
+from transformers.tokenization_utils_fast import PreTrainedTokenizerFast
 
 from euroeval.benchmark_modules.hf import (
     HuggingFaceEncoderModel,
@@ -22,10 +27,11 @@ from euroeval.benchmark_modules.hf import (
     get_model_repo_info,
     setup_model_for_question_answering,
 )
-from euroeval.data_models import BenchmarkConfig, DatasetConfig, ModelConfig
+from euroeval.data_models import BenchmarkConfig, DatasetConfig, ModelConfig, Task
 from euroeval.enums import TaskGroup
 from euroeval.exceptions import InvalidModel
 from euroeval.model_loading import load_model
+from euroeval.tasks import SENT, SUMM
 
 
 class TestBPCGating:
@@ -505,6 +511,84 @@ def test_load_model_from_pretrained_keyerror_retry_and_message() -> None:
 
     # Verify from_pretrained was called twice: initial attempt + one retry.
     assert mock_model_cls.from_pretrained.call_count == 2
+
+
+@pytest.mark.parametrize(
+    argnames=["task"],
+    argvalues=[(SENT,), (SUMM,)],
+    ids=["sequence_classification", "text_to_text"],
+)
+def test_prepare_dataset_avoids_pickling_model_and_preserves_padding(
+    task: Task, dataset_config: DatasetConfig, benchmark_config: BenchmarkConfig
+) -> None:
+    """`prepare_dataset` does not pickle `self._model` and preserves batch padding.
+
+    Args:
+        task:
+            Task exercised through `HuggingFaceEncoderModel.prepare_dataset`.
+        dataset_config:
+            Dataset configuration fixture.
+        benchmark_config:
+            Benchmark configuration fixture.
+    """
+    pickle_attempts = 0
+
+    class UnpicklableModel:
+        """Record any attempt by `datasets.map` to pickle `self._model`."""
+
+        config = MagicMock(label2id={"negative": 0, "positive": 1})
+
+        def __reduce__(self) -> tuple:
+            """Count serialisation attempts during dataset fingerprinting.
+
+            Raises:
+                RuntimeError:
+                    Always raised after recording the attempt.
+            """
+            nonlocal pickle_attempts
+            pickle_attempts += 1
+            raise RuntimeError("Model should not be pickled during dataset.map")
+
+    vocab = {
+        "[PAD]": 0,
+        "[UNK]": 1,
+        "good": 2,
+        "very": 3,
+        "bad": 4,
+        "movie": 5,
+        "today": 6,
+    }
+    backend = Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]"))
+    backend.pre_tokenizer = Whitespace()
+    tokeniser = PreTrainedTokenizerFast(
+        tokenizer_object=backend,
+        pad_token="[PAD]",
+        unk_token="[UNK]",
+        model_max_length=64,
+    )
+
+    encoder = object.__new__(HuggingFaceEncoderModel)
+    encoder._model = UnpicklableModel()  # ty: ignore[invalid-assignment]
+    encoder._tokeniser = tokeniser
+    encoder.dataset_config = dataset_config
+    encoder.benchmark_config = benchmark_config
+
+    texts = ["good", "very bad movie today"]
+    columns: dict[str, list[str]] = {"text": texts}
+    if task.task_group == TaskGroup.SEQUENCE_CLASSIFICATION:
+        columns["label"] = ["positive", "negative"]
+    raw = DatasetDict({"train": Dataset.from_dict(columns)})
+
+    prepared = encoder.prepare_dataset(dataset=raw, task=task, itr_idx=0)
+    expected = tokeniser(text=texts, truncation=True, padding=True)
+
+    assert pickle_attempts == 0
+    assert prepared["train"]["input_ids"] == expected["input_ids"]
+    assert prepared["train"]["attention_mask"] == expected["attention_mask"]
+    assert [len(ids) for ids in prepared["train"]["input_ids"]] == [4, 4]
+    assert prepared["train"].cache_files == []
+    if task.task_group == TaskGroup.SEQUENCE_CLASSIFICATION:
+        assert prepared["train"]["label"] == [1, 0]
 
 
 @pytest.mark.parametrize(

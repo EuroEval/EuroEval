@@ -92,6 +92,8 @@ d32d3549fd4b  # scripts/dataset_creation/create_sklep_nli.py, scripts/dataset_cr
 # ---------- Dataset workflow adapters: processing and upload logic is shared ----------
 # Only dataset-specific loaders, processors, split names and output schemas remain.
 
+1ae36f5f3f9b  # scripts/dataset_creation/load_ud_pos.py; 26 reviewed treebank wrappers select distinct sources and preserve Portuguese filtering; parsing is shared
+221b5cc864a9  # Local Slopo subset of 1ae36f5f3f9b; 23 previously reviewed wrappers in scripts/dataset_creation/load_ud_pos.py
 54f648e768ca  # CoNLL mains configure prepare_ner_dataset and create_and_upload_dataset
 5c8b7d4c7b86  # Slopo 0.9.1 migration of 54f648e768ca; scripts/dataset_creation/create_conll_en.py, scripts/dataset_creation/create_conll_es.py, scripts/dataset_creation/create_conll_nl.py
 9091145736f0  # SQuAD/NorQuAD mains configure prepare_squad_dataset and create_and_upload_dataset

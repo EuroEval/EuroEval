@@ -26,6 +26,9 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - Transfer encoder ownership to finetuning so prior encoder instances can be released
   before subsequent iterations or out-of-memory retries.
 - Release encoder models after alignment instead of retaining them in argument caches.
+- Avoid pickling encoder model weights during `datasets.map` preprocessing for
+  sequence-classification and text-to-text tasks, and keep mapped
+  sequence-classification datasets in memory.
 
 ### Removed
 
