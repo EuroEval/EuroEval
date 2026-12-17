@@ -1,5 +1,6 @@
 """Unit tests for the `litellm` module."""
 
+import asyncio
 import copy
 import dataclasses
 import json
@@ -10,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from datasets import Dataset, DatasetDict
-from litellm.exceptions import BadRequestError, UnsupportedParamsError
+from litellm.exceptions import BadGatewayError, BadRequestError, UnsupportedParamsError
 from litellm.llms.deepseek.chat.transformation import DeepSeekChatConfig
 from litellm.types.utils import (
     Choices,
@@ -604,30 +605,6 @@ class TestParameterErrorHandling:
         assert result == ({}, 0, ParameterAdjustment.NO_MAX_TOKENS)
 
 
-def _make_response(content: str = "positive") -> MagicMock:
-    """Build a fake successful LiteLLM `ModelResponse`.
-
-    The message mimics a non-reasoning model; tests that need reasoning
-    behaviour opt in by setting `reasoning_content` explicitly.
-
-    Args:
-        content (optional):
-            The text content of the response message.
-
-    Returns:
-        A mock response object shaped like a LiteLLM `ModelResponse`.
-    """
-    response = MagicMock()
-    choice = MagicMock(spec=Choices)
-    message = MagicMock()
-    message.content = content
-    message.reasoning_content = None
-    choice.message = message
-    choice.logprobs = None
-    response.choices = [choice]
-    return response
-
-
 def test_api_context_length_override_takes_precedence(
     dataset_config: DatasetConfig, benchmark_config: BenchmarkConfig
 ) -> None:
@@ -822,6 +799,96 @@ def test_frontier_api_model_metadata(
     assert model.generative_type == GenerativeType.REASONING
 
 
+@pytest.mark.parametrize("message", ["upstream timeout", "TIMEOUT while connecting"])
+def test_gateway_timeout_reduces_peak_transport_concurrency(
+    model_config: ModelConfig,
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+    message: str,
+) -> None:
+    """Gateway timeouts retry with fewer simultaneous transport requests.
+
+    Args:
+        model_config: The model configuration fixture.
+        dataset_config: The dataset configuration fixture.
+        benchmark_config: The benchmark configuration fixture.
+        message: The gateway error message to exercise.
+    """
+    model = LiteLLMModel(
+        model_config=dataclasses.replace(model_config, model_id="openai/gpt-4o"),
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+        log_metadata=False,
+    )
+    model.buffer["max_concurrent_calls"] = 4
+    model.generation_kwargs = {"temperature": 0.0}
+    active = 0
+    peak = 0
+    calls = 0
+
+    async def fake_acompletion(**kwargs: object) -> ModelResponse:
+        """Track transport concurrency and fail the first group with a gateway timeout.
+
+        Args:
+            kwargs: Completion request arguments.
+
+        Returns:
+            A successful response after retry.
+
+        Raises:
+            BadGatewayError: The simulated timeout for initial requests.
+        """
+        nonlocal active, peak, calls
+        active += 1
+        peak = max(peak, active)
+        try:
+            calls += 1
+            if calls <= 4:
+                raise BadGatewayError(
+                    message=message, model="openai/gpt-4o", llm_provider="openai"
+                )
+            await asyncio.sleep(0.01)
+            return _make_response()
+        finally:
+            active -= 1
+
+    with patch(
+        target="euroeval.benchmark_modules.litellm.Router.acompletion",
+        new=AsyncMock(side_effect=fake_acompletion),
+    ):
+        output = model.generate(
+            inputs={"messages": [[{"role": "user", "content": "hi"}] for _ in range(8)]}
+        )
+
+    assert len(output.sequences) == 8
+    assert calls > 8
+    assert peak < 4
+
+
+def _make_response(content: str = "positive") -> MagicMock:
+    """Build a fake successful LiteLLM `ModelResponse`.
+
+    The message mimics a non-reasoning model; tests that need reasoning
+    behaviour opt in by setting `reasoning_content` explicitly.
+
+    Args:
+        content (optional):
+            The text content of the response message.
+
+    Returns:
+        A mock response object shaped like a LiteLLM `ModelResponse`.
+    """
+    response = MagicMock()
+    choice = MagicMock(spec=Choices)
+    message = MagicMock()
+    message.content = content
+    message.reasoning_content = None
+    choice.message = message
+    choice.logprobs = None
+    response.choices = [choice]
+    return response
+
+
 @pytest.mark.parametrize(
     ("model_id", "expected"),
     [
@@ -929,6 +996,52 @@ def test_manual_api_release_date_overrides_embedded_date() -> None:
         clear=True,
     ):
         assert get_api_model_release_date("provider/model-2024-01-01") == "2024-02-03"
+
+
+@pytest.mark.parametrize("message", ["bad gateway", "upstream unavailable"])
+def test_non_timeout_gateway_error_keeps_failure_behavior(
+    model_config: ModelConfig,
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+    message: str,
+) -> None:
+    """Non-timeout gateway errors are not retried as concurrency failures.
+
+    Args:
+        model_config: The model configuration fixture.
+        dataset_config: The dataset configuration fixture.
+        benchmark_config: The benchmark configuration fixture.
+        message: The gateway error message to exercise.
+    """
+    model = LiteLLMModel(
+        model_config=dataclasses.replace(model_config, model_id="openai/gpt-4o"),
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+        log_metadata=False,
+    )
+    model.generation_kwargs = {"temperature": 0.0}
+
+    async def fake_acompletion(**kwargs: object) -> ModelResponse:
+        """Raise a non-timeout gateway error.
+
+        Args:
+            kwargs: Completion request arguments.
+
+        Raises:
+            BadGatewayError: The simulated gateway failure.
+        """
+        raise BadGatewayError(
+            message=message, model="openai/gpt-4o", llm_provider="openai"
+        )
+
+    with (
+        patch(
+            target="euroeval.benchmark_modules.litellm.Router.acompletion",
+            new=AsyncMock(side_effect=fake_acompletion),
+        ),
+        pytest.raises(BadGatewayError),
+    ):
+        model.generate(inputs={"messages": [[{"role": "user", "content": "hi"}]]})
 
 
 RESPONSE_FORMAT_UNAVAILABLE_MESSAGE = "This response_format type is unavailable now"
