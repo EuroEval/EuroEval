@@ -468,6 +468,88 @@ You can evaluate this dataset directly as follows:
 euroeval --model <model-id> --dataset sick-nl
 ```
 
+## Word in Context
+
+### Unofficial: WiC-NL
+
+[WiC-NL](https://github.com/wietsedv/dumb) is the Dutch word-in-context task from the
+DUMB Dutch benchmark. Each example presents a target lemma in two sentences and asks
+whether the word has the same sense in both contexts. The source annotation files are
+the filtered human DutchSemCor annotations; source sentence text is retrieved from
+SoNaRCorpus NC 1.2.1. Only annotation sentence IDs present in the SoNaR 500 DCOI
+files can be paired.
+
+The upstream WiC-NL lemma assignments define independent train, validation and test
+splits. The EuroEval conversion preserves those assignments and the upstream per-lemma
+pairing procedure, then caps the splits at 1,024 / 256 / 2,048 examples. The resulting
+sizes are 1,024 / 256 / 1,331, or 2,611 examples total. The annotation selectors
+referenced 331,223 distinct sentence IDs; 232,203 had matching SoNaR 500 DCOI sentences,
+while 99,020 were absent and could not be paired. Train and validation were truncated;
+the 1,331 test examples were not.
+
+The sources have different terms: SoNaRCorpus is marked non-commercial (NC), while the
+separate filtered DutchSemCor annotation files state CC BY 3.0. CC BY applies to those
+annotations, not to the SoNaR sentence text. Permission to redistribute the combined
+examples has not been verified. This unofficial dataset is uploaded privately; no open
+or commercial redistribution licence is asserted.
+
+Here are examples from the training split:
+
+```json
+{
+  "text": "Woord: vitaal\nZin 1: Een **vitale** , levenslustige , joviale vrouw van 51 jaar was ze .\nZin 2: Fouten of onachtzaamheden hebben een negatieve invloed op de betrekkingen , betreffen min of meer **vitale** gegevens voor beslissingen van de leiding of hebben een negatief effect op stemming en sfeer in het bedrijf .",
+  "label": "different_sense"
+}
+```
+
+```json
+{
+  "text": "Woord: vitaal\nZin 1: Een 65-plusser is nu immers **vitaler** dan een leeftijdsgenoot van - pakweg - 50 jaar geleden .\nZin 2: Het balletgezelschap Introdans zoekt **vitale** dames van 70 + voor het dansprojecten Jong geleerd , oud gedanst .",
+  "label": "same_sense"
+}
+```
+
+```json
+{
+  "text": "Woord: vitaal\nZin 1: Leverscirrose , **vitale** organen die aangetast worden , karakterstoornissen .... Hoe je 't ook draait of keert , een verslaving is nooit gezond , vooral omdat het uit de geest komt .\nZin 2: Fouten in het werk hebben betrekking op dagelijkse maar **vitale** gegevens voor belangrijke sectoren of het gehele bedrijf en leiden tot financiële schade en / of aantasting van het imago .",
+  "label": "different_sense"
+}
+```
+
+Evaluation uses Matthews correlation coefficient and macro F1. Generative models use
+12 few-shot examples and the following Dutch prompt setup:
+
+- Prefix prompt:
+
+  ```text
+  Hieronder staan voorbeelden van woorden in twee contexten en of ze dezelfde betekenis hebben.
+  ```
+
+- Base prompt template:
+
+  ```text
+  {text}
+  Zelfde betekenis: {label}
+  ```
+
+- Instruction-tuned prompt template:
+
+  ```text
+  {text}
+
+  Heeft het woord dezelfde betekenis in beide contexten? Antwoord met {labels_str}, en verder niets.
+  ```
+
+- Label mapping:
+  - `same_sense` ➡️ `ja`
+  - `different_sense` ➡️ `nee`
+
+You can evaluate this dataset directly as follows:
+
+```bash
+euroeval --model <model-id> --dataset wic-nl
+```
+
 ## Reading Comprehension
 
 ### SQuAD-nl
