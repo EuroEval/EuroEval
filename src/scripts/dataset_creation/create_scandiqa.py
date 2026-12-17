@@ -36,11 +36,18 @@ def main() -> None:
                 for split in ("train", "val", "test")
             }
         )
-        dataset = prepare_squad_dataset(
+        prepared = prepare_squad_dataset(
             source=source,
             source_splits={"train": "train", "val": "val", "test": "test"},
+            limits={split: len(source[split]) for split in ("train", "val", "test")},
         )
-        target_dataset_id = f"EuroEval/scandiqa-{language}-mini"
+        dataset = prepare_squad_dataset(
+            source=prepared,
+            source_splits={"train": "train", "val": "val", "test": "test"},
+        )
+        target_dataset_id = f"EuroEval/scandiqa-{language}"
+        if any(len(dataset[split]) < len(prepared[split]) for split in dataset):
+            target_dataset_id += "-mini"
 
         # Push the dataset to the Hugging Face Hub
         preflight_private_upload(repository_id=target_dataset_id)
