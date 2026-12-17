@@ -11,7 +11,7 @@ maintainers = [
 ]
 requires-python = ">=3.12,<4.0"
 dependencies = [
-    "torch>=2.6.0",
+    "torch>=2.13.0",
     "sympy>=1.13",  # For scoring math answers; already installed as a dependency of torch
     "pandas>=2.2.0",
     "numpy>=2.0.0",
@@ -175,7 +175,7 @@ override-dependencies = [
   "numpy>=2.5.1,<2.6",
   # Kev's upper torch bound conflicts with the project-wide vLLM resolution.
   # Kev-0.8B inference was smoke-tested on MPS with torch 2.13.0.
-  "torch>=2.6.0",
+  "torch>=2.13.0",
   # Kev's sklearn bound conflicts with the European-values pipeline's pinned version.
   "scikit-learn==1.6.1",
 ]

@@ -12,7 +12,7 @@ from datasets import Dataset
 from transformers import Trainer, default_data_collator
 from transformers.trainer_callback import TrainerCallback, TrainerControl, TrainerState
 from transformers.trainer_utils import IntervalStrategy, SaveStrategy
-from transformers.training_args import TrainingArguments
+from transformers.training_args import OptimizerNames, TrainingArguments
 
 from euroeval.data_models import BenchmarkConfig, DatasetConfig, ModelConfig
 from euroeval.enums import DataType
@@ -413,6 +413,49 @@ class TestGetTrainingArgs:
         )
         assert args.logging_strategy == expected_logging_strategy
         benchmark_config.verbose = old_verbose
+
+    @pytest.mark.parametrize(
+        argnames=["device_name", "expected_optim"],
+        argvalues=[
+            ("cuda", OptimizerNames.ADAMW_TORCH_FUSED),
+            ("cuda:0", OptimizerNames.ADAMW_TORCH_FUSED),
+            ("mps", OptimizerNames.ADAMW_TORCH_FUSED),
+            ("mps:0", OptimizerNames.ADAMW_TORCH_FUSED),
+            ("cpu", OptimizerNames.ADAMW_TORCH),
+        ],
+    )
+    def test_optim(
+        self,
+        benchmark_config: BenchmarkConfig,
+        model_config: ModelConfig,
+        device_name: str,
+        expected_optim: OptimizerNames,
+    ) -> None:
+        """Test that the optimizer is selected based on the target device.
+
+        Args:
+            benchmark_config:
+                Benchmark configuration exercised by the test.
+            model_config:
+                Model configuration exercised by the test.
+            device_name:
+                Device name supplied to the test.
+            expected_optim:
+                Expected optimizer for this device.
+        """
+        old_device = benchmark_config.device
+        benchmark_config.device = torch.device(device_name)
+        try:
+            args = get_training_args(
+                benchmark_config=benchmark_config,
+                model_config=model_config,
+                iteration_idx=0,
+                dtype=DataType.FP32,
+                batch_size=None,
+            )
+            assert args.optim == expected_optim
+        finally:
+            benchmark_config.device = old_device
 
     def test_return_type(
         self, benchmark_config: BenchmarkConfig, model_config: ModelConfig
