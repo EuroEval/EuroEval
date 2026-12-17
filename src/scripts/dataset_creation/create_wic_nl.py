@@ -2727,6 +2727,12 @@ def main() -> None:
             "annotations, not the SoNaR sentence text. Permission to redistribute the "
             "combined sentence examples has not been verified. This repository is "
             "private; no open or commercial redistribution licence is asserted.\n\n"
+            + "## Attribution\n\n"
+            + "DutchSemCor annotations copyright Ruben Izquierdo and VU University "
+            "Amsterdam, licensed under [CC BY 3.0](https://creativecommons.org/licenses/"
+            "by/3.0/). Converted to sentence pairs and sampled for EuroEval. "
+            "Vossen, P., Görög, A., Izquierdo, R., and van den Bosch, A. (2012). "
+            "DutchSemCor: Targeting the ideal sense-tagged corpus. LREC 2012.\n\n"
             + "## Splits\n\n"
             + "| Split | Examples |\n| --- | ---: |\n"
             + "\n".join(f"| {name} | {len(split)} |" for name, split in dataset.items())

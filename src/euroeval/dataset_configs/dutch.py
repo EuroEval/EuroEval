@@ -196,7 +196,7 @@ WIC_NL_CONFIG = DatasetConfig(
     task=WIC,
     languages=[DUTCH],
     unofficial=True,
-    revision="04fb610f8d8d0e5fc62317923683b025c85ceb80",
+    revision="ca2e6d88e2f03243215a9ec8a518607e3987026e",
 )
 
 MULTI_BFCL_NL_CONFIG = DatasetConfig(

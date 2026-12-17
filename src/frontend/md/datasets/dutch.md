@@ -494,6 +494,12 @@ annotations, not to the SoNaR sentence text. Permission to redistribute the comb
 examples has not been verified. This unofficial dataset is uploaded privately; no open
 or commercial redistribution licence is asserted.
 
+DutchSemCor annotations are copyright Ruben Izquierdo and VU University Amsterdam,
+licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The annotations
+were converted into sentence pairs and sampled for EuroEval. Please cite Vossen, P.,
+Görög, A., Izquierdo, R., and van den Bosch, A. (2012), _DutchSemCor: Targeting the ideal
+sense-tagged corpus_, LREC 2012.
+
 Here are examples from the training split:
 
 ```json
