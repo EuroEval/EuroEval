@@ -1,5 +1,6 @@
 """Tests for the `task_group_utils.question_answering` module."""
 
+import typing as t
 from pathlib import Path
 
 import numpy as np
@@ -13,12 +14,14 @@ from tokenizers.processors import TemplateProcessing
 from transformers import (
     BertConfig,
     BertForQuestionAnswering,
+    EvalPrediction,
     FNetConfig,
     FNetForQuestionAnswering,
     PreTrainedTokenizerFast,
     TrainingArguments,
 )
 from transformers.data.data_collator import DataCollatorWithPadding
+from transformers.modeling_outputs import QuestionAnsweringModelOutput
 
 from euroeval.task_group_utils.question_answering import (
     QuestionAnsweringTrainer,
@@ -616,3 +619,308 @@ def _pad_qa_batch(
         "start_positions": torch.tensor(data=start_positions, dtype=torch.long),
         "end_positions": torch.tensor(data=end_positions, dtype=torch.long),
     }
+
+
+class TestQuestionAnsweringTrainerEvaluate:
+    """Verify QA validation skips logits while test evaluation computes spans."""
+
+    def test_evaluate_restores_state_on_exception(self, tmp_path: Path) -> None:
+        """Restore `compute_metrics` and keep `prediction_loss_only` on failure.
+
+        Args:
+            tmp_path:
+                Temporary directory for trainer output files.
+        """
+        tokeniser = _make_fast_qa_tokeniser(model_max_length=64)
+        prepared_val = Dataset.from_dict(
+            {
+                "input_ids": [[2, 4, 6]],
+                "attention_mask": [[1, 1, 1]],
+                "start_positions": [2],
+                "end_positions": [2],
+            }
+        )
+
+        class FailingQAModel(torch.nn.Module):
+            """Raise a deterministic error during forward evaluation."""
+
+            def forward(
+                self,
+                input_ids: torch.Tensor,
+                attention_mask: torch.Tensor | None = None,
+                start_positions: torch.Tensor | None = None,
+                end_positions: torch.Tensor | None = None,
+            ) -> QuestionAnsweringModelOutput:
+                """Raise a runtime error to exercise exception cleanup.
+
+                Args:
+                    input_ids:
+                        Token ID batch tensor.
+                    attention_mask (optional):
+                        Attention mask tensor. Defaults to None.
+                    start_positions (optional):
+                        Target start positions. Defaults to None.
+                    end_positions (optional):
+                        Target end positions. Defaults to None.
+
+                Raises:
+                    RuntimeError: Always raised to test state restoration.
+                """
+                raise RuntimeError("boom during validation")
+
+        def dummy_metrics(eval_pred: EvalPrediction) -> dict[str, float]:
+            """Return an empty metric dictionary.
+
+            Args:
+                eval_pred:
+                    Evaluation predictions, unused.
+
+            Returns:
+                An empty metric dictionary.
+            """
+            return {}
+
+        trainer = QuestionAnsweringTrainer(
+            model=FailingQAModel(),
+            processing_class=tokeniser,
+            args=TrainingArguments(
+                output_dir=str(tmp_path),
+                per_device_eval_batch_size=1,
+                use_cpu=True,
+                report_to=[],
+                prediction_loss_only=False,
+            ),
+            train_dataset=prepared_val,
+            eval_dataset=prepared_val,
+            compute_metrics=dummy_metrics,
+            callbacks=[],
+            data_collator=DataCollatorWithPadding(
+                tokenizer=tokeniser, padding="longest"
+            ),
+        )
+
+        with pytest.raises(RuntimeError, match="boom during validation"):
+            trainer.evaluate()
+
+        assert trainer.compute_metrics is dummy_metrics
+        assert trainer.args.prediction_loss_only is False
+
+    def test_evaluate_uses_prediction_loss_only_without_orig_dataset(
+        self, tmp_path: Path
+    ) -> None:
+        """Validation-only evaluation passes `prediction_loss_only=True` to steps.
+
+        Args:
+            tmp_path:
+                Temporary directory for trainer output files.
+        """
+        tokeniser = _make_fast_qa_tokeniser(model_max_length=64)
+
+        class SequenceAwareQAModel(torch.nn.Module):
+            """Emit deterministic start/end logits peaking on the last real token."""
+
+            def forward(
+                self,
+                input_ids: torch.Tensor,
+                attention_mask: torch.Tensor | None = None,
+                start_positions: torch.Tensor | None = None,
+                end_positions: torch.Tensor | None = None,
+            ) -> QuestionAnsweringModelOutput:
+                """Produce logits whose peak points to each row's last non-pad token.
+
+                Args:
+                    input_ids:
+                        Token ID batch tensor.
+                    attention_mask (optional):
+                        Attention mask tensor. Defaults to None.
+                    start_positions (optional):
+                        Target start positions. Defaults to None.
+                    end_positions (optional):
+                        Target end positions. Defaults to None.
+
+                Returns:
+                    A `QuestionAnsweringModelOutput` with optional dummy loss.
+                """
+                batch_size, seq_len = input_ids.shape
+                start_logits = torch.full((batch_size, seq_len), -5.0)
+                end_logits = torch.full((batch_size, seq_len), -5.0)
+                lengths = (
+                    attention_mask.sum(dim=1)
+                    if attention_mask is not None
+                    else torch.full((batch_size,), seq_len)
+                )
+                for row_idx, length in enumerate(lengths.tolist()):
+                    target_pos = max(0, int(length) - 1)
+                    start_logits[row_idx, target_pos] = 5.0
+                    end_logits[row_idx, target_pos] = 5.0
+                loss = (
+                    torch.tensor(0.5)
+                    if start_positions is not None and end_positions is not None
+                    else None
+                )
+                return QuestionAnsweringModelOutput(
+                    loss=t.cast(torch.FloatTensor | None, loss),
+                    start_logits=t.cast(torch.FloatTensor, start_logits),
+                    end_logits=t.cast(torch.FloatTensor, end_logits),
+                )
+
+        orig_test = Dataset.from_dict(
+            {
+                "id": ["first-short", "second-long"],
+                "question": ["where", "where is"],
+                "context": ["paris", "is capital of france"],
+                "answers": [
+                    {"text": ["paris"], "answer_start": [0]},
+                    {"text": ["france"], "answer_start": [14]},
+                ],
+            }
+        )
+        prepared_test = Dataset.from_dict(
+            {
+                "id": ["first-short", "second-long"],
+                "input_ids": [[2, 4, 6], [2, 4, 5, 5, 8, 9, 7]],
+                "attention_mask": [[1, 1, 1], [1, 1, 1, 1, 1, 1, 1]],
+                "offset_mapping": [
+                    [(-1, -1), (-1, -1), (0, 5)],
+                    [(-1, -1), (-1, -1), (-1, -1), (0, 2), (3, 10), (11, 13), (14, 20)],
+                ],
+            }
+        )
+        prepared_val = Dataset.from_dict(
+            {
+                "input_ids": [[2, 4, 6], [2, 4, 5, 5, 8, 9, 7]],
+                "attention_mask": [[1, 1, 1], [1, 1, 1, 1, 1, 1, 1]],
+                "start_positions": [2, 6],
+                "end_positions": [2, 6],
+            }
+        )
+
+        captured_predictions: list[dict[str, t.Any]] = []
+        observed_loss_only_flags: list[bool] = []
+
+        def capture_metrics(eval_pred: EvalPrediction) -> dict[str, float]:
+            """Capture post-processed QA predictions for assertion.
+
+            Args:
+                eval_pred:
+                    `EvalPrediction` containing post-processed predictions and labels.
+
+            Returns:
+                A dummy F1 metric dictionary.
+            """
+            captured_predictions.extend(
+                t.cast(list[dict[str, t.Any]], eval_pred.predictions)
+            )
+            return {"f1": 100.0}
+
+        class RecordingQATrainer(QuestionAnsweringTrainer):
+            """Record `prediction_loss_only` passed into `prediction_step`."""
+
+            def prediction_step(
+                self,
+                model: torch.nn.Module,
+                inputs: dict[str, torch.Tensor | t.Any],
+                prediction_loss_only: bool,
+                ignore_keys: list[str] | None = None,
+            ) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
+                """Record `prediction_loss_only` and delegate to base `prediction_step`.
+
+                Args:
+                    model:
+                        The model under evaluation.
+                    inputs:
+                        Batch inputs dictionary.
+                    prediction_loss_only:
+                        Whether logits should be omitted.
+                    ignore_keys (optional):
+                        Output keys to ignore. Defaults to None.
+
+                Returns:
+                    The `(loss, logits, labels)` tuple from `super().prediction_step`.
+                """
+                observed_loss_only_flags.append(prediction_loss_only)
+                return super().prediction_step(
+                    model=model,
+                    inputs=inputs,
+                    prediction_loss_only=prediction_loss_only,
+                    ignore_keys=ignore_keys,
+                )
+
+        trainer = RecordingQATrainer(
+            model=SequenceAwareQAModel(),
+            processing_class=tokeniser,
+            args=TrainingArguments(
+                output_dir=str(tmp_path),
+                per_device_eval_batch_size=1,
+                use_cpu=True,
+                report_to=[],
+                prediction_loss_only=False,
+            ),
+            train_dataset=prepared_val,
+            eval_dataset=prepared_val,
+            compute_metrics=capture_metrics,
+            callbacks=[],
+            data_collator=DataCollatorWithPadding(
+                tokenizer=tokeniser, padding="longest"
+            ),
+        )
+
+        val_metrics = trainer.evaluate()
+        assert "eval_loss" in val_metrics
+        assert captured_predictions == []
+        assert observed_loss_only_flags
+        assert all(flag is True for flag in observed_loss_only_flags)
+        assert trainer.compute_metrics is capture_metrics
+        assert trainer.args.prediction_loss_only is False
+
+        observed_loss_only_flags.clear()
+        test_metrics = trainer.evaluate(
+            eval_dataset=prepared_test,
+            orig_eval_dataset=orig_test,
+            metric_key_prefix="test",
+        )
+        assert test_metrics["test_f1"] == 100.0
+        assert observed_loss_only_flags
+        assert all(flag is False for flag in observed_loss_only_flags)
+        assert trainer.compute_metrics is capture_metrics
+        assert trainer.args.prediction_loss_only is False
+        assert [p["prediction_text"] for p in captured_predictions] == [
+            "paris",
+            "france",
+        ]
+
+
+def _make_fast_qa_tokeniser(model_max_length: int = 128) -> PreTrainedTokenizerFast:
+    """Create a tiny local fast tokeniser with CLS/SEP tokens for QA tests.
+
+    Args:
+        model_max_length (optional):
+            Maximum context length to advertise on the tokeniser. Defaults to 128.
+
+    Returns:
+        A local `PreTrainedTokenizerFast` instance.
+    """
+    vocab = {
+        "[PAD]": 0,
+        "[UNK]": 1,
+        "[CLS]": 2,
+        "[SEP]": 3,
+        "where": 4,
+        "is": 5,
+        "paris": 6,
+        "france": 7,
+        "capital": 8,
+        "of": 9,
+        "located": 10,
+    }
+    backend = Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]"))
+    backend.pre_tokenizer = Whitespace()
+    return PreTrainedTokenizerFast(
+        tokenizer_object=backend,
+        pad_token="[PAD]",
+        unk_token="[UNK]",
+        cls_token="[CLS]",
+        sep_token="[SEP]",
+        model_max_length=model_max_length,
+        padding_side="right",
+    )
