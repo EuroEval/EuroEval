@@ -840,14 +840,14 @@ def test_gateway_timeout_reduces_peak_transport_concurrency(
         """
         nonlocal active, peak, calls
         active += 1
-        peak = max(peak, active)
         try:
             calls += 1
-            if calls <= 4:
+            if calls <= 8:
                 raise BadGatewayError(
                     message=message, model="openai/gpt-4o", llm_provider="openai"
                 )
-            await asyncio.sleep(0.01)
+            peak = max(peak, active)
+            await asyncio.sleep(0)
             return _make_response()
         finally:
             active -= 1
@@ -861,8 +861,7 @@ def test_gateway_timeout_reduces_peak_transport_concurrency(
         )
 
     assert len(output.sequences) == 8
-    assert calls > 8
-    assert peak < 4
+    assert peak == 2
 
 
 def _make_response(content: str = "positive") -> MagicMock:
@@ -1039,9 +1038,11 @@ def test_non_timeout_gateway_error_keeps_failure_behavior(
             target="euroeval.benchmark_modules.litellm.Router.acompletion",
             new=AsyncMock(side_effect=fake_acompletion),
         ),
-        pytest.raises(BadGatewayError),
+        pytest.raises(InvalidBenchmark) as exc_info,
     ):
         model.generate(inputs={"messages": [[{"role": "user", "content": "hi"}]]})
+
+    assert isinstance(exc_info.value.__cause__, BadGatewayError)
 
 
 RESPONSE_FORMAT_UNAVAILABLE_MESSAGE = "This response_format type is unavailable now"
