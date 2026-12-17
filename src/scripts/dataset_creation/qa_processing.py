@@ -130,28 +130,19 @@ def prepare_squad_dataset(
     )
 
 
-def _prepare_qa_frame(
-    source: Dataset | None = None,
-    mode: str = "provided",
-    frame: pd.DataFrame | None = None,
-) -> pd.DataFrame:
+def _prepare_qa_frame(frame: pd.DataFrame, mode: str) -> pd.DataFrame:
     """Apply shared length and answer validation to question rows.
 
     Args:
-        source: Source dataset to convert when no frame is supplied.
-        mode: Answer-offset validation policy.
-        frame: Existing rows, optionally supplied after split-specific deduplication.
+        frame:
+            Source rows, optionally supplied after split-specific deduplication.
+        mode:
+            Answer-offset validation policy.
 
     Returns:
         Eligible question rows with validated answers.
 
-    Raises:
-        ValueError: If neither a source dataset nor dataframe is supplied.
     """
-    if frame is None:
-        if source is None:
-            raise ValueError("A source dataset or dataframe is required")
-        frame = source.to_pandas().reset_index(drop=True)
     frame = filter_by_character_lengths(
         frame=frame,
         bounds={
@@ -217,7 +208,9 @@ def prepare_unsplit_squad_dataset(source: Dataset) -> tuple[DatasetDict, bool]:
     Raises:
         ValueError: If fewer than three eligible questions remain.
     """
-    frame = _prepare_qa_frame(source=source, mode="infer")
+    frame = _prepare_qa_frame(
+        frame=source.to_pandas().reset_index(drop=True), mode="infer"
+    )
     if len(frame) < 3:
         raise ValueError("At least three eligible questions are required")
     total = min(len(frame), sum(STANDARD_LIMITS.values()))
@@ -232,15 +225,16 @@ def prepare_unsplit_squad_dataset(source: Dataset) -> tuple[DatasetDict, bool]:
     while sum(sizes.values()) < total:
         name = max(weights, key=lambda key: weights[key] - sizes[key])
         sizes[name] += 1
-    sampled = frame.sample(n=total, random_state=4242)
+    sampled = Dataset.from_pandas(
+        frame.sample(n=total, random_state=4242).reset_index(drop=True),
+        preserve_index=False,
+    )
     outputs = {}
     start = 0
     for name in ("train", "val", "test"):
-        outputs[name] = sampled.iloc[start : start + sizes[name]]
+        outputs[name] = sampled.select(range(start, start + sizes[name]))
         start += sizes[name]
-    truncated = len(frame) > total
-    result = dataset_dict_from_frames(frames=outputs, columns=list(frame.columns))
-    return result, truncated
+    return DatasetDict(outputs), len(frame) > total
 
 
 def squad_articles_to_dataset(articles: list[Article]) -> Dataset:

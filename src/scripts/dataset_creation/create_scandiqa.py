@@ -14,10 +14,10 @@ from datasets.dataset_dict import DatasetDict
 from datasets.load import load_dataset
 
 if __package__:
-    from .dataset_utils import preflight_private_upload
+    from .dataset_utils import make_dataset_dict, preflight_private_upload
     from .qa_processing import prepare_squad_dataset
 else:
-    from dataset_utils import preflight_private_upload
+    from dataset_utils import make_dataset_dict, preflight_private_upload
     from qa_processing import prepare_squad_dataset
 
 
@@ -41,9 +41,8 @@ def main() -> None:
             source_splits={"train": "train", "val": "val", "test": "test"},
             limits={split: len(source[split]) for split in ("train", "val", "test")},
         )
-        dataset = prepare_squad_dataset(
-            source=prepared,
-            source_splits={"train": "train", "val": "val", "test": "test"},
+        dataset = make_dataset_dict(
+            train=prepared["train"], validation=prepared["val"], test=prepared["test"]
         )
         target_dataset_id = f"EuroEval/scandiqa-{language}"
         if any(len(dataset[split]) < len(prepared[split]) for split in dataset):
