@@ -490,9 +490,12 @@ and could not be paired.
 
 The sources have different terms: SoNaRCorpus is marked non-commercial (NC), while the
 separate filtered DutchSemCor annotation files state CC BY 3.0. CC BY applies to those
-annotations, not to the SoNaR sentence text. Permission to redistribute the combined
-examples has not been verified. This unofficial dataset is uploaded privately; no open
-or commercial redistribution licence is asserted.
+annotations, not to the SoNaR sentence text. The [SoNaR agreement][sonar-terms],
+articles 4.2 and 4.6, restricts redistribution and third-party access without written INT
+permission; no such permission has been verified. This unofficial dataset is uploaded
+privately; no open or commercial redistribution licence is asserted.
+
+[sonar-terms]: https://taalmaterialen.ivdnt.org/wp-content/uploads/voorwaarden/voorwaarden_sonar-corpus.pdf
 
 DutchSemCor annotations are copyright Ruben Izquierdo and VU University Amsterdam,
 licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The annotations

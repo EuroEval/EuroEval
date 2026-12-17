@@ -1,4 +1,9 @@
-"""Create the Dutch WiC-NL dataset from SoNaR and DutchSemCor."""
+"""Create the Dutch WiC-NL dataset from SoNaR and DutchSemCor.
+
+Adapted from wietsedv/dumb (Apache-2.0; see create_wic_nl.LICENSE).
+The upstream lemma partitions and pairing procedure are retained, with deterministic
+sense selection, identical-context filtering, EuroEval formatting and split sampling.
+"""
 
 import argparse
 import json
@@ -2724,9 +2729,12 @@ def main() -> None:
             + "The sentence data is derived from SoNaRCorpus NC 1.2.1, which is marked "
             "non-commercial (NC). The separate filtered DutchSemCor annotation files "
             "state CC BY 3.0. These are distinct source terms; CC BY applies to the "
-            "annotations, not the SoNaR sentence text. Permission to redistribute the "
-            "combined sentence examples has not been verified. This repository is "
-            "private; no open or commercial redistribution licence is asserted.\n\n"
+            "annotations, not the SoNaR sentence text. The [SoNaR agreement]"
+            "(https://taalmaterialen.ivdnt.org/wp-content/uploads/voorwaarden/"
+            "voorwaarden_sonar-corpus.pdf), articles 4.2 and 4.6, restricts "
+            "redistribution and third-party access without written INT permission. "
+            "No such permission has been verified. This repository is private; "
+            "no open or commercial redistribution licence is asserted.\n\n"
             + "## Attribution\n\n"
             + "DutchSemCor annotations copyright Ruben Izquierdo and VU University "
             "Amsterdam, licensed under [CC BY 3.0](https://creativecommons.org/licenses/"
