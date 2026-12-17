@@ -189,3 +189,26 @@ EEE_SCHEMA_VERSION = "0.2.1"
 
 # Tasks that don't contribute to the main rank score and are evaluated separately.
 ORTHOGONAL_TASKS: frozenset[str] = frozenset({"european-values", "hallucination"})
+
+# Encoder `config.model_type` values verified to be padding-invariant when supplied
+# an `attention_mask`, allowing dynamic per-batch padding and aligned collation.
+PADDING_INVARIANT_ENCODER_MODEL_TYPES: frozenset[str] = frozenset(
+    {
+        "albert",
+        "bert",
+        "camembert",
+        "deberta",
+        "deberta-v2",
+        "distilbert",
+        "electra",
+        "eurobert",
+        "megatron-bert",
+        "modernbert",
+        "mpnet",
+        "rembert",
+        "roberta",
+        "roberta-prelayernorm",
+        "xlm-roberta",
+        "xlm-roberta-xl",
+    }
+)

@@ -29,6 +29,10 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - Avoid pickling encoder model weights during `datasets.map` preprocessing for
   sequence-classification and text-to-text tasks, and keep mapped
   sequence-classification datasets in memory.
+- Defer encoder padding to dynamic per-batch collation with aligned
+  `pad_to_multiple_of` rounding for verified padding-invariant encoder architectures on
+  sequence-classification, token-classification, and text-to-text tasks, keeping static
+  padding and unrounded collation as fallback for unverified architectures.
 
 ### Removed
 

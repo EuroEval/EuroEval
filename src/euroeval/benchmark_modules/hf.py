@@ -2,6 +2,7 @@
 
 import collections.abc as c
 import importlib
+import inspect
 import logging
 import re
 import typing as t
@@ -45,6 +46,7 @@ from ..constants import (
     GENERATIVE_PIPELINE_TAGS,
     LOCAL_MODELS_REQUIRED_FILES,
     MAX_CONTEXT_LENGTH,
+    PADDING_INVARIANT_ENCODER_MODEL_TYPES,
 )
 from ..data_models import HashableDict, HFModelInfo, ModelConfig
 from ..enums import (
@@ -73,7 +75,12 @@ from ..task_group_utils import (
     question_answering,
     token_classification,
 )
-from ..tokenisation_utils import get_bos_token, get_eos_token
+from ..tokenisation_utils import (
+    get_bos_token,
+    get_effective_max_length,
+    get_eos_token,
+    get_pad_to_multiple_of,
+)
 from ..types import Tokeniser
 from ..utils import get_hf_token, internet_connection_available
 from .base import BenchmarkModule, _build_model_config_helper, _lookup_model_info
@@ -182,12 +189,28 @@ class HuggingFaceEncoderModel(BenchmarkModule):
             "The data collator property is only supported for models with a "
             "Hugging Face tokeniser."
         )
+        supports_dynamic_padding = _model_supports_dynamic_padding(
+            model=self._model, tokeniser=self._tokeniser
+        )
+        effective_max_length = get_effective_max_length(
+            tokeniser=self._tokeniser, model_max_length=self.model_max_length
+        )
+        pad_to_multiple_of = (
+            get_pad_to_multiple_of(
+                device=self.benchmark_config.device,
+                model_max_length=effective_max_length,
+            )
+            if supports_dynamic_padding
+            else None
+        )
         match self.dataset_config.task.task_group:
-            case (
-                TaskGroup.SEQUENCE_CLASSIFICATION
-                | TaskGroup.TEXT_TO_TEXT
-                | TaskGroup.QUESTION_ANSWERING
-            ):
+            case TaskGroup.SEQUENCE_CLASSIFICATION | TaskGroup.TEXT_TO_TEXT:
+                return DataCollatorWithPadding(
+                    tokenizer=self._tokeniser,
+                    padding="longest",
+                    pad_to_multiple_of=pad_to_multiple_of,
+                )
+            case TaskGroup.QUESTION_ANSWERING:
                 return DataCollatorWithPadding(
                     tokenizer=self._tokeniser, padding="longest"
                 )
@@ -197,7 +220,9 @@ class HuggingFaceEncoderModel(BenchmarkModule):
                 )
             case TaskGroup.TOKEN_CLASSIFICATION:
                 return DataCollatorForTokenClassification(
-                    tokenizer=self._tokeniser, label_pad_token_id=-100
+                    tokenizer=self._tokeniser,
+                    label_pad_token_id=-100,
+                    pad_to_multiple_of=pad_to_multiple_of,
                 )
             case _:
                 raise NotImplementedError(
@@ -510,13 +535,16 @@ class HuggingFaceEncoderModel(BenchmarkModule):
             The prepared dataset.
         """
         label2id: dict[str, int] | None = self._model.config.label2id  # ty: ignore[invalid-assignment]
+        static_padding = not _model_supports_dynamic_padding(
+            model=self._model, tokeniser=self._tokeniser
+        )
         return dataset.map(
             partial(_numericalise_labels_batch, label2id=label2id),
             batched=True,
             load_from_cache_file=False,
             keep_in_memory=True,
         ).map(
-            partial(_tokenise_batch, tokeniser=self._tokeniser),
+            partial(_tokenise_batch, tokeniser=self._tokeniser, padding=static_padding),
             batched=True,
             load_from_cache_file=False,
             keep_in_memory=True,
@@ -532,8 +560,11 @@ class HuggingFaceEncoderModel(BenchmarkModule):
         Returns:
             The prepared dataset.
         """
+        static_padding = not _model_supports_dynamic_padding(
+            model=self._model, tokeniser=self._tokeniser
+        )
         return dataset.map(
-            partial(_tokenise_batch, tokeniser=self._tokeniser),
+            partial(_tokenise_batch, tokeniser=self._tokeniser, padding=static_padding),
             batched=True,
             load_from_cache_file=False,
             keep_in_memory=True,
@@ -549,11 +580,15 @@ class HuggingFaceEncoderModel(BenchmarkModule):
         Returns:
             The prepared dataset.
         """
+        static_padding = not _model_supports_dynamic_padding(
+            model=self._model, tokeniser=self._tokeniser
+        )
         return dataset.map(
             partial(
                 token_classification.tokenize_and_align_labels,
                 tokeniser=self._tokeniser,
                 label2id=self._model.config.label2id,  # ty: ignore[invalid-argument-type]
+                padding=static_padding,
             ),
             batched=True,
             load_from_cache_file=False,
@@ -608,6 +643,50 @@ class HuggingFaceEncoderModel(BenchmarkModule):
         ):
             vocab_size = self._tokeniser.vocab_size
         return vocab_size
+
+
+def _model_supports_dynamic_padding(
+    model: torch.nn.Module, tokeniser: "PreTrainedTokenizer | MistralCommonTokenizer"
+) -> bool:
+    """Return whether `model` and `tokeniser` support padding-invariant dynamic batches.
+
+    Only models whose `config.model_type` is in
+    `PADDING_INVARIANT_ENCODER_MODEL_TYPES`, whose `forward` accepts
+    `attention_mask`, and whose tokeniser emits `attention_mask`
+    (`"attention_mask" in tokeniser.model_input_names`) switch to dynamic per-batch
+    padding. Architectures or tokenisers that do not mask padded positions keep static
+    chunk padding and unrounded collation to preserve score parity.
+
+    Args:
+        model:
+            The model to inspect.
+        tokeniser:
+            The active tokeniser supplying model inputs.
+
+    Returns:
+        True if dynamic padding and `pad_to_multiple_of` collation are safe for
+        this model and tokeniser, otherwise False.
+    """
+    config = getattr(model, "config", None)
+    if getattr(config, "model_type", None) not in PADDING_INVARIANT_ENCODER_MODEL_TYPES:
+        return False
+    model_input_names = getattr(tokeniser, "model_input_names", None)
+    if (
+        isinstance(model_input_names, (str, bytes))
+        or not isinstance(model_input_names, c.Collection)
+        or "attention_mask" not in model_input_names
+    ):
+        return False
+    forward = getattr(model, "forward", None)
+    if not callable(forward):
+        return False
+    try:
+        params = inspect.signature(forward).parameters
+    except (TypeError, ValueError):
+        return False
+    return "attention_mask" in params or any(
+        param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values()
+    )
 
 
 def align_model_and_tokeniser(
@@ -1444,24 +1523,28 @@ def _numericalise_labels_batch(examples: dict, label2id: dict[str, int] | None) 
 
 
 def _tokenise_batch(
-    examples: dict, tokeniser: "PreTrainedTokenizer | MistralCommonTokenizer"
+    examples: dict,
+    tokeniser: "PreTrainedTokenizer | MistralCommonTokenizer",
+    padding: bool = False,
 ) -> "BatchEncoding":
     """Tokenise a batch without capturing the model object.
 
-    Keeping this as a module-level function prevents `datasets.Dataset.map` from
-    `dill`-pickling the full `HuggingFaceEncoderModel` (including weights) when
-    hashing the mapping function fingerprint.
+    Omitting `padding=True` for attention-mask-aware models defers padding to the
+    data collator so each training and evaluation batch pads only to its own longest
+    sample instead of the longest sample in a 1,000-row `datasets.map` chunk.
 
     Args:
         examples:
             The batch of examples containing a `text` column.
         tokeniser:
             The tokeniser to apply.
+        padding (optional):
+            Whether to statically pad within the mapping chunk. Defaults to False.
 
     Returns:
         The tokenised batch encoding.
     """
-    return tokeniser(text=examples["text"], truncation=True, padding=True)
+    return tokeniser(text=examples["text"], truncation=True, padding=padding)
 
 
 def get_model_repo_info(
