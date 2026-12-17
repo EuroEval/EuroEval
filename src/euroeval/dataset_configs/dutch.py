@@ -187,17 +187,17 @@ WINOGRANDE_NL_CONFIG = DatasetConfig(
 )
 
 
-# Unofficial datasets ###
-
 WIC_NL_CONFIG = DatasetConfig(
     name="wic-nl",
     pretty_name="WiC-NL",
     source="EuroEval/wic-nl-mini",
     task=WIC,
     languages=[DUTCH],
-    unofficial=True,
     revision="f0d964d4c80e2dc553ca247518f167018d8af40e",
 )
+
+
+# Unofficial datasets ###
 
 MULTI_BFCL_NL_CONFIG = DatasetConfig(
     name="multi-bfcl-nl",
