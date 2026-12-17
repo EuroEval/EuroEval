@@ -75,7 +75,12 @@ from ..task_group_utils import (
     question_answering,
     token_classification,
 )
-from ..tokenisation_utils import get_bos_token, get_eos_token
+from ..tokenisation_utils import (
+    get_bos_token,
+    get_effective_max_length,
+    get_eos_token,
+    get_pad_to_multiple_of,
+)
 from ..types import Tokeniser
 from ..utils import get_hf_token, internet_connection_available
 from .base import BenchmarkModule, _build_model_config_helper, _lookup_model_info
@@ -187,11 +192,11 @@ class HuggingFaceEncoderModel(BenchmarkModule):
         supports_dynamic_padding = _model_supports_dynamic_padding(
             model=self._model, tokeniser=self._tokeniser
         )
-        effective_max_length = _get_effective_max_length(
+        effective_max_length = get_effective_max_length(
             tokeniser=self._tokeniser, model_max_length=self.model_max_length
         )
         pad_to_multiple_of = (
-            _get_pad_to_multiple_of(
+            get_pad_to_multiple_of(
                 device=self.benchmark_config.device,
                 model_max_length=effective_max_length,
             )
@@ -638,63 +643,6 @@ class HuggingFaceEncoderModel(BenchmarkModule):
         ):
             vocab_size = self._tokeniser.vocab_size
         return vocab_size
-
-
-def _get_effective_max_length(
-    tokeniser: PreTrainedTokenizerBase, model_max_length: int
-) -> int:
-    """Return the effective upper bound on tokenised sequence length.
-
-    Uses the aligned `tokeniser.model_max_length` when bounded so dynamic collator
-    rounding can never pad beyond the forward-pass-verified context limit set by
-    `align_model_and_tokeniser`.
-
-    Args:
-        tokeniser:
-            The aligned model tokeniser.
-        model_max_length:
-            The model's reported maximum context length (or -1 if unknown).
-
-    Returns:
-        The effective maximum sequence length, or -1 if unbounded.
-    """
-    tokeniser_max = getattr(tokeniser, "model_max_length", None)
-    bounded_tokeniser_max = (
-        tokeniser_max
-        if isinstance(tokeniser_max, int)
-        and not isinstance(tokeniser_max, bool)
-        and 0 < tokeniser_max < int(1e30)
-        else None
-    )
-    if bounded_tokeniser_max is not None and model_max_length > 0:
-        return min(bounded_tokeniser_max, model_max_length)
-    if bounded_tokeniser_max is not None:
-        return bounded_tokeniser_max
-    return model_max_length
-
-
-def _get_pad_to_multiple_of(device: torch.device, model_max_length: int) -> int | None:
-    """Return a safe dynamic-padding multiple for the target device.
-
-    Rounding batch sequence lengths to a coarse multiple avoids frequent graph
-    recompilation on Apple Silicon MPS and aligns tensor widths on CUDA/CPU, while
-    ensuring padding never exceeds `model_max_length`.
-
-    Args:
-        device:
-            The target PyTorch device.
-        model_max_length:
-            The maximum supported sequence length for the model.
-
-    Returns:
-        A padding multiple that evenly divides `model_max_length`, or None if none of
-        the preferred multiples divide it.
-    """
-    preferred = (32, 16, 8) if device.type == "mps" else (8,)
-    for multiple in preferred:
-        if model_max_length >= multiple and model_max_length % multiple == 0:
-            return multiple
-    return None
 
 
 def _model_supports_dynamic_padding(
