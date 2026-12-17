@@ -1920,25 +1920,28 @@ class LiteLLMModel(BenchmarkModule):
                 level=logging.DEBUG,
             )
 
-            # Check if any errors are due to HTTP 429 (too many requests), in which case
-            # we reduce the number of concurrent calls
-            http_429_errors = [
+            concurrency_errors = [
                 idx
                 for idx, (_, error) in enumerate(failures)
                 if isinstance(error, RateLimitError)
+                or (
+                    isinstance(error, litellm.BadGatewayError)
+                    and "timeout" in str(error).lower()
+                )
             ]
-            if http_429_errors and self.buffer["max_concurrent_calls"] > 1:
+            if concurrency_errors and self.buffer["max_concurrent_calls"] > 1:
                 failures = [
                     failures[i]
                     for i in range(len(failures))
-                    if i not in http_429_errors
+                    if i not in concurrency_errors
                 ]
                 self.buffer["max_concurrent_calls"] = max(
                     1, self.buffer["max_concurrent_calls"] // 2
                 )
                 log(
                     f"Reducing the maximum number of concurrent calls to "
-                    f"{self.buffer['max_concurrent_calls']:,} due to rate limiting.",
+                    f"{self.buffer['max_concurrent_calls']:,} due to rate limiting "
+                    "or gateway timeouts.",
                     level=logging.DEBUG,
                 )
 

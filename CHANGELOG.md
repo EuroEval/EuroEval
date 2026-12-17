@@ -18,6 +18,7 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Reduce LiteLLM request concurrency after gateway timeout errors.
 - Reuse the shared checkpoint-download path for zero-shot classifiers in download-only
   benchmarks.
 - Enable RNG-preserving gradient checkpointing automatically for supported finetuning
