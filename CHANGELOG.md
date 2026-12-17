@@ -9,6 +9,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Added official Dutch WiC-NL, with SoNaR NC and unverified combined-example
+  redistribution terms documented separately from CC BY 3.0 annotations.
 - Added an optional invalid-benchmark callback so callers can record unscorable planned
   evaluations while continuing the benchmark run.
 - Added resumable benchmark plan callbacks for broker-covered results.

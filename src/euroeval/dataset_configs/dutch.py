@@ -21,6 +21,7 @@ from ..tasks import (
     SUMM,
     TOOL_CALLING,
     TRANSLATION,
+    WIC,
 )
 
 # Official datasets ###
@@ -183,6 +184,16 @@ WINOGRANDE_NL_CONFIG = DatasetConfig(
     languages=[DUTCH],
     labels=["a", "b"],
     revision="ce62fbe0de33d6a365d9d04d4bcdfd55b88a09cf",
+)
+
+
+WIC_NL_CONFIG = DatasetConfig(
+    name="wic-nl",
+    pretty_name="WiC-NL",
+    source="EuroEval/wic-nl-mini",
+    task=WIC,
+    languages=[DUTCH],
+    revision="f0d964d4c80e2dc553ca247518f167018d8af40e",
 )
 
 
