@@ -90,6 +90,25 @@ def test_a_language_without_a_639_1_code_is_keyed_by_its_639_3_code() -> None:
     assert "yue" in get_all_languages()
 
 
+@pytest.mark.parametrize(
+    argnames=["input_language_codes", "expected_language_codes"],
+    argvalues=[
+        ("da", ["da"]),
+        (["da"], ["da"]),
+        (["da", "en"], ["da", "en"]),
+        ("no", ["no", "nb", "nn"]),
+        (["nb"], ["nb", "no"]),
+        ("all", list(get_all_languages().keys())),
+    ],
+    ids=[
+        "single language",
+        "single language as list",
+        "multiple languages",
+        "no -> no + nb + nn",
+        "nb -> nb + no",
+        "all -> all languages",
+    ],
+)
 def test_get_correct_language_codes(
     input_language_codes: str | list[str], expected_language_codes: list[str]
 ) -> None:
@@ -171,27 +190,6 @@ def test_montenegrin_is_registered_with_its_639_3_code() -> None:
     assert get_language("cnr") is MONTENEGRIN
     assert get_language("CNR") is MONTENEGRIN
     assert "cnr" in get_all_languages()
-
-
-@pytest.mark.parametrize(
-    argnames=["input_language_codes", "expected_language_codes"],
-    argvalues=[
-        ("da", ["da"]),
-        (["da"], ["da"]),
-        (["da", "en"], ["da", "en"]),
-        ("no", ["no", "nb", "nn"]),
-        (["nb"], ["nb", "no"]),
-        ("all", list(get_all_languages().keys())),
-    ],
-    ids=[
-        "single language",
-        "single language as list",
-        "multiple languages",
-        "no -> no + nb + nn",
-        "nb -> nb + no",
-        "all -> all languages",
-    ],
-)
 
 
 def test_the_registry_is_keyed_by_the_preferred_code() -> None:
