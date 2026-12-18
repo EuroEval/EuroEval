@@ -664,13 +664,15 @@ def test_result_retry_honours_backoff_and_terminal_statuses(
 
 
 def test_vllm_inspection_rejects_pooling_only_architecture(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Use vLLM's model inspection result rather than registry membership.
+    """Inferred causal metadata still requires a generative installed backend.
 
     Args:
         monkeypatch:
             Pytest fixture for replacing dependencies during the test.
+        tmp_path:
+            Directory containing the local model configuration.
     """
 
     class Info:
@@ -682,7 +684,7 @@ def test_vllm_inspection_rejects_pooling_only_architecture(
     class Registry:
         """Minimal vLLM registry used by the architecture inspection test."""
 
-        models = {"PoolingModel": object()}
+        models = {"PoolingForCausalLM": object()}
 
         @staticmethod
         def get_supported_archs() -> object:
@@ -708,7 +710,7 @@ def test_vllm_inspection_rejects_pooling_only_architecture(
             Returns:
                 The value returned by the test helper.
             """
-            return Info(), "PoolingModel"
+            return Info(), "PoolingForCausalLM"
 
     monkeypatch.setitem(sys.modules, "vllm", types.ModuleType("vllm"))
     registry_module = types.ModuleType("vllm.model_executor.models.registry")
@@ -724,17 +726,29 @@ def test_vllm_inspection_rejects_pooling_only_architecture(
     monkeypatch.setitem(
         sys.modules, "vllm.model_executor.models.registry", registry_module
     )
-    assert not safety._installed_backend_supports(
-        model_type="generative",
-        config=object(),
-        architectures=("PoolingModel",),
-        pipeline_tag="text-generation",
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps({"model_type": "llama", "architectures": ["PoolingForCausalLM"]}),
+        encoding="utf-8",
     )
+    hub_info = types.SimpleNamespace(
+        id="org/model",
+        private=False,
+        gated=False,
+        pipeline_tag=None,
+        siblings=[types.SimpleNamespace(rfilename="model.safetensors", size=100)],
+    )
+    monkeypatch.setattr(
+        safety,
+        "HfApi",
+        lambda **kwargs: types.SimpleNamespace(model_info=lambda **kwargs: hub_info),
+    )
+    monkeypatch.setattr(safety, "hf_hub_download", lambda **kwargs: str(config_path))
+    with pytest.raises(SafetyError, match="installed evaluation backend"):
+        safety.HuggingFaceMetadata().fetch(model_id="org/model")
     Info.is_text_generation_model = True
     Info.is_pooling_model = False
-    assert safety._installed_backend_supports(
-        model_type="generative",
-        config=object(),
-        architectures=("PoolingModel",),
-        pipeline_tag="text-generation",
-    )
+    metadata = safety.HuggingFaceMetadata().fetch(model_id="org/model")
+    assert metadata.pipeline_tag == "text-generation"
+    assert metadata.model_type == "generative"
+    assert metadata.backend_compatible

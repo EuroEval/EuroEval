@@ -13,6 +13,7 @@ from redis.asyncio import Redis
 from euroeval_api.app import create_app
 from euroeval_api.dependencies import PROTOCOL_VERSION
 from euroeval_api.markers import render_volunteer_marker, sign_volunteer_marker
+from euroeval_worker.types import lease_from_dict
 
 _HARDWARE = {
     "architecture": "amd64",
@@ -223,16 +224,19 @@ async def test_claim_rejects_unusable_authority_before_allocating_work(
 
 
 @pytest.mark.anyio
-async def test_claim_skips_invalid_model_metadata_and_claims_later_candidate(
+@pytest.mark.parametrize("infer_causal", [False, True])
+async def test_claim_resolves_candidate_metadata(
+    infer_causal: bool,
     native_redis_client: Redis,
     valid_app_configuration: None,
     app_grant_provider: AppGrantProvider,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """An invalid candidate must not prevent a later model from leasing.
+    """Lease inferred causal models or skip invalid metadata for a later candidate.
 
     Args:
+        infer_causal: Whether the first candidate has inferable causal metadata.
         native_redis_client: Isolated native authority store.
         valid_app_configuration: Synthetic GitHub App settings.
         app_grant_provider: Stateful synthetic GitHub authority.
@@ -269,11 +273,11 @@ async def test_claim_skips_invalid_model_metadata_and_claims_later_candidate(
         """
         if "/repos/EuroEval/EuroEval/issues?" in str(request.url):
             return httpx.Response(200, json=issues)
-        if request.url.path.endswith("/issues/2"):
+        issue_index = 0 if infer_causal else 1
+        if request.url.path.endswith(f"/issues/{issue_index + 1}"):
             if request.method == "PATCH":
-                issues[1]["body"] = json.loads(request.content)["body"]
-                return httpx.Response(200, json=issues[1])
-            return httpx.Response(200, json=issues[1])
+                issues[issue_index]["body"] = json.loads(request.content)["body"]
+            return httpx.Response(200, json=issues[issue_index])
         if "huggingface.co/api/models/" in str(request.url):
             model_id = request.url.path.split("/api/models/")[1]
             response = {
@@ -286,7 +290,12 @@ async def test_claim_skips_invalid_model_metadata_and_claims_later_candidate(
                 response["pipeline_tag"] = "text-classification"
             return httpx.Response(200, json=response)
         if "huggingface.co/org/model-1/raw/main/config.json" in str(request.url):
-            return httpx.Response(200, json={"model_type": "bert"})
+            config = (
+                {"model_type": "llama", "architectures": ["LlamaForCausalLM"]}
+                if infer_causal
+                else {"model_type": "bert"}
+            )
+            return httpx.Response(200, json=config)
         if "huggingface.co/org/model-2/raw/main/config.json" in str(request.url):
             return httpx.Response(
                 200, json={"model_type": "bert", "architectures": ["BertModel"]}
@@ -312,8 +321,14 @@ async def test_claim_skips_invalid_model_metadata_and_claims_later_candidate(
         )
     await outbound.aclose()
     assert response.status_code == 200, response.text
-    assert response.json()["model_id"] == "org/model-2"
-    assert any("org/model-1" in record.message for record in caplog.records)
+    lease = lease_from_dict(data=response.json())
+    assert lease.model_id == ("org/model-1" if infer_causal else "org/model-2")
+    assert lease.model_metadata is not None
+    if infer_causal:
+        assert lease.model_type == "generative"
+        assert lease.model_metadata.pipeline_tag == "text-generation"
+    else:
+        assert any("org/model-1" in record.message for record in caplog.records)
 
 
 @pytest.mark.anyio

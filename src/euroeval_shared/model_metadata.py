@@ -18,30 +18,6 @@ GENERATIVE_PIPELINE_TAGS = [
 ModelType = t.Literal["encoder", "generative"]
 
 
-def infer_pipeline_tag(
-    *,
-    architectures: c.Sequence[str] | None,
-    generative_architectures: c.Collection[object] = (),
-) -> str:
-    """Apply EuroEval's legacy architecture inference using injected task mappings.
-
-    Args:
-        architectures: Config architecture names, or ``None`` when unavailable.
-        generative_architectures: Classes from the installed Transformers mappings.
-
-    Returns:
-        ``text-generation`` for a catalogue match or causal-LM suffix, otherwise
-        ``fill-mask``.
-    """
-    catalogue = set(generative_architectures)
-    if architectures is not None and (
-        any(name in catalogue for name in architectures)
-        or any("ForCausalLM" in name for name in architectures)
-    ):
-        return "text-generation"
-    return "fill-mask"
-
-
 @dataclasses.dataclass(frozen=True)
 class ModelClassification:
     """Validated pipeline and capability evidence for a model."""
@@ -86,7 +62,7 @@ def resolve_model_metadata(
     tag = pipeline_tag
     if tag is None:
         if all("ForCausalLM" in name for name in architectures):
-            tag = "text-generation"
+            tag = infer_pipeline_tag(architectures=architectures)
         else:
             raise ValueError("Hugging Face omitted an unambiguous pipeline tag.")
     if not isinstance(tag, str) or not tag.strip():
@@ -130,3 +106,27 @@ def derive_model_type(
     if pipeline_tag == "text2text-generation" and is_encoder_decoder is False:
         return None
     return "generative" if generative else "encoder"
+
+
+def infer_pipeline_tag(
+    *,
+    architectures: c.Sequence[str] | None,
+    generative_architectures: c.Collection[object] = (),
+) -> str:
+    """Apply EuroEval's legacy architecture inference using injected task mappings.
+
+    Args:
+        architectures: Config architecture names, or ``None`` when unavailable.
+        generative_architectures: Classes from the installed Transformers mappings.
+
+    Returns:
+        ``text-generation`` for a catalogue match or causal-LM suffix, otherwise
+        ``fill-mask``.
+    """
+    catalogue = set(generative_architectures)
+    if architectures is not None and (
+        any(name in catalogue for name in architectures)
+        or any("ForCausalLM" in name for name in architectures)
+    ):
+        return "text-generation"
+    return "fill-mask"
