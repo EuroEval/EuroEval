@@ -193,6 +193,7 @@ def test_montenegrin_is_registered_with_its_639_3_code() -> None:
     ],
 )
 
+
 def test_the_registry_is_keyed_by_the_preferred_code() -> None:
     """Only one code per language keys the registry.
 
