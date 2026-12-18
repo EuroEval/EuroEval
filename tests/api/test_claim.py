@@ -223,6 +223,98 @@ async def test_claim_rejects_unusable_authority_before_allocating_work(
 
 
 @pytest.mark.anyio
+async def test_claim_skips_invalid_model_metadata_and_claims_later_candidate(
+    native_redis_client: Redis,
+    valid_app_configuration: None,
+    app_grant_provider: AppGrantProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An invalid candidate must not prevent a later model from leasing.
+
+    Args:
+        native_redis_client: Isolated native authority store.
+        valid_app_configuration: Synthetic GitHub App settings.
+        app_grant_provider: Stateful synthetic GitHub authority.
+        monkeypatch: Isolated broker signing and provenance settings.
+        caplog: Captured application diagnostics.
+    """
+    monkeypatch.setenv("VOLUNTEER_MARKER_SECRET", "marker-secret")
+    monkeypatch.setenv("EUROEVAL_VERSION", "1.0.0")
+    monkeypatch.setenv("GITHUB_TOKEN", "github-token")
+    await app_grant_provider.retain(
+        redis=native_redis_client, credential="credential", contributor="alice"
+    )
+    issues = [
+        {
+            "number": number,
+            "title": f"[MODEL EVALUATION REQUEST] org/model-{number}",
+            "body": f"### Model ID\n\norg/model-{number}\n\n"
+            "- [x] Scandinavian languages (Danish, Faroese, Icelandic, "
+            "Norwegian, Swedish)",
+            "state": "open",
+            "assignees": [],
+        }
+        for number in (1, 2)
+    ]
+
+    async def provider(request: httpx.Request) -> httpx.Response:
+        """Serve provider metadata for the public claim workflow.
+
+        Args:
+            request: Outbound GitHub or Hugging Face request.
+
+        Returns:
+            Synthetic response matching that provider's metadata contract.
+        """
+        if "/repos/EuroEval/EuroEval/issues?" in str(request.url):
+            return httpx.Response(200, json=issues)
+        if request.url.path.endswith("/issues/2"):
+            if request.method == "PATCH":
+                issues[1]["body"] = json.loads(request.content)["body"]
+                return httpx.Response(200, json=issues[1])
+            return httpx.Response(200, json=issues[1])
+        if "huggingface.co/api/models/" in str(request.url):
+            model_id = request.url.path.split("/api/models/")[1]
+            response = {
+                "id": model_id,
+                "private": False,
+                "gated": False,
+                "siblings": [{"rfilename": "model.safetensors", "size": 100}],
+            }
+            if model_id != "org/model-1":
+                response["pipeline_tag"] = "text-classification"
+            return httpx.Response(200, json=response)
+        if "huggingface.co/org/model-2/raw/main/config.json" in str(request.url):
+            return httpx.Response(
+                200, json={"model_type": "bert", "architectures": ["BertModel"]}
+            )
+        return app_grant_provider(request)
+
+    outbound = httpx.AsyncClient(transport=httpx.MockTransport(provider))
+    app = create_app(http_client=outbound)
+    app.state.redis = native_redis_client
+    hardware = {**_HARDWARE, "free_disk_bytes": 1_000_000}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://euroeval.test"
+    ) as client:
+        response = await client.post(
+            "/api/worker/claim",
+            headers={"Authorization": "Bearer credential"},
+            json={
+                "protocol_version": PROTOCOL_VERSION,
+                "capabilities": ["runtime_plan_v1"],
+                "worker_version": "1.0.0",
+                "hardware": hardware,
+            },
+        )
+    await outbound.aclose()
+    assert response.status_code == 200, response.text
+    assert response.json()["model_id"] == "org/model-2"
+    assert any("org/model-1" in record.message for record in caplog.records)
+
+
+@pytest.mark.anyio
 async def test_partial_github_app_configuration_stops_claim_before_provider_mutation(
     native_redis_client: Redis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
