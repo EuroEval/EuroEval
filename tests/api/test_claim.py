@@ -285,6 +285,8 @@ async def test_claim_skips_invalid_model_metadata_and_claims_later_candidate(
             if model_id != "org/model-1":
                 response["pipeline_tag"] = "text-classification"
             return httpx.Response(200, json=response)
+        if "huggingface.co/org/model-1/raw/main/config.json" in str(request.url):
+            return httpx.Response(200, json={"model_type": "bert"})
         if "huggingface.co/org/model-2/raw/main/config.json" in str(request.url):
             return httpx.Response(
                 200, json={"model_type": "bert", "architectures": ["BertModel"]}
