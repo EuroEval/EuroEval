@@ -5,6 +5,7 @@ import dataclasses
 import datetime
 import hashlib
 import inspect
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -1247,6 +1248,43 @@ def test_load_model_from_pretrained_keyerror_retry_and_message() -> None:
 
     # Verify from_pretrained was called twice: initial attempt + one retry.
     assert mock_model_cls.from_pretrained.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("architecture", "expected"),
+    [
+        ("BertModel", "fill-mask"),
+        ("LlamaForCausalLM", "text-generation"),
+        ("GPT2LMHeadModel", "text-generation"),
+    ],
+)
+def test_local_model_pipeline_tag_inference(
+    architecture: str, expected: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Infer local model capabilities without changing legacy catalogue behavior.
+
+    Args:
+        architecture: Declared model architecture.
+        expected: Pipeline selected by the established runtime rules.
+        tmp_path: Directory for the local configuration and cache.
+        monkeypatch: Offline connectivity override.
+    """
+    model_path = tmp_path / "model"
+    BertConfig(architectures=[architecture]).save_pretrained(model_path)
+    monkeypatch.setattr(
+        "euroeval.benchmark_modules.hf.internet_connection_available", lambda: False
+    )
+    info = get_model_repo_info(
+        model_id=str(model_path),
+        revision="main",
+        api_key=None,
+        cache_dir=str(tmp_path / "cache"),
+        trust_remote_code=False,
+        requires_safetensors=False,
+        run_with_cli=False,
+    )
+    assert info is not None
+    assert info.pipeline_tag == expected
 
 
 @pytest.mark.parametrize(

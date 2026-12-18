@@ -18,6 +18,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Shared strict broker and worker model metadata classification in the bundled EuroEval
+  distribution.
 - Masked padding logits (`attention_mask == 0` and right-padded evaluation tails) to
   `-inf` in question-answering training loss and answer extraction, and enabled
   dynamic per-batch padding with aligned `pad_to_multiple_of` collation for verified

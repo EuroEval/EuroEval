@@ -280,6 +280,13 @@ class _Claim:
                             resolved[model_id] = await resolve_model(
                                 http=self.http, model_id=model_id
                             )
+                    except ValueError as error:
+                        logger.warning(
+                            "Skipping model %s with invalid metadata: %s",
+                            model_id,
+                            error,
+                        )
+                        resolved[model_id] = None
                     except HTTPException as error:
                         if error.status_code != 422:
                             raise HTTPException(

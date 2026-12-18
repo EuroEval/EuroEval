@@ -125,6 +125,7 @@ def test_make_publish_rejects_development_metadata_before_mutations(
     package.mkdir()
     original = f'[project]\nname = "EuroEval"\nversion = "{version}"\n'
     (tmp_path / "pyproject.toml").write_text(original, encoding="utf-8")
+    shutil.copytree(source / "src/euroeval_shared", tmp_path / "src/euroeval_shared")
     for directory in ("build", "dist"):
         (tmp_path / directory).mkdir()
         (tmp_path / directory / "sentinel").write_text("keep", encoding="utf-8")
@@ -336,6 +337,7 @@ def test_scandeval_make_target_builds_wheel_with_both_cli_modules(
     shutil.copy(source / "LICENSE", tmp_path / "LICENSE")
     shutil.copytree(source / "src/euroeval", tmp_path / "src/euroeval")
     shutil.copytree(source / "src/euroeval_worker", tmp_path / "src/euroeval_worker")
+    shutil.copytree(source / "src/euroeval_shared", tmp_path / "src/euroeval_shared")
     (tmp_path / "src/scripts").mkdir()
     shutil.copy(
         source / "src/scripts/versioning.py", tmp_path / "src/scripts/versioning.py"
@@ -456,6 +458,10 @@ def test_scandeval_make_target_builds_wheel_with_both_cli_modules(
             "-c",
             "import importlib.metadata as m; "
             "assert m.version('ScandEval') == '1.2.3'; "
+            "from euroeval_shared import resolve_model_metadata; "
+            "assert resolve_model_metadata(pipeline_tag=None, "
+            "config={'architectures': ['LlamaForCausalLM'], "
+            "'model_type': 'llama'}).model_type == 'generative'; "
             "assert not any(d.metadata['Name'].lower() == 'euroeval' "
             "for d in m.distributions())",
         ],
