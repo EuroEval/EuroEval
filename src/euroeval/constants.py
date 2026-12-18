@@ -3,6 +3,8 @@
 import re
 import typing as t
 
+from euroeval_shared import GENERATIVE_PIPELINE_TAGS as GENERATIVE_PIPELINE_TAGS
+
 from .enums import TaskGroup
 
 # Type variable used for generic typing
@@ -20,16 +22,6 @@ MAX_CONTEXT_LENGTH = 8_192
 # We need to raise the amount of tokens generated for reasoning models, to give them
 # time to think
 REASONING_MAX_TOKENS = 8_192
-
-# The Hugging Face Hub pipeline tags used to classify models as generative
-GENERATIVE_PIPELINE_TAGS = [
-    "text-generation",
-    "text2text-generation",
-    "image-text-to-text",
-    "audio-text-to-text",
-    "video-text-to-text",
-    "any-to-any",
-]
 
 # Used to disallow non-generative models to be evaluated on these task groups
 GENERATIVE_DATASET_TASK_GROUPS = [TaskGroup.TEXT_TO_TEXT]

@@ -40,6 +40,8 @@ from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 from transformers.trainer import Trainer
 from urllib3.exceptions import RequestError
 
+from euroeval_shared import infer_pipeline_tag
+
 from ..caching_utils import cache_arguments
 from ..constants import (
     DUMMY_FILL_VALUE,
@@ -1951,18 +1953,15 @@ def _infer_pipeline_tag(
         trust_remote_code=trust_remote_code,
         run_with_cli=run_with_cli,
     )
-    class_names = hf_config.architectures
     generative_class_names = [
         class_name
         for tag in GENERATIVE_PIPELINE_TAGS
         for class_name in TASK_MAPPING.get(tag, dict()).values()
     ]
-    if class_names is not None and (
-        any(class_name in generative_class_names for class_name in class_names)
-        or any("ForCausalLM" in class_name for class_name in class_names)
-    ):
-        return "text-generation"
-    return "fill-mask"
+    return infer_pipeline_tag(
+        architectures=hf_config.architectures,
+        generative_architectures=generative_class_names,
+    )
 
 
 def get_model_release_date(

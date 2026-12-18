@@ -10,6 +10,7 @@ on:
       - "uv.lock"
       - "src/euroeval/**"
       - "src/euroeval_worker/**"
+      - "src/euroeval_shared/**"
   push:
     branches: [main]
     paths:
@@ -20,6 +21,7 @@ on:
       - "uv.lock"
       - "src/euroeval/**"
       - "src/euroeval_worker/**"
+      - "src/euroeval_shared/**"
   workflow_dispatch:
 
 permissions:
