@@ -8,6 +8,7 @@ from euroeval.data_models import Language
 from euroeval.languages import (
     CANTONESE,
     DANISH,
+    MONTENEGRIN,
     PORTUGUESE,
     get_all_languages,
     get_correct_language_codes,
@@ -87,6 +88,19 @@ def test_a_language_without_a_639_1_code_is_keyed_by_its_639_3_code() -> None:
     assert CANTONESE.code_1 is None
     assert CANTONESE.code == "yue" == CANTONESE.code_3
     assert "yue" in get_all_languages()
+
+
+def test_montenegrin_is_registered_with_its_639_3_code() -> None:
+    """Montenegrin has no 639-1 code, so `cnr` is its identity.
+
+    It is written in both Latin and Cyrillic scripts, like Serbian and Bosnian.
+    """
+    assert MONTENEGRIN.code_1 is None
+    assert MONTENEGRIN.code == "cnr" == MONTENEGRIN.code_3
+    assert MONTENEGRIN.multiple_scripts
+    assert get_language("cnr") is MONTENEGRIN
+    assert get_language("CNR") is MONTENEGRIN
+    assert "cnr" in get_all_languages()
 
 
 @pytest.mark.parametrize(
