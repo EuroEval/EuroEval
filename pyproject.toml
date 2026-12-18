@@ -334,7 +334,7 @@ pythonpath = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/euroeval", "src/euroeval_worker"]
+packages = ["src/euroeval", "src/euroeval_worker", "src/euroeval_shared"]
 
 [build-system]
 requires = ["hatchling"]
