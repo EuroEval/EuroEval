@@ -7,7 +7,7 @@ import pytest
 from datasets import Dataset
 
 from euroeval.enums import Device, GenerativeType
-from euroeval.languages import BULGARIAN, ENGLISH, SERBIAN, Language
+from euroeval.languages import BULGARIAN, ENGLISH, MONTENEGRIN, SERBIAN, Language
 from euroeval.metrics.sacrebleu import (
     ChrF,
     chrf2_metric,
@@ -201,6 +201,97 @@ class DummyTranslationDatasetConfig:
             English as the source and the configured target language.
         """
         return (ENGLISH, self._target)
+
+
+@pytest.mark.parametrize(
+    ("predictions", "references"),
+    [(["с\u0301 з\u0301"], ["ś ź"]), (["ś ź"], ["с\u0301 з\u0301"])],
+)
+def test_chrf_normalizes_montenegrin_translation_text(
+    predictions: list[str],
+    references: list[str],
+    make_dataset: c.Callable[[list[str], list[str]], Dataset],
+    dummy_benchmark_config: DummyBenchmarkConfig,
+) -> None:
+    """Equivalent Montenegrin Cyrillic and Latin forms score identically.
+
+    Args:
+        predictions: The model predictions.
+        references: The reference text.
+        make_dataset: Make dataset supplied to the test.
+        dummy_benchmark_config: Benchmark config supplied to the test.
+    """
+    dataset: Dataset = make_dataset(predictions, references)
+
+    score = chrf3pp_metric(
+        predictions=predictions,
+        references=references,
+        dataset=dataset,
+        dataset_config=DummyTranslationDatasetConfig(target=MONTENEGRIN),  # ty: ignore[invalid-argument-type]
+        benchmark_config=dummy_benchmark_config,  # ty: ignore[invalid-argument-type]
+    )
+
+    assert score == pytest.approx(100.0, abs=0.01)
+
+
+def test_chrf_normalizes_unicode_for_nontranslation(
+    make_dataset: c.Callable[[list[str], list[str]], Dataset],
+    dummy_dataset_config: DummyDatasetConfig,
+    dummy_benchmark_config: DummyBenchmarkConfig,
+) -> None:
+    """Canonical Unicode equivalents score identically for nontranslation tasks.
+
+    Args:
+        make_dataset: Make dataset supplied to the test.
+        dummy_dataset_config: Dataset config supplied to the test.
+        dummy_benchmark_config: Benchmark config supplied to the test.
+    """
+    predictions: list[str] = ["café"]
+    references: list[str] = ["cafe\u0301"]
+    dataset: Dataset = make_dataset(predictions, references)
+
+    score = chrf3pp_metric(
+        predictions=predictions,
+        references=references,
+        dataset=dataset,
+        dataset_config=dummy_dataset_config,  # ty: ignore[invalid-argument-type]
+        benchmark_config=dummy_benchmark_config,  # ty: ignore[invalid-argument-type]
+    )
+
+    assert score == pytest.approx(100.0, abs=0.01)
+
+
+@pytest.mark.parametrize(("predictions", "references"), [("cafe", "café"), ("A", "Ａ")])
+def test_chrf_preserves_accents_and_compatibility_distinctions(
+    predictions: str,
+    references: str,
+    make_dataset: c.Callable[[list[str], list[str]], Dataset],
+    dummy_dataset_config: DummyDatasetConfig,
+    dummy_benchmark_config: DummyBenchmarkConfig,
+) -> None:
+    """NFC normalization preserves accents and compatibility distinctions.
+
+    Args:
+        predictions: The model prediction.
+        references: The reference text.
+        make_dataset: Make dataset supplied to the test.
+        dummy_dataset_config: Dataset config supplied to the test.
+        dummy_benchmark_config: Benchmark config supplied to the test.
+    """
+    prediction_list: list[str] = [predictions]
+    reference_list: list[str] = [references]
+    dataset: Dataset = make_dataset(prediction_list, reference_list)
+
+    score = chrf3pp_metric(
+        predictions=prediction_list,
+        references=reference_list,
+        dataset=dataset,
+        dataset_config=dummy_dataset_config,  # ty: ignore[invalid-argument-type]
+        benchmark_config=dummy_benchmark_config,  # ty: ignore[invalid-argument-type]
+    )
+
+    assert score is not None
+    assert score < 100.0
 
 
 def test_chrf_transliterates_multi_script_translation_target(
