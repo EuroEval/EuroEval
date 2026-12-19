@@ -41,6 +41,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Normalize ChrF predictions and references to NFC before scoring so canonically
+  equivalent Unicode text receives the same score without removing accents.
 - Reduce LiteLLM request concurrency after gateway timeout errors.
 - Reuse the shared checkpoint-download path for zero-shot classifiers in download-only
   benchmarks.
