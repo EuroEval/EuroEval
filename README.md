@@ -348,6 +348,14 @@ A huge thank you to all the contributors who have helped make this project a suc
     />
 </a>
 
+<a href="https://github.com/bassam-111">
+    <img
+        src="https://avatars.githubusercontent.com/u/164427828"
+        width=50
+        alt="Contributor avatar for bassam-111"
+    />
+</a>
+
 ### Contribute to EuroEval
 
 We welcome contributions to EuroEval! Whether you're fixing bugs, adding features, or
