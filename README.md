@@ -356,6 +356,14 @@ A huge thank you to all the contributors who have helped make this project a suc
     />
 </a>
 
+<a href="https://github.com/BirgerMoell">
+    <img
+        src="https://avatars.githubusercontent.com/u/1704131"
+        width=50
+        alt="Contributor avatar for BirgerMoell"
+    />
+</a>
+
 ### Contribute to EuroEval
 
 We welcome contributions to EuroEval! Whether you're fixing bugs, adding features, or

@@ -9,6 +9,10 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Added the Swedish summarisation dataset `riksdagen-summ-sv`, built from CC0
+  public-domain Swedish parliamentary committee reports and government bills
+  (`naiss-se/riksdagen-summ-sv`). It is marked as `unofficial` for now. This was
+  contributed by @BirgerMoell ✨
 - Added Montenegrin (`cnr`) as a language, including Cyrillic-to-Latin
   transliteration for character-based metrics. No Montenegrin datasets yet.
 - Added the Dutch words-in-context dataset WiC-NL, marked as official.
