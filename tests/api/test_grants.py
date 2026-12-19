@@ -650,6 +650,104 @@ async def test_prewrite_fence_failure_allows_comment_retry(
 
 
 @pytest.mark.anyio
+async def test_progress_comment_deduplicates_after_intervening_streams(
+    grants: UserGrants, github: GitHub, native_redis_client: Redis
+) -> None:
+    """Avoid repeat posts while keeping changed progress after other streams."""
+    identity = await retain(grants=grants, redis=native_redis_client)
+
+    async def owned() -> None:
+        return None
+
+    async def first_body() -> str:
+        return "First stream progress"
+
+    async def other_body() -> str:
+        return "Other stream progress"
+
+    await grants.ensure_progress_comment(
+        identity=identity,
+        issue_number=7,
+        progress_key="issue/model/da",
+        prepare_body=first_body,
+        assert_owned=owned,
+    )
+    await grants.ensure_progress_comment(
+        identity=identity,
+        issue_number=7,
+        progress_key="issue/model/sv",
+        prepare_body=other_body,
+        assert_owned=owned,
+    )
+    await grants.ensure_progress_comment(
+        identity=identity,
+        issue_number=7,
+        progress_key="issue/model/da",
+        prepare_body=first_body,
+        assert_owned=owned,
+    )
+    assert len(github.comments) == 2
+
+    async def changed_body() -> str:
+        return "First stream advanced"
+
+    await grants.ensure_progress_comment(
+        identity=identity,
+        issue_number=7,
+        progress_key="issue/model/da",
+        prepare_body=changed_body,
+        assert_owned=owned,
+    )
+    assert len(github.comments) == 3
+    assert "First stream advanced" in str(github.comments[-1]["body"])
+
+
+@pytest.mark.anyio
+async def test_progress_comment_does_not_suppress_reversion_to_ancient_body(
+    grants: UserGrants, github: GitHub, native_redis_client: Redis
+) -> None:
+    """Compare only with the most recent owned body for the same progress key."""
+    identity = await retain(grants=grants, redis=native_redis_client)
+
+    async def owned() -> None:
+        return None
+
+    async def old_body() -> str:
+        return "Earlier progress"
+
+    async def new_body() -> str:
+        return "Current progress"
+
+    await grants.ensure_progress_comment(
+        identity=identity,
+        issue_number=7,
+        progress_key="issue/model/da",
+        prepare_body=old_body,
+        assert_owned=owned,
+    )
+    github.comments.append(
+        {"id": 2, "body": "A maintainer comment", "user": {"id": 9, "login": "other"}}
+    )
+    await grants.ensure_progress_comment(
+        identity=identity,
+        issue_number=7,
+        progress_key="issue/model/da",
+        prepare_body=new_body,
+        assert_owned=owned,
+    )
+
+    await grants.ensure_progress_comment(
+        identity=identity,
+        issue_number=7,
+        progress_key="issue/model/da",
+        prepare_body=old_body,
+        assert_owned=owned,
+    )
+    assert len(github.comments) == 3
+    assert "Earlier progress" in str(github.comments[-1]["body"])
+
+
+@pytest.mark.anyio
 async def test_progress_comment_posts_after_intervening_comment(
     grants: UserGrants, github: GitHub, native_redis_client: Redis
 ) -> None:
@@ -661,6 +759,9 @@ async def test_progress_comment_posts_after_intervening_comment(
 
     async def body() -> str:
         return "Updated progress"
+
+    async def changed_body() -> str:
+        return "More progress"
 
     await grants.ensure_progress_comment(
         identity=identity,
@@ -676,12 +777,12 @@ async def test_progress_comment_posts_after_intervening_comment(
         identity=identity,
         issue_number=7,
         progress_key="issue/model/da",
-        prepare_body=body,
+        prepare_body=changed_body,
         assert_owned=owned,
     )
     assert len(github.comments) == 3
     assert github.comments[1]["body"] == "A maintainer comment"
-    assert "Updated progress" in str(github.comments[2]["body"])
+    assert "More progress" in str(github.comments[2]["body"])
 
 
 @pytest.mark.anyio
