@@ -11,8 +11,7 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 - Added Montenegrin (`cnr`) as a language, including Cyrillic-to-Latin
   transliteration for character-based metrics. No Montenegrin datasets yet.
-- Added official Dutch WiC-NL, with SoNaR NC and unverified combined-example
-  redistribution terms documented separately from CC BY 3.0 annotations.
+- Added the Dutch words-in-context dataset WiC-NL, marked as official. 
 - Added an optional invalid-benchmark callback so callers can record unscorable planned
   evaluations while continuing the benchmark run.
 - Added resumable benchmark plan callbacks for broker-covered results.
