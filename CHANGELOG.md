@@ -13,13 +13,36 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   public-domain Swedish parliamentary committee reports and government bills
   (`naiss-se/riksdagen-summ-sv`). It is marked as `unofficial` for now. This was
   contributed by @BirgerMoell ✨
+- Added Montenegrin (`cnr`) as a language, including Cyrillic-to-Latin
+  transliteration for character-based metrics. No Montenegrin datasets yet.
+- Added official Dutch WiC-NL, with SoNaR NC and unverified combined-example
+  redistribution terms documented separately from CC BY 3.0 annotations.
 - Added an optional invalid-benchmark callback so callers can record unscorable planned
   evaluations while continuing the benchmark run.
 - Added resumable benchmark plan callbacks for broker-covered results.
 - Added Schibsted-sv as an official Swedish summarisation dataset.
 
+### Changed
+
+- Shared strict broker and worker model metadata classification in the bundled EuroEval
+  distribution.
+- Masked padding logits (`attention_mask == 0` and right-padded evaluation tails) to
+  `-inf` in question-answering training loss and answer extraction, and enabled
+  dynamic per-batch padding with aligned `pad_to_multiple_of` collation for verified
+  padding-invariant encoder architectures on question-answering tasks (preserving
+  `padding="max_length"` and unrounded collation for unverified architectures). This
+  is an intentional QA objective change that may slightly shift QA scores while
+  eliminating long-context padding waste and MPS segfaults.
+- Reduce encoder finetuning overhead by saving only the best checkpoint's model weights
+  (outside FSDP/DeepSpeed), disabling Trainer NaN/Inf log filtering, and skipping unused
+  question-answering validation logit gathering.
+- Raised the minimum PyTorch requirement to `torch>=2.13.0` and enabled the fused
+  `adamw_torch_fused` optimizer for finetuning on MPS and CUDA devices, keeping
+  `adamw_torch` on CPU.
+
 ### Fixed
 
+- Reduce LiteLLM request concurrency after gateway timeout errors.
 - Reuse the shared checkpoint-download path for zero-shot classifiers in download-only
   benchmarks.
 - Enable RNG-preserving gradient checkpointing automatically for supported finetuning
@@ -27,6 +50,13 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - Transfer encoder ownership to finetuning so prior encoder instances can be released
   before subsequent iterations or out-of-memory retries.
 - Release encoder models after alignment instead of retaining them in argument caches.
+- Avoid pickling encoder model weights during `datasets.map` preprocessing for
+  sequence-classification and text-to-text tasks, and keep mapped
+  sequence-classification datasets in memory.
+- Defer encoder padding to dynamic per-batch collation with aligned
+  `pad_to_multiple_of` rounding for verified padding-invariant encoder architectures on
+  sequence-classification, token-classification, and text-to-text tasks, keeping static
+  padding and unrounded collation as fallback for unverified architectures.
 
 ### Removed
 

@@ -687,6 +687,13 @@ MONGOLIAN: Language = Language(
     _and_separator="ба",
     _or_separator="эсвэл",
 )
+MONTENEGRIN: Language = Language(
+    code_3="cnr",
+    name="Montenegrin",
+    _and_separator="i",
+    _or_separator="ili",
+    multiple_scripts=True,
+)
 NAURU: Language = Language(
     code_1="na", code_3="nau", name="Nauru", _and_separator="ma", _or_separator="me"
 )

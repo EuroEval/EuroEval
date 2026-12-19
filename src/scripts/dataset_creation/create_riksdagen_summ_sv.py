@@ -66,7 +66,7 @@ def main() -> None:
                 _build_split("train", SPLIT_SESSIONS["train"], TARGET_COUNTS["train"]),
                 split=Split.TRAIN,
             ),
-            "val": Dataset.from_list(
+            "validation": Dataset.from_list(
                 _build_split("val", SPLIT_SESSIONS["val"], TARGET_COUNTS["val"]),
                 split=Split.VALIDATION,
             ),

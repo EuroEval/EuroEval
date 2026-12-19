@@ -12,6 +12,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import HTTPException
 
+from euroeval_shared import resolve_model_metadata
 from euroeval_worker.types import ModelType
 
 from .dependencies import fetch_with_retry
@@ -193,9 +194,6 @@ async def resolve_model(http: httpx.AsyncClient, model_id: str) -> ResolvedModel
         failure="Hugging Face model metadata could not be resolved.",
     )
     files = _model_info(info=info, model_id=model_id)
-    pipeline = info.get("pipeline_tag")
-    if not isinstance(pipeline, str) or not pipeline.strip():
-        raise ValueError("Hugging Face omitted an unambiguous pipeline tag.")
     config = await _get_json(
         http=http,
         url=(f"https://huggingface.co/{encoded}/raw/main/config.json"),
@@ -206,32 +204,13 @@ async def resolve_model(http: httpx.AsyncClient, model_id: str) -> ResolvedModel
         for key in ("auto_map", "custom_code", "trust_remote_code")
     ):
         raise ValueError("Models with auto_map or custom code are not supported.")
-    model_name = config.get("model_type")
-    architectures = config.get("architectures")
-    encoder_decoder = config.get("is_encoder_decoder")
-    if not isinstance(model_name, str) or not model_name.strip():
-        raise ValueError("The model config omitted model_type.")
-    if (
-        not isinstance(architectures, list)
-        or not architectures
-        or any(not isinstance(item, str) or not item for item in architectures)
-    ):
-        raise ValueError("The model config has no unambiguous architectures.")
-    if "is_encoder_decoder" in config and not isinstance(encoder_decoder, bool):
-        raise ValueError("The model config has an invalid encoder-decoder flag.")
-    if pipeline in {
-        "text-generation",
-        "text2text-generation",
-        "conversational",
-        "image-text-to-text",
-        "text-to-audio",
-        "automatic-speech-recognition",
-    }:
-        model_type: ModelType = "generative"
-    elif encoder_decoder is True:
-        raise ValueError("The model has contradictory capability metadata.")
-    else:
-        model_type = "encoder"
+    classification = resolve_model_metadata(
+        pipeline_tag=info.get("pipeline_tag"), config=config
+    )
+    pipeline = classification.pipeline_tag
+    architectures = list(classification.architectures)
+    model_type = classification.model_type
+    encoder_decoder = classification.is_encoder_decoder
 
     weights = [
         file for file in files if file["rfilename"].lower().endswith(".safetensors")

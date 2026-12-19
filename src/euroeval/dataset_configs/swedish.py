@@ -235,6 +235,7 @@ RIKSDAGEN_SUMM_SV_CONFIG = DatasetConfig(
     name="riksdagen-summ-sv",
     pretty_name="Riksdagen-Summ-sv",
     source="naiss-se/riksdagen-summ-sv",
+    val_split="validation",
     task=SUMM,
     languages=[SWEDISH],
     unofficial=True,

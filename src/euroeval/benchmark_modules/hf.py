@@ -2,6 +2,7 @@
 
 import collections.abc as c
 import importlib
+import inspect
 import logging
 import re
 import typing as t
@@ -39,12 +40,15 @@ from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 from transformers.trainer import Trainer
 from urllib3.exceptions import RequestError
 
+from euroeval_shared import infer_pipeline_tag
+
 from ..caching_utils import cache_arguments
 from ..constants import (
     DUMMY_FILL_VALUE,
     GENERATIVE_PIPELINE_TAGS,
     LOCAL_MODELS_REQUIRED_FILES,
     MAX_CONTEXT_LENGTH,
+    PADDING_INVARIANT_ENCODER_MODEL_TYPES,
 )
 from ..data_models import HashableDict, HFModelInfo, ModelConfig
 from ..enums import (
@@ -73,7 +77,12 @@ from ..task_group_utils import (
     question_answering,
     token_classification,
 )
-from ..tokenisation_utils import get_bos_token, get_eos_token
+from ..tokenisation_utils import (
+    get_bos_token,
+    get_effective_max_length,
+    get_eos_token,
+    get_pad_to_multiple_of,
+)
 from ..types import Tokeniser
 from ..utils import get_hf_token, internet_connection_available
 from .base import BenchmarkModule, _build_model_config_helper, _lookup_model_info
@@ -167,48 +176,6 @@ class HuggingFaceEncoderModel(BenchmarkModule):
             log_metadata=log_metadata,
         )
 
-    def _numericalise_labels(self, examples: dict) -> dict:
-        """Numericalise labels in examples.
-
-        Args:
-            examples:
-                The examples to numericalise.
-
-        Returns:
-            The numericalised examples.
-
-        Raises:
-            InvalidBenchmark:
-                If a label is not found in the label2id dictionary.
-        """
-        if "label" in examples:
-            label2id: dict[str, int] | None = self._model.config.label2id  # ty: ignore[invalid-assignment]
-            if label2id is not None:
-                new_labels: list[int] = []
-                for lbl in examples["label"]:
-                    lbl_str = str(lbl).lower()
-                    if lbl_str not in label2id:
-                        raise InvalidBenchmark(
-                            f"One of the labels in the dataset, "
-                            f"{lbl_str}, does not occur in the "
-                            f"label2id dictionary {label2id}."
-                        )
-                    new_labels.append(label2id[lbl_str])
-                examples["label"] = new_labels
-        return examples
-
-    def _tokenise(self, examples: dict) -> "BatchEncoding":
-        """Tokenise examples.
-
-        Args:
-            examples:
-                The examples to tokenise.
-
-        Returns:
-            The tokenised examples.
-        """
-        return self._tokeniser(text=examples["text"], truncation=True, padding=True)
-
     @property
     def data_collator(self) -> c.Callable[[list[dict[str, t.Any]]], dict[str, t.Any]]:
         """The data collator used to prepare samples during finetuning.
@@ -224,14 +191,37 @@ class HuggingFaceEncoderModel(BenchmarkModule):
             "The data collator property is only supported for models with a "
             "Hugging Face tokeniser."
         )
+        supports_dynamic_padding = _model_supports_dynamic_padding(
+            model=self._model, tokeniser=self._tokeniser
+        )
+        effective_max_length = get_effective_max_length(
+            tokeniser=self._tokeniser, model_max_length=self.model_max_length
+        )
+        pad_to_multiple_of = (
+            get_pad_to_multiple_of(
+                device=self.benchmark_config.device,
+                model_max_length=effective_max_length,
+            )
+            if supports_dynamic_padding
+            else None
+        )
         match self.dataset_config.task.task_group:
-            case (
-                TaskGroup.SEQUENCE_CLASSIFICATION
-                | TaskGroup.TEXT_TO_TEXT
-                | TaskGroup.QUESTION_ANSWERING
-            ):
+            case TaskGroup.SEQUENCE_CLASSIFICATION | TaskGroup.TEXT_TO_TEXT:
                 return DataCollatorWithPadding(
-                    tokenizer=self._tokeniser, padding="longest"
+                    tokenizer=self._tokeniser,
+                    padding="longest",
+                    pad_to_multiple_of=pad_to_multiple_of,
+                )
+            case TaskGroup.QUESTION_ANSWERING:
+                qa_pad_to_multiple_of = (
+                    pad_to_multiple_of
+                    if getattr(self._tokeniser, "padding_side", "right") == "right"
+                    else None
+                )
+                return DataCollatorWithPadding(
+                    tokenizer=self._tokeniser,
+                    padding="longest",
+                    pad_to_multiple_of=qa_pad_to_multiple_of,
                 )
             case TaskGroup.MULTIPLE_CHOICE_CLASSIFICATION:
                 return encoder_multiple_choice.VariableChoiceCollator(
@@ -239,7 +229,9 @@ class HuggingFaceEncoderModel(BenchmarkModule):
                 )
             case TaskGroup.TOKEN_CLASSIFICATION:
                 return DataCollatorForTokenClassification(
-                    tokenizer=self._tokeniser, label_pad_token_id=-100
+                    tokenizer=self._tokeniser,
+                    label_pad_token_id=-100,
+                    pad_to_multiple_of=pad_to_multiple_of,
                 )
             case _:
                 raise NotImplementedError(
@@ -511,6 +503,13 @@ class HuggingFaceEncoderModel(BenchmarkModule):
         """
         data_dict = dict()
         test_columns = dataset["test"].column_names if "test" in dataset else []
+        supports_dynamic_padding = (
+            _model_supports_dynamic_padding(
+                model=self._model, tokeniser=self._tokeniser
+            )
+            and getattr(self._tokeniser, "padding_side", "right") == "right"
+        )
+        padding: bool | str = False if supports_dynamic_padding else "max_length"
 
         for split_name in ["train", "val", "test"]:
             if split_name not in dataset:
@@ -523,7 +522,7 @@ class HuggingFaceEncoderModel(BenchmarkModule):
                 prep_func = question_answering.prepare_train_examples
 
             data_dict[split_name] = split.map(
-                partial(prep_func, tokeniser=self._tokeniser),
+                partial(prep_func, tokeniser=self._tokeniser, padding=padding),
                 batched=True,
                 batch_size=10,
                 remove_columns=test_columns,
@@ -551,9 +550,21 @@ class HuggingFaceEncoderModel(BenchmarkModule):
         Returns:
             The prepared dataset.
         """
+        label2id: dict[str, int] | None = self._model.config.label2id  # ty: ignore[invalid-assignment]
+        static_padding = not _model_supports_dynamic_padding(
+            model=self._model, tokeniser=self._tokeniser
+        )
         return dataset.map(
-            self._numericalise_labels, batched=True, load_from_cache_file=False
-        ).map(self._tokenise, batched=True, load_from_cache_file=False)
+            partial(_numericalise_labels_batch, label2id=label2id),
+            batched=True,
+            load_from_cache_file=False,
+            keep_in_memory=True,
+        ).map(
+            partial(_tokenise_batch, tokeniser=self._tokeniser, padding=static_padding),
+            batched=True,
+            load_from_cache_file=False,
+            keep_in_memory=True,
+        )
 
     def _prepare_text_to_text(self, dataset: DatasetDict) -> DatasetDict:
         """Prepare dataset for text-to-text tasks.
@@ -565,8 +576,11 @@ class HuggingFaceEncoderModel(BenchmarkModule):
         Returns:
             The prepared dataset.
         """
+        static_padding = not _model_supports_dynamic_padding(
+            model=self._model, tokeniser=self._tokeniser
+        )
         return dataset.map(
-            self._tokenise,
+            partial(_tokenise_batch, tokeniser=self._tokeniser, padding=static_padding),
             batched=True,
             load_from_cache_file=False,
             keep_in_memory=True,
@@ -582,11 +596,15 @@ class HuggingFaceEncoderModel(BenchmarkModule):
         Returns:
             The prepared dataset.
         """
+        static_padding = not _model_supports_dynamic_padding(
+            model=self._model, tokeniser=self._tokeniser
+        )
         return dataset.map(
             partial(
                 token_classification.tokenize_and_align_labels,
                 tokeniser=self._tokeniser,
                 label2id=self._model.config.label2id,  # ty: ignore[invalid-argument-type]
+                padding=static_padding,
             ),
             batched=True,
             load_from_cache_file=False,
@@ -641,6 +659,50 @@ class HuggingFaceEncoderModel(BenchmarkModule):
         ):
             vocab_size = self._tokeniser.vocab_size
         return vocab_size
+
+
+def _model_supports_dynamic_padding(
+    model: torch.nn.Module, tokeniser: "PreTrainedTokenizer | MistralCommonTokenizer"
+) -> bool:
+    """Return whether `model` and `tokeniser` support padding-invariant dynamic batches.
+
+    Only models whose `config.model_type` is in
+    `PADDING_INVARIANT_ENCODER_MODEL_TYPES`, whose `forward` accepts
+    `attention_mask`, and whose tokeniser emits `attention_mask`
+    (`"attention_mask" in tokeniser.model_input_names`) switch to dynamic per-batch
+    padding. Architectures or tokenisers that do not mask padded positions keep static
+    chunk padding and unrounded collation to preserve score parity.
+
+    Args:
+        model:
+            The model to inspect.
+        tokeniser:
+            The active tokeniser supplying model inputs.
+
+    Returns:
+        True if dynamic padding and `pad_to_multiple_of` collation are safe for
+        this model and tokeniser, otherwise False.
+    """
+    config = getattr(model, "config", None)
+    if getattr(config, "model_type", None) not in PADDING_INVARIANT_ENCODER_MODEL_TYPES:
+        return False
+    model_input_names = getattr(tokeniser, "model_input_names", None)
+    if (
+        isinstance(model_input_names, (str, bytes))
+        or not isinstance(model_input_names, c.Collection)
+        or "attention_mask" not in model_input_names
+    ):
+        return False
+    forward = getattr(model, "forward", None)
+    if not callable(forward):
+        return False
+    try:
+        params = inspect.signature(forward).parameters
+    except (TypeError, ValueError):
+        return False
+    return "attention_mask" in params or any(
+        param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values()
+    )
 
 
 def align_model_and_tokeniser(
@@ -1441,6 +1503,66 @@ def task_group_to_class_name(task_group: TaskGroup) -> str:
     return f"AutoModelFor{pascal_case}"
 
 
+def _numericalise_labels_batch(examples: dict, label2id: dict[str, int] | None) -> dict:
+    """Numericalise labels in a batch without capturing the model object.
+
+    Keeping this as a module-level function prevents `datasets.Dataset.map` from
+    `dill`-pickling the full `HuggingFaceEncoderModel` (including weights) when
+    hashing the mapping function fingerprint.
+
+    Args:
+        examples:
+            The batch of examples to numericalise.
+        label2id:
+            Mapping from lowercase label strings to integer IDs, or None.
+
+    Returns:
+        The batch with numericalised labels.
+
+    Raises:
+        InvalidBenchmark:
+            If a label is not found in `label2id`.
+    """
+    if "label" in examples and label2id is not None:
+        new_labels: list[int] = []
+        for lbl in examples["label"]:
+            lbl_str = str(lbl).lower()
+            if lbl_str not in label2id:
+                raise InvalidBenchmark(
+                    f"One of the labels in the dataset, "
+                    f"{lbl_str}, does not occur in the "
+                    f"label2id dictionary {label2id}."
+                )
+            new_labels.append(label2id[lbl_str])
+        examples["label"] = new_labels
+    return examples
+
+
+def _tokenise_batch(
+    examples: dict,
+    tokeniser: "PreTrainedTokenizer | MistralCommonTokenizer",
+    padding: bool = False,
+) -> "BatchEncoding":
+    """Tokenise a batch without capturing the model object.
+
+    Omitting `padding=True` for attention-mask-aware models defers padding to the
+    data collator so each training and evaluation batch pads only to its own longest
+    sample instead of the longest sample in a 1,000-row `datasets.map` chunk.
+
+    Args:
+        examples:
+            The batch of examples containing a `text` column.
+        tokeniser:
+            The tokeniser to apply.
+        padding (optional):
+            Whether to statically pad within the mapping chunk. Defaults to False.
+
+    Returns:
+        The tokenised batch encoding.
+    """
+    return tokeniser(text=examples["text"], truncation=True, padding=padding)
+
+
 def get_model_repo_info(
     model_id: str,
     revision: str,
@@ -1831,18 +1953,15 @@ def _infer_pipeline_tag(
         trust_remote_code=trust_remote_code,
         run_with_cli=run_with_cli,
     )
-    class_names = hf_config.architectures
     generative_class_names = [
         class_name
         for tag in GENERATIVE_PIPELINE_TAGS
         for class_name in TASK_MAPPING.get(tag, dict()).values()
     ]
-    if class_names is not None and (
-        any(class_name in generative_class_names for class_name in class_names)
-        or any("ForCausalLM" in class_name for class_name in class_names)
-    ):
-        return "text-generation"
-    return "fill-mask"
+    return infer_pipeline_tag(
+        architectures=hf_config.architectures,
+        generative_architectures=generative_class_names,
+    )
 
 
 def get_model_release_date(

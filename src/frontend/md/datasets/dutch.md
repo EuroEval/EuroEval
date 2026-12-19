@@ -468,6 +468,90 @@ You can evaluate this dataset directly as follows:
 euroeval --model <model-id> --dataset sick-nl
 ```
 
+## Word in Context
+
+### WiC-NL
+
+[WiC-NL](https://aclanthology.org/2023.emnlp-main.447/) is the Dutch word-in-context
+task from the DUMB benchmark (de Vries et al., EMNLP 2023). Each example presents a
+target lemma in two sentences and asks
+whether the word has the same sense in both contexts. The source annotation files are
+the filtered human DutchSemCor annotations; source sentence text is retrieved from
+the SoNaR 500 corpus. Only annotation sentence IDs present in the SoNaR 500 DCOI
+files can be paired.
+
+The upstream WiC-NL lemma assignments define independent train, validation and test
+splits. The EuroEval conversion preserves those assignments and the upstream per-lemma
+pairing procedure. Identical-context pairs are omitted, then each complete source split
+is deterministically shuffled with seed 42 before applying the 1,024 / 256 / 2,048
+caps. This produced 1,024 / 256 / 1,331 examples (2,611 total); train and validation
+were truncated, while test was not. The annotation selectors referenced 331,223 distinct
+sentence IDs; 232,203 had matching SoNaR 500 DCOI sentences, while 99,020 were absent
+and could not be paired.
+
+DutchSemCor annotations are copyright Ruben Izquierdo and VU University Amsterdam,
+licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The annotations
+were converted into sentence pairs and sampled for EuroEval. Please cite Vossen, P.,
+Görög, A., Izquierdo, R., and van den Bosch, A. (2012), _DutchSemCor: Targeting the ideal
+sense-tagged corpus_, LREC 2012.
+
+Here are examples from the training split:
+
+```json
+{
+  "text": "Woord: rally\nZin 1: De Pinzgauer heeft meegedaan aan de **rally** Parijs-Dakar en doet ook tegenwoordig nog mee in behendigheidswedstrijden ( Truck trial ) .\nZin 2: Maar een aantal jaren terug maakte men zich zorgen over de teloorgang van het tennis door het verdwijnen van de **rally** door de service-volley specialisten en nu is de rally in ere hersteld dankzij een fabelachtig reactievermogen en atletisch vermogen bij een nieuwe generatie .",
+  "label": "different_sense"
+}
+```
+
+```json
+{
+  "text": "Woord: achten\nZin 1: De waarborging van Hongkongs onafhankelijkheid volgens het ' one country , two systems ' principe wordt door Nederland van groot belang **geacht** .\nZin 2: Zwitserland **acht** het van het grootste belang dat grensoverschrijdende milieuproblemen ook in internationaal verband worden aangepakt .",
+  "label": "same_sense"
+}
+```
+
+```json
+{
+  "text": "Woord: overheid\nZin 1: Industrie 7,5 % , bouwnijverheid 2,9 % , handel en diensten 43,7 % , **overheid** 18,5 % , bank- en verzekeringswezen 19,2 % , transport en communicatie 7,9 % ( 2004 , CIA schatting )\nZin 2: En laat de **overheid** asjeblief ophouden met belastinggeld uit te geven aan de ontwikkeling van computers die Nederlands moeten verstaan .",
+  "label": "different_sense"
+}
+```
+
+Evaluation uses Matthews correlation coefficient and macro F1. Generative models use
+12 few-shot examples and the following Dutch prompt setup:
+
+- Prefix prompt:
+
+  ```text
+  Hieronder staan voorbeelden van woorden in twee contexten en of ze dezelfde betekenis hebben.
+  ```
+
+- Base prompt template:
+
+  ```text
+  {text}
+  Zelfde betekenis: {label}
+  ```
+
+- Instruction-tuned prompt template:
+
+  ```text
+  {text}
+
+  Heeft het woord dezelfde betekenis in beide contexten? Antwoord met {labels_str}, en verder niets.
+  ```
+
+- Label mapping:
+  - `same_sense` ➡️ `ja`
+  - `different_sense` ➡️ `nee`
+
+You can evaluate this dataset directly as follows:
+
+```bash
+euroeval --model <model-id> --dataset wic-nl
+```
+
 ## Reading Comprehension
 
 ### SQuAD-nl

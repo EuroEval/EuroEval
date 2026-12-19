@@ -92,6 +92,8 @@ d32d3549fd4b  # scripts/dataset_creation/create_sklep_nli.py, scripts/dataset_cr
 # ---------- Dataset workflow adapters: processing and upload logic is shared ----------
 # Only dataset-specific loaders, processors, split names and output schemas remain.
 
+1ae36f5f3f9b  # scripts/dataset_creation/load_ud_pos.py; 26 reviewed treebank wrappers select distinct sources and preserve Portuguese filtering; parsing is shared
+221b5cc864a9  # Local Slopo subset of 1ae36f5f3f9b; 23 previously reviewed wrappers in scripts/dataset_creation/load_ud_pos.py
 54f648e768ca  # CoNLL mains configure prepare_ner_dataset and create_and_upload_dataset
 5c8b7d4c7b86  # Slopo 0.9.1 migration of 54f648e768ca; scripts/dataset_creation/create_conll_en.py, scripts/dataset_creation/create_conll_es.py, scripts/dataset_creation/create_conll_nl.py
 9091145736f0  # SQuAD/NorQuAD mains configure prepare_squad_dataset and create_and_upload_dataset
@@ -252,7 +254,7 @@ ac4a327580b8  # Slopo 0.9.1: Fingerprint encoders intentionally differ in Unicod
 # ---------- Benchmark and sampling semantics: reviewed Slopo 0.9.1 findings ----------
 
 0c0fe32482a3  # Slopo 0.9.1: Classification balances labels and deduplicates text; QA deduplicates context; text-to-text preserves candidate order; euroeval/generation_utils.py
-0e78568e3ac5  # Slopo 0.9.1: QA test features retain IDs and offsets with longest-first truncation; training uses only-second truncation and answer-span targets; euroeval/task_group_utils/question_answering.py
+694ee39e5e76  # Slopo 0.9.1: QA test features retain IDs and offsets with longest-first truncation; training uses only-second truncation and answer-span targets; euroeval/task_group_utils/question_answering.py
 10bf873dcc1a  # Slopo 0.9.1: Sequence-label serialization differs from token joining and NER-tag serialization; euroeval/generation_utils.py
 1b62c2655b53  # Slopo 0.9.1: Sentence constraints use default versus selected tokenizer languages and different accepted relation aliases; euroeval/metrics/ifeval/constraints.py
 423369f68e83  # Slopo 0.9.1: Separate language-specific registered uppercase/lowercase constraints retain opposite predicates and established language-detection failures; euroeval/metrics/ifeval/constraints.py
