@@ -9,6 +9,11 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Added the unofficial common-sense reasoning datasets
+  [ObviousQA](https://huggingface.co/datasets/Heronetic/ObviousQA) for English and its
+  Dutch translation [ObviousQA-nl](https://huggingface.co/datasets/AIStudioDelta/ObviousQA-nl).
+  They consist of objectively obvious true/false, yes/no and multiple-choice questions,
+  each with a paraphrase.
 - Added the Swedish summarisation dataset `riksdagen-summ-sv`, built from CC0
   public-domain Swedish parliamentary committee reports and government bills
   (`naiss-se/riksdagen-summ-sv`). It is marked as `unofficial` for now. This was

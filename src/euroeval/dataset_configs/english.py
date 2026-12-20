@@ -223,6 +223,16 @@ WINOGRANDE_CONFIG = DatasetConfig(
     revision="3c353d33e876f2417ecd3caeb9f87225f0c57569",
 )
 
+OBVIOUSQA_CONFIG = DatasetConfig(
+    name="obviousqa",
+    pretty_name="ObviousQA",
+    source="EuroEval/obviousqa-mini",
+    task=COMMON_SENSE,
+    languages=[ENGLISH],
+    labels=["a", "b", "c", "d", "e"],
+    unofficial=True,
+)
+
 MULTILOKO_EN_CONFIG = DatasetConfig(
     name="multiloko-en",
     pretty_name="MultiLoKo-en",
