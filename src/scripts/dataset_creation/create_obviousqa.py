@@ -13,8 +13,12 @@ import string
 import typing as t
 from collections import Counter
 
-from datasets import DatasetDict, load_dataset
-from huggingface_hub import HfApi
+from datasets import load_dataset
+
+if __package__:
+    from .dataset_utils import SEED, make_dataset_dict, upload_private
+else:
+    from dataset_utils import SEED, make_dataset_dict, upload_private
 
 
 def main() -> None:
@@ -27,7 +31,7 @@ def main() -> None:
     # Dutch ObviousQA-nl has the same fact groups, so it gets the same split.
     group_sizes = Counter(source["train"]["fact_group"])
     groups = sorted(group_sizes)
-    random.Random(4242).shuffle(groups)
+    random.Random(SEED).shuffle(groups)
     val_groups: set[str] = set()
     num_train = source["train"].num_rows
     for group in groups:
@@ -36,29 +40,19 @@ def main() -> None:
         val_groups.add(group)
         num_train -= group_sizes[group]
 
-    dataset = DatasetDict(
-        {
-            "train": source["train"].filter(
-                lambda group: group not in val_groups, input_columns="fact_group"
-            ),
-            "val": source["train"].filter(
-                lambda group: group in val_groups, input_columns="fact_group"
-            ),
-            "test": source["test"],
-        }
+    # Cap train at 1,024 and val at 256 samples; the 800 test samples are kept in full
+    dataset = make_dataset_dict(
+        train=source["train"].filter(
+            lambda group: group not in val_groups, input_columns="fact_group"
+        ),
+        validation=source["train"].filter(
+            lambda group: group in val_groups, input_columns="fact_group"
+        ),
+        test=source["test"],
     )
-
     dataset = dataset.map(format_row, remove_columns=dataset["train"].column_names)
 
-    # Cap the train and val splits; the 800 test samples are kept in full
-    dataset = dataset.shuffle(seed=4242)
-    dataset["train"] = dataset["train"].select(range(1024))
-    dataset["val"] = dataset["val"].select(range(256))
-
-    # Push the dataset to the Hugging Face Hub
-    dataset_id = "EuroEval/obviousqa-mini"
-    HfApi().delete_repo(dataset_id, repo_type="dataset", missing_ok=True)
-    dataset.push_to_hub(dataset_id, private=True)
+    upload_private(dataset=dataset, repository_id="EuroEval/obviousqa-mini")
 
 
 def format_row(row: dict[str, t.Any]) -> dict[str, str]:
