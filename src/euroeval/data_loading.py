@@ -6,6 +6,7 @@ import sys
 import time
 import typing as t
 
+import httpx
 import requests
 from datasets import Dataset, DatasetDict, load_dataset
 from datasets.exceptions import DatasetsError
@@ -174,7 +175,6 @@ def load_raw_data(
     if isinstance(dataset_config.source, str):
         retry_delays = (30, 60, 90, 120, 150, 180)
         last_transient_error: Exception | None = None
-        last_auth_error: HfHubHTTPError | None = None
         dataset_loaded = False
         source = dataset_config.source.split("::")[0]
         name = (
@@ -187,6 +187,9 @@ def load_raw_data(
             get_hf_token(api_key=api_key),
         )
         for attempt in range(len(retry_delays) + 1):
+            round_transient_error: Exception | None = None
+            round_auth_error: Exception | None = None
+            round_invalid_error: Exception | None = None
             for token in dict.fromkeys(tokens):
                 try:
                     with no_terminal_output():
@@ -199,44 +202,70 @@ def load_raw_data(
                         )
                     dataset_loaded = True
                     break
-                except (
-                    ConnectionError,
-                    requests.ConnectionError,
-                    requests.Timeout,
-                ) as error:
-                    last_transient_error = error
-                except HfHubHTTPError as error:
-                    status = getattr(
-                        getattr(error, "response", None), "status_code", None
+                except Exception as error:
+                    chain = _error_chain(error)
+                    status = next(
+                        (
+                            getattr(
+                                getattr(item, "response", None), "status_code", None
+                            )
+                            for item in chain
+                            if isinstance(item, HfHubHTTPError)
+                        ),
+                        None,
                     )
-                    if status == 429 or (status is not None and status >= 500):
-                        last_transient_error = error
+                    if (
+                        any(
+                            isinstance(
+                                item,
+                                (
+                                    ConnectionError,
+                                    requests.ConnectionError,
+                                    requests.Timeout,
+                                    httpx.TransportError,
+                                ),
+                            )
+                            for item in chain
+                        )
+                        or status == 429
+                        or (status is not None and status >= 500)
+                    ):
+                        round_transient_error = error
                     elif status in (401, 403):
-                        last_auth_error = error
+                        round_auth_error = error
+                    elif any(
+                        isinstance(
+                            item,
+                            (FileNotFoundError, DatasetsError, RepositoryNotFoundError),
+                        )
+                        for item in chain
+                    ) or (isinstance(error, HfHubHTTPError) and status == 404):
+                        round_invalid_error = error
                     else:
                         raise InvalidBenchmark(
-                            f"Failed to access dataset {dataset_config.source!r} "
-                            f"(Hub HTTP status {status or 'unknown'}). Check that the "
-                            "dataset exists and the supplied credentials have access."
+                            f"Failed to load dataset {dataset_config.source!r} "
+                            f"(error type {type(error).__name__}, Hub HTTP status "
+                            f"{status if status is not None else 'unknown'})."
                         ) from error
-                except (
-                    FileNotFoundError,
-                    DatasetsError,
-                    RepositoryNotFoundError,
-                ) as error:
-                    raise InvalidBenchmark(
-                        f"Failed to load dataset {dataset_config.source!r}: {error}"
-                    ) from error
             if dataset_loaded:
                 break
-            if last_auth_error is not None and last_transient_error is None:
+            if round_transient_error is not None:
+                last_transient_error = round_transient_error
+            elif round_invalid_error is not None:
+                raise InvalidBenchmark(
+                    f"Failed to load dataset {dataset_config.source!r} "
+                    f"(error type {type(round_invalid_error).__name__})."
+                ) from round_invalid_error
+            elif round_auth_error is not None:
                 auth_status = getattr(
-                    getattr(last_auth_error, "response", None), "status_code", "unknown"
+                    getattr(round_auth_error, "response", None),
+                    "status_code",
+                    "unknown",
                 )
                 raise InvalidBenchmark(
                     f"Credentials were not authorised to access dataset "
                     f"{dataset_config.source!r} (Hub HTTP status {auth_status})."
-                ) from last_auth_error
+                ) from round_auth_error
             if attempt < len(retry_delays):
                 delay = retry_delays[attempt]
                 log(
@@ -312,3 +341,20 @@ def load_raw_data(
     )
 
     return dataset
+
+
+def _error_chain(error: Exception) -> list[Exception]:
+    """Return an exception and its cause/context chain without revisiting nodes."""
+    chain: list[Exception] = []
+    pending: list[Exception] = [error]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        chain.append(current)
+        for linked in (current.__cause__, current.__context__):
+            if isinstance(linked, Exception):
+                pending.append(linked)
+    return chain

@@ -11,7 +11,6 @@ import typing as t
 from dataclasses import replace
 from pathlib import Path
 from shutil import rmtree
-from time import sleep
 
 from huggingface_hub import snapshot_download
 from torch.distributed import destroy_process_group
@@ -1470,15 +1469,14 @@ class Benchmarker:
                 return record
 
             except HuggingFaceHubDown as error:
-                hub_error = error
-                wait_time = 30
-                log(
-                    f"The Hugging Face Hub seems to be down. Retrying in {wait_time} "
-                    "seconds.",
-                    level=logging.DEBUG,
+                invalid_error = InvalidBenchmark(
+                    f"Failed to load dataset {dataset_config.name!r} because the "
+                    "Hugging Face Hub remained unavailable."
                 )
-                sleep(wait_time)
-                continue
+                if benchmark_config.raise_errors:
+                    raise invalid_error from error
+                invalid_error.__cause__ = error
+                return invalid_error
 
             except (InvalidBenchmark, InvalidModel) as e:
                 # If the model ID is not valid then raise an error
