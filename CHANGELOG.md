@@ -44,6 +44,10 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- An `eval.yaml` with a non-string value in a string field (such as `prompt_template`,
+  `input_column` or `test_split`) is now rejected, as invalid integer, label and
+  choices fields already are, instead of logging an error and silently loading the
+  dataset with the default value.
 - Normalize ChrF predictions and references to NFC before scoring so canonically
   equivalent Unicode text receives the same score without removing accents.
 - Reduce LiteLLM request concurrency after gateway timeout errors.
