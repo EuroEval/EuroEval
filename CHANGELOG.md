@@ -75,6 +75,9 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   `pad_to_multiple_of` rounding for verified padding-invariant encoder architectures on
   sequence-classification, token-classification, and text-to-text tasks, keeping static
   padding and unrounded collation as fallback for unverified architectures.
+- A tool-calling prediction whose `tool_calls` value is not a list (such as `null`) now
+  counts as an incorrect call instead of raising a `TypeError` that aborted the
+  evaluation of the whole dataset. This was contributed by @avalyset ✨
 
 ### Removed
 
