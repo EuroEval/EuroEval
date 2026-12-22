@@ -48,6 +48,7 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   `repo::dan::test::__task_1__`) now selects only that entry. When another loaded entry
   shared its configuration and split, the request expanded to every subset of the
   repository, and an unknown task index did the same instead of being reported.
+  Thanks to Eirik Botten Nicolaysen (@avalyset) for the fix!
 - Reuse the shared checkpoint-download path for zero-shot classifiers in download-only
   benchmarks.
 - Enable RNG-preserving gradient checkpointing automatically for supported finetuning
