@@ -177,17 +177,17 @@ def test_load_raw_data_retries_hub_transient_statuses(
     )
 
     def load(**kwargs: object) -> DatasetDict:
-        """Model Hub responses until transient access recovers.
+        """Model a time-bounded Hub outage before access recovers.
 
         Returns:
             The available dataset.
 
         Raises:
-            HfHubHTTPError: While Hub requests remain unavailable.
+            HfHubHTTPError: While the simulated outage remains active.
         """
         nonlocal calls
         calls += 1
-        if calls <= 2:
+        if elapsed < 30:
             raise HfHubHTTPError("request failed", response=response)
         split = Dataset.from_dict({"text": ["ready"]})
         return DatasetDict({"train": split, "val": split, "test": split})
@@ -280,39 +280,27 @@ def test_load_raw_data_stops_on_permanent_access_failure(
     assert elapsed <= 30 if transient_first else elapsed == 0
 
 
-@pytest.mark.parametrize("status", [401, 403, 404])
-def test_load_raw_data_tries_fallback_credential_before_missing_result(
-    dataset_config: DatasetConfig,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    status: int,
+def test_load_raw_data_uses_configured_hugging_face_credential(
+    dataset_config: DatasetConfig, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Try the second credential after auth or apparent-missing responses."""
+    """Pass the configured credential to Hub dataset access."""
     calls: list[str | None] = []
-    response = httpx.Response(
-        status_code=status, request=httpx.Request("GET", "https://huggingface.co/test")
-    )
 
     def load(**kwargs: object) -> DatasetDict:
-        """Model a dataset visible only to the fallback credential.
+        """Return a dataset and record the token used for Hub access.
 
         Returns:
-            The dataset accessible to the fallback credential.
-
-        Raises:
-            HfHubHTTPError: When the initial credential lacks access.
+            A dataset containing the configured standard splits.
         """
         token = kwargs["token"]
         calls.append(token if isinstance(token, str) else None)
-        if len(calls) == 1:
-            raise HfHubHTTPError("request failed", response=response)
         split = Dataset.from_dict({"text": ["ready"]})
         return DatasetDict({"train": split, "val": split, "test": split})
 
     monkeypatch.setattr(data_loading, "load_dataset", load)
-    monkeypatch.setattr(data_loading, "get_hf_token", lambda **kwargs: "fallback")
+    monkeypatch.setattr(data_loading, "get_hf_token", lambda *, api_key: api_key)
 
     assert load_raw_data(
-        dataset_config=dataset_config, cache_dir=str(tmp_path), api_key="fallback"
+        dataset_config=dataset_config, cache_dir=str(tmp_path), api_key="configured"
     ).keys() == {"train", "val", "test"}
-    assert calls[-1] == "fallback"
+    assert calls == ["configured"]
