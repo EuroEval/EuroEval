@@ -16,7 +16,6 @@ from numpy.random import Generator, default_rng
 from .constants import SUPPORTED_FILE_FORMATS_FOR_LOCAL_DATASETS
 from .exceptions import HuggingFaceHubDown, InvalidBenchmark
 from .logging_utils import log, no_terminal_output
-from .string_utils import unscramble
 from .tasks import EUROPEAN_VALUES
 from .utils import get_hf_token
 
@@ -168,120 +167,11 @@ def load_raw_data(
     Raises:
         InvalidBenchmark:
             If the dataset cannot be loaded.
-        HuggingFaceHubDown:
-            If the Hugging Face Hub is down.
     """
-    # Case where the dataset source is a Hugging Face ID
     if isinstance(dataset_config.source, str):
-        retry_delays = (30, 60, 90, 120, 150, 180)
-        last_transient_error: Exception | None = None
-        dataset_loaded = False
-        source = dataset_config.source.split("::")[0]
-        name = (
-            dataset_config.source.split("::")[1]
-            if "::" in dataset_config.source
-            else None
+        dataset = _load_hub_dataset(
+            dataset_config=dataset_config, cache_dir=cache_dir, api_key=api_key
         )
-        tokens = (
-            unscramble("XbjeOLhwebEaSaDUMqqaPaPIhgOcyOfDpGnX_"),
-            get_hf_token(api_key=api_key),
-        )
-        for attempt in range(len(retry_delays) + 1):
-            round_transient_error: Exception | None = None
-            round_auth_error: Exception | None = None
-            round_invalid_error: Exception | None = None
-            for token in dict.fromkeys(tokens):
-                try:
-                    with no_terminal_output():
-                        dataset = load_dataset(
-                            path=source,
-                            name=name,
-                            cache_dir=cache_dir,
-                            revision=dataset_config.revision,
-                            token=token,
-                        )
-                    dataset_loaded = True
-                    break
-                except Exception as error:
-                    chain = _error_chain(error)
-                    status = next(
-                        (
-                            getattr(
-                                getattr(item, "response", None), "status_code", None
-                            )
-                            for item in chain
-                            if isinstance(item, HfHubHTTPError)
-                        ),
-                        None,
-                    )
-                    if (
-                        any(
-                            isinstance(
-                                item,
-                                (
-                                    ConnectionError,
-                                    requests.ConnectionError,
-                                    requests.Timeout,
-                                    httpx.TransportError,
-                                ),
-                            )
-                            for item in chain
-                        )
-                        or status == 429
-                        or (status is not None and status >= 500)
-                    ):
-                        round_transient_error = error
-                    elif status in (401, 403):
-                        round_auth_error = error
-                    elif any(
-                        isinstance(
-                            item,
-                            (FileNotFoundError, DatasetsError, RepositoryNotFoundError),
-                        )
-                        for item in chain
-                    ) or (isinstance(error, HfHubHTTPError) and status == 404):
-                        round_invalid_error = error
-                    else:
-                        raise InvalidBenchmark(
-                            f"Failed to load dataset {dataset_config.source!r} "
-                            f"(error type {type(error).__name__}, Hub HTTP status "
-                            f"{status if status is not None else 'unknown'})."
-                        ) from error
-            if dataset_loaded:
-                break
-            if round_transient_error is not None:
-                last_transient_error = round_transient_error
-            elif round_invalid_error is not None:
-                raise InvalidBenchmark(
-                    f"Failed to load dataset {dataset_config.source!r} "
-                    f"(error type {type(round_invalid_error).__name__})."
-                ) from round_invalid_error
-            elif round_auth_error is not None:
-                auth_status = getattr(
-                    getattr(round_auth_error, "response", None),
-                    "status_code",
-                    "unknown",
-                )
-                raise InvalidBenchmark(
-                    f"Credentials were not authorised to access dataset "
-                    f"{dataset_config.source!r} (Hub HTTP status {auth_status})."
-                ) from round_auth_error
-            if attempt < len(retry_delays):
-                delay = retry_delays[attempt]
-                log(
-                    f"Transient Hugging Face dataset load failure for "
-                    f"{dataset_config.source!r} "
-                    f"(error type {type(round_transient_error).__name__}); "
-                    f"retrying in {delay}s "
-                    f"(attempt {attempt + 2}/{len(retry_delays) + 1}).",
-                    level=logging.WARNING,
-                )
-                time.sleep(delay)
-        if not dataset_loaded:
-            raise HuggingFaceHubDown(
-                f"Hugging Face dataset access remained unavailable after "
-                f"{len(retry_delays) + 1} attempts over approximately 10.5 minutes."
-            ) from last_transient_error
 
     # Case where the dataset source is a dictionary with keys "train", "val" and "test",
     # with the values pointing to local CSV files
@@ -345,8 +235,121 @@ def load_raw_data(
     return dataset
 
 
+def _load_hub_dataset(
+    dataset_config: "DatasetConfig", cache_dir: str, api_key: str | None
+) -> "DatasetDict":
+    """Download a Hub dataset, retrying only transient access failures.
+
+    Args:
+        dataset_config:
+            The configuration identifying the Hub dataset and its revision.
+        cache_dir:
+            The directory to cache the dataset.
+        api_key:
+            An optional explicit Hugging Face token.
+
+    Returns:
+        The downloaded dataset.
+
+    Raises:
+        InvalidBenchmark:
+            If the dataset is missing, inaccessible, or fails permanently.
+        HuggingFaceHubDown:
+            If transient Hub failures persist through the retry budget.
+    """
+    retry_delays = (30, 60, 90, 120, 150, 180)
+    source, _, name = dataset_config.source.partition("::")
+    token = get_hf_token(api_key=api_key)
+    last_transient_error: Exception | None = None
+
+    for attempt in range(len(retry_delays) + 1):
+        try:
+            with no_terminal_output():
+                return load_dataset(
+                    path=source,
+                    name=name or None,
+                    cache_dir=cache_dir,
+                    revision=dataset_config.revision,
+                    token=token,
+                )
+        except Exception as error:
+            chain = _error_chain(error)
+            status = next(
+                (
+                    getattr(getattr(item, "response", None), "status_code", None)
+                    for item in chain
+                    if isinstance(item, HfHubHTTPError)
+                ),
+                None,
+            )
+            if (
+                any(
+                    isinstance(
+                        item,
+                        (
+                            ConnectionError,
+                            requests.ConnectionError,
+                            requests.Timeout,
+                            httpx.TransportError,
+                        ),
+                    )
+                    for item in chain
+                )
+                or status == 429
+                or (status is not None and status >= 500)
+            ):
+                last_transient_error = error
+                if attempt < len(retry_delays):
+                    delay = retry_delays[attempt]
+                    log(
+                        f"Transient Hugging Face dataset load failure for "
+                        f"{dataset_config.source!r} "
+                        f"(error type {type(error).__name__}); retrying in {delay}s "
+                        f"(attempt {attempt + 2}/{len(retry_delays) + 1}).",
+                        level=logging.DEBUG,
+                    )
+                    time.sleep(delay)
+                    continue
+                break
+            if status in (401, 403):
+                message = (
+                    f"Credentials were not authorised to access dataset "
+                    f"{dataset_config.source!r} (Hub HTTP status {status})."
+                )
+            elif any(
+                isinstance(
+                    item, (FileNotFoundError, DatasetsError, RepositoryNotFoundError)
+                )
+                for item in chain
+            ) or (isinstance(error, HfHubHTTPError) and status == 404):
+                message = (
+                    f"Failed to load dataset {dataset_config.source!r} "
+                    f"(error type {type(error).__name__})."
+                )
+            else:
+                message = (
+                    f"Failed to load dataset {dataset_config.source!r} "
+                    f"(error type {type(error).__name__}, Hub HTTP status "
+                    f"{status if status is not None else 'unknown'})."
+                )
+            raise InvalidBenchmark(message) from error
+
+    raise HuggingFaceHubDown(
+        "Hugging Face dataset access remained unavailable after "
+        f"{len(retry_delays) + 1} attempts over approximately 10.5 minutes."
+    ) from last_transient_error
+
+
 def _error_chain(error: Exception) -> list[Exception]:
-    """Return an exception and its cause/context chain without revisiting nodes."""
+    """Return an exception and its cause/context chain without revisiting nodes.
+
+    Args:
+        error:
+            The exception whose linked causes and contexts should be traversed.
+
+    Returns:
+        The exception chain, with each exception included at most once.
+    """
     chain: list[Exception] = []
     pending: list[Exception] = [error]
     seen: set[int] = set()
