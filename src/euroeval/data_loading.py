@@ -270,7 +270,9 @@ def load_raw_data(
                 delay = retry_delays[attempt]
                 log(
                     f"Transient Hugging Face dataset load failure for "
-                    f"{dataset_config.source!r}; retrying in {delay}s "
+                    f"{dataset_config.source!r} "
+                    f"(error type {type(round_transient_error).__name__}); "
+                    f"retrying in {delay}s "
                     f"(attempt {attempt + 2}/{len(retry_delays) + 1}).",
                     level=logging.WARNING,
                 )
