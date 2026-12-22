@@ -60,8 +60,7 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   padding and unrounded collation as fallback for unverified architectures.
 - A tool-calling prediction whose `tool_calls` value is not a list (such as `null`) now
   counts as an incorrect call instead of raising a `TypeError` that aborted the
-  evaluation of the whole dataset. Contributed by Eirik Botten Nicolaysen
-  (@avalyset).
+  evaluation of the whole dataset. This was contributed by @avalyset ✨
 
 ### Removed
 
