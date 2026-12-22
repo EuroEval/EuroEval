@@ -2752,6 +2752,7 @@ def test_chat_generation_kwargs_keep_empty_stop_tokens(
     ("name", "release_date"),
     [
         ("opus-5-5", "2026-09-22"),
+        ("opus-5-6", "2026-12-21"),
         ("sonnet-5-5", "2026-09-28"),
         ("haiku-5-5", "2026-10-07"),
         ("fable-5-2", "2026-11-09"),
@@ -2866,6 +2867,7 @@ def test_shared_provider_prefix_metadata(
     "model_id",
     [
         "bedrock/global.anthropic.claude-opus-5-50",
+        "anthropic/claude-opus-5-6-preview",
         "bedrock/us.anthropic.claude-fable-5-2-preview",
         "anthropic/claude-haiku-5-5-preview",
     ],
