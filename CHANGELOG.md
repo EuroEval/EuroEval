@@ -9,6 +9,9 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Added Claude Opus 5.6 metadata: 1M-token context, release date, and reasoning
+  classification for direct Anthropic and Bedrock model IDs.
+
 - Added the Swedish summarisation dataset `riksdagen-summ-sv`, built from CC0
   public-domain Swedish parliamentary committee reports and government bills
   (`naiss-se/riksdagen-summ-sv`). It is marked as `unofficial` for now. This was
