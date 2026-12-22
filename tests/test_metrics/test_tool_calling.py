@@ -125,6 +125,72 @@ def test_tool_calling_accuracy_rejects_unknown_arguments(
     assert score == expected
 
 
+@pytest.mark.parametrize(
+    ("preferences", "expected"),
+    [
+        ({"size": "large", "milk": "oat"}, 1.0),
+        ({"size": "large"}, 1.0),
+        ({"size": "small"}, 0.0),
+        ({"milk": "oat"}, 0.0),
+        ({"size": "large", "sugar": "none"}, 0.0),
+    ],
+)
+def test_tool_calling_accuracy_scores_object_arguments(
+    preferences: dict[str, str],
+    expected: float,
+    benchmark_config: BenchmarkConfig,
+    dataset_config: DatasetConfig,
+) -> None:
+    """BFCL lists the expected values of each key in an object argument.
+
+    The reference has the same form as in BFCL's `live_multiple_0-0-0`.
+
+    Args:
+        preferences: Object supplied as an argument to the tool call.
+        expected: Required accuracy for this individual call.
+        benchmark_config: Benchmark configuration exercised by the test.
+        dataset_config: Dataset configuration exercised by the test.
+    """
+    score = tool_calling_accuracy(
+        predictions=[
+            json.dumps(
+                {
+                    "tool_calls": [
+                        {
+                            "function": "change_drink",
+                            "arguments": {
+                                "new_preferences": preferences,
+                                "extras": [{"name": "syrup"}],
+                            },
+                        }
+                    ]
+                }
+            )
+        ],
+        references=[
+            json.dumps(
+                [
+                    {
+                        "change_drink": {
+                            "new_preferences": [
+                                {"size": ["large", "big"], "milk": ["", "oat"]}
+                            ],
+                            "extras": [[{"name": ["syrup"]}]],
+                        }
+                    }
+                ]
+            )
+        ],
+        dataset=Dataset.from_list(
+            [{"function": json.dumps([{"name": "change_drink", "parameters": {}}])}]
+        ),
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+    )
+
+    assert score == expected
+
+
 def test_tool_calling_accuracy_uses_called_function_schema(
     benchmark_config: BenchmarkConfig, dataset_config: DatasetConfig
 ) -> None:

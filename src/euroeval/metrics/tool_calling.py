@@ -164,9 +164,58 @@ def _evaluate_function_toolcall_response(
                     continue
                 return False
             # every predicted argument should be in the list of expected values
-            if pred_args[key] not in values:
+            if not _is_expected_value(value=pred_args[key], expected_values=values):
                 return False
     return True
+
+
+def _is_expected_value(value: object, expected_values: list) -> bool:
+    """Check whether a predicted value is among the expected values.
+
+    BFCL writes an expected object with a list of expected values for each of its keys,
+    so the object ``{"size": "large"}`` is expected as ``{"size": ["large"]}``. The keys
+    that may be left out have "" among their expected values.
+
+    Args:
+        value:
+            The predicted value.
+        expected_values:
+            The values that are accepted.
+
+    Returns:
+        Whether the predicted value is accepted.
+    """
+    if value in expected_values:
+        return True
+    for expected in expected_values:
+        if isinstance(value, dict) and isinstance(expected, dict):
+            if all(key in expected for key in value) and all(
+                _is_expected_value(value=value[key], expected_values=_as_list(options))
+                if key in value
+                else "" in _as_list(options)
+                for key, options in expected.items()
+            ):
+                return True
+        elif isinstance(value, list) and isinstance(expected, list):
+            if len(value) == len(expected) and all(
+                _is_expected_value(value=item, expected_values=[expected_item])
+                for item, expected_item in zip(value, expected)
+            ):
+                return True
+    return False
+
+
+def _as_list(options: object) -> list:
+    """Return the expected values of an object key as a list.
+
+    Args:
+        options:
+            The expected values, or a single expected value.
+
+    Returns:
+        The expected values as a list.
+    """
+    return options if isinstance(options, list) else [options]
 
 
 tool_calling_accuracy = ToolCallingAccuracy(
