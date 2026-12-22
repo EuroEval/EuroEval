@@ -43,6 +43,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Retry transient Hugging Face dataset outages with bounded backoff for up to 10.5 minutes,
+  while classifying missing datasets and credential failures as invalid benchmarks.
 - Normalize ChrF predictions and references to NFC before scoring so canonically
   equivalent Unicode text receives the same score without removing accents.
 - Reduce LiteLLM request concurrency after gateway timeout errors.

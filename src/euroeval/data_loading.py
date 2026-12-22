@@ -172,84 +172,85 @@ def load_raw_data(
     """
     # Case where the dataset source is a Hugging Face ID
     if isinstance(dataset_config.source, str):
-        num_attempts = 5
-        transient_error: Exception | None = None
-        for _ in range(num_attempts):
-            try:
-                with no_terminal_output():
-                    dataset = load_dataset(
-                        path=dataset_config.source.split("::")[0],
-                        name=(
-                            dataset_config.source.split("::")[1]
-                            if "::" in dataset_config.source
-                            else None
-                        ),
-                        cache_dir=cache_dir,
-                        revision=dataset_config.revision,
-                        token=unscramble("XbjeOLhwebEaSaDUMqqaPaPIhgOcyOfDpGnX_"),
-                    )
-                break
-            except (
-                FileNotFoundError,
-                ConnectionError,
-                DatasetsError,
-                RepositoryNotFoundError,
-                requests.ConnectionError,
-                requests.ReadTimeout,
-            ) as error:
-                if isinstance(
-                    error,
-                    (ConnectionError, requests.ConnectionError, requests.ReadTimeout),
-                ):
-                    transient_error = error
+        retry_delays = (30, 60, 90, 120, 150, 180)
+        last_transient_error: Exception | None = None
+        last_auth_error: HfHubHTTPError | None = None
+        dataset_loaded = False
+        source = dataset_config.source.split("::")[0]
+        name = (
+            dataset_config.source.split("::")[1]
+            if "::" in dataset_config.source
+            else None
+        )
+        tokens = (
+            unscramble("XbjeOLhwebEaSaDUMqqaPaPIhgOcyOfDpGnX_"),
+            get_hf_token(api_key=api_key),
+        )
+        for attempt in range(len(retry_delays) + 1):
+            for token in dict.fromkeys(tokens):
                 try:
                     with no_terminal_output():
                         dataset = load_dataset(
-                            path=dataset_config.source.split("::")[0],
-                            name=(
-                                dataset_config.source.split("::")[1]
-                                if "::" in dataset_config.source
-                                else None
-                            ),
+                            path=source,
+                            name=name,
                             cache_dir=cache_dir,
                             revision=dataset_config.revision,
-                            token=get_hf_token(api_key=api_key),
+                            token=token,
                         )
+                    dataset_loaded = True
                     break
                 except (
-                    FileNotFoundError,
                     ConnectionError,
+                    requests.ConnectionError,
+                    requests.Timeout,
+                ) as error:
+                    last_transient_error = error
+                except HfHubHTTPError as error:
+                    status = getattr(
+                        getattr(error, "response", None), "status_code", None
+                    )
+                    if status == 429 or (status is not None and status >= 500):
+                        last_transient_error = error
+                    elif status in (401, 403):
+                        last_auth_error = error
+                    else:
+                        raise InvalidBenchmark(
+                            f"Failed to access dataset {dataset_config.source!r} "
+                            f"(Hub HTTP status {status or 'unknown'}). Check that the "
+                            "dataset exists and the supplied credentials have access."
+                        ) from error
+                except (
+                    FileNotFoundError,
                     DatasetsError,
                     RepositoryNotFoundError,
-                    requests.ConnectionError,
-                    requests.ReadTimeout,
-                ) as e:
-                    if isinstance(
-                        e,
-                        (
-                            ConnectionError,
-                            requests.ConnectionError,
-                            requests.ReadTimeout,
-                        ),
-                    ):
-                        transient_error = e
-                    log(
-                        f"Failed to load dataset {dataset_config.source!r}, due to "
-                        f"the following error: {e}. Retrying...",
-                        level=logging.DEBUG,
-                    )
-                    time.sleep(1)
-                    continue
-            except HfHubHTTPError:
-                raise HuggingFaceHubDown()
-        else:
-            if transient_error is not None:
-                raise HuggingFaceHubDown() from transient_error
-            raise InvalidBenchmark(
-                f"Failed to load dataset {dataset_config.source!r} after "
-                f"{num_attempts} attempts. Run with --verbose or set FULL_LOG=1 to see "
-                "the individual errors."
-            )
+                ) as error:
+                    raise InvalidBenchmark(
+                        f"Failed to load dataset {dataset_config.source!r}: {error}"
+                    ) from error
+            if dataset_loaded:
+                break
+            if last_auth_error is not None and last_transient_error is None:
+                auth_status = getattr(
+                    getattr(last_auth_error, "response", None), "status_code", "unknown"
+                )
+                raise InvalidBenchmark(
+                    f"Credentials were not authorised to access dataset "
+                    f"{dataset_config.source!r} (Hub HTTP status {auth_status})."
+                ) from last_auth_error
+            if attempt < len(retry_delays):
+                delay = retry_delays[attempt]
+                log(
+                    f"Transient Hugging Face dataset load failure for "
+                    f"{dataset_config.source!r}; retrying in {delay}s "
+                    f"(attempt {attempt + 2}/{len(retry_delays) + 1}).",
+                    level=logging.WARNING,
+                )
+                time.sleep(delay)
+        if not dataset_loaded:
+            raise HuggingFaceHubDown(
+                f"Hugging Face dataset access remained unavailable after "
+                f"{len(retry_delays) + 1} attempts over approximately 10.5 minutes."
+            ) from last_transient_error
 
     # Case where the dataset source is a dictionary with keys "train", "val" and "test",
     # with the values pointing to local CSV files
