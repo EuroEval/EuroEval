@@ -9,6 +9,7 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Added the Voyager release date and reasoning classification for OpenAI GPT-Ada.
 - Added Claude Opus 5.6 metadata: 1M-token context, release date, and reasoning
   classification for direct Anthropic and Bedrock model IDs.
 - Added the Swedish summarisation dataset `riksdagen-summ-sv`, built from CC0
@@ -48,6 +49,11 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - Normalize ChrF predictions and references to NFC before scoring so canonically
   equivalent Unicode text receives the same score without removing accents.
 - Reduce LiteLLM request concurrency after gateway timeout errors.
+- Requesting a single `eval.yaml` task entry by its task-index identity (such as
+  `repo::dan::test::__task_1__`) now selects only that entry. When another loaded entry
+  shared its configuration and split, the request expanded to every subset of the
+  repository, and an unknown task index did the same instead of being reported.
+  Thanks to @avalyset for the fix!
 - Reuse the shared checkpoint-download path for zero-shot classifiers in download-only
   benchmarks.
 - Enable RNG-preserving gradient checkpointing automatically for supported finetuning
