@@ -890,6 +890,97 @@ def _make_response(content: str = "positive") -> MagicMock:
 
 
 @pytest.mark.parametrize(
+    "malformed_logprobs",
+    [
+        {"token": "negative", "logprob": -0.1},
+        [{"content": [{"token": "negative"}]}],
+        [
+            {
+                "content": [
+                    {"token": "neg", "logprob": -0.1, "top_logprobs": []},
+                    {"token": "ative", "logprob": -0.2, "top_logprobs": []},
+                ]
+            }
+        ],
+    ],
+    ids=["not-a-list", "invalid-entry", "two-tokens-in-one-entry"],
+)
+def test_generate_keeps_scores_aligned_for_malformed_logprobs(
+    model_config: ModelConfig,
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+    malformed_logprobs: object,
+) -> None:
+    """A response with malformed logprobs only loses its own scores.
+
+    Args:
+        model_config:
+            The model configuration fixture.
+        dataset_config:
+            The dataset configuration fixture.
+        benchmark_config:
+            The benchmark configuration fixture.
+        malformed_logprobs:
+            Logprobs in a shape that cannot be used to determine the label.
+    """
+    valid_response = _make_response(content="positive")
+    valid_response.choices[0].logprobs = [
+        {
+            "content": [
+                {
+                    "token": "positive",
+                    "logprob": -0.5,
+                    "top_logprobs": [{"token": "positive", "logprob": -0.5}],
+                }
+            ]
+        }
+    ]
+    malformed_response = _make_response(content="negative")
+    malformed_response.choices[0].logprobs = malformed_logprobs
+    responses = {"positive": valid_response, "negative": malformed_response}
+
+    async def fake_acompletion(
+        messages: list[dict[str, str]], **kwargs: object
+    ) -> MagicMock:
+        """Return the canned response for the prompt.
+
+        Args:
+            messages:
+                The messages of the completion request.
+            kwargs:
+                The other completion request arguments.
+
+        Returns:
+            The response for the prompt.
+        """
+        return responses[messages[0]["content"]]
+
+    model = LiteLLMModel(
+        model_config=dataclasses.replace(model_config, model_id="openai/gpt-4o"),
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+        log_metadata=False,
+    )
+    model.generation_kwargs = {"temperature": 0.0}
+
+    with patch(
+        target="euroeval.benchmark_modules.litellm.Router.acompletion",
+        new=AsyncMock(side_effect=fake_acompletion),
+    ):
+        output = model.generate(
+            inputs={
+                "messages": [
+                    [{"role": "user", "content": "positive"}],
+                    [{"role": "user", "content": "negative"}],
+                ]
+            }
+        )
+
+    assert output.sequences == ["positive", "negative"]
+    assert output.scores == [[[("positive", -0.5)]], []]
+
+
+@pytest.mark.parametrize(
     ("model_id", "expected"),
     [
         ("openai/gpt-4o", "2024-05-13"),
