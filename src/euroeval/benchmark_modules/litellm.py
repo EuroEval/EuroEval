@@ -168,6 +168,7 @@ MODEL_MAX_LENGTH_MAPPING = {
     (
         ANTHROPIC_PREFIX + r"claude-(?:(?:opus|sonnet|haiku)-5-5|(?:fable|mythos)-5-2)"
     ): 1_000_000,
+    ANTHROPIC_PREFIX + r"claude-opus-5-6": 1_000_000,
     ANTHROPIC_PREFIX + r"claude-opus-4-8": 1_000_000,
     ANTHROPIC_PREFIX + r"claude-sonnet-4-6": 1_000_000,
     ANTHROPIC_PREFIX + r"claude-haiku-4-5": 200_000,
@@ -309,6 +310,7 @@ MODEL_RELEASE_DATE_MAPPING = {
     ANTHROPIC_PREFIX + r"claude-sonnet-5": "2026-06-30",
     ANTHROPIC_PREFIX + r"claude-opus-5": "2026-07-24",
     (ANTHROPIC_PREFIX + r"claude-opus-5-5"): "2026-09-22",
+    ANTHROPIC_PREFIX + r"claude-opus-5-6": "2026-12-21",
     (ANTHROPIC_PREFIX + r"claude-sonnet-5-5"): "2026-09-28",
     (ANTHROPIC_PREFIX + r"claude-haiku-5-5"): "2026-10-07",
     (ANTHROPIC_PREFIX + r"claude-fable-5-2"): "2026-11-09",
@@ -380,6 +382,7 @@ REASONING_MODELS = [
     r"deepseek/deepseek-flash.*",
     r".*gpt-oss.*",
     (ANTHROPIC_PREFIX + r"claude-(?:(?:opus|sonnet|haiku)-5-5|(?:fable|mythos)-5-2)"),
+    ANTHROPIC_PREFIX + r"claude-opus-5-6",
     r"(ordbogen/)?odin-.*",
 ]
 
