@@ -279,6 +279,7 @@ MODEL_RELEASE_DATE_MAPPING = {
     OPENAI_PREFIX + r"gpt-5\.5-pro": "2026-04-23",
     OPENAI_PREFIX + r"gpt-5\.6(?:-(?:sol|terra|luna))?": "2026-07-09",
     OPENAI_PREFIX + r"gpt-6-astra": "2026-09-03",
+    r"(?:openai/)?gpt-ada": "2026-12-21",
     OPENAI_PREFIX + r"gpt-6-(?:sol|luna)": "2026-09-22",
     OPENAI_PREFIX + r"gpt-6\.2-(?:sol|astra)": "2026-11-17",
     OPENAI_PREFIX + r"gpt-6\.1-sol": "2026-09-29",
@@ -362,6 +363,7 @@ MODEL_RELEASE_DATE_MAPPING = {
 
 REASONING_MODELS = [
     r"(?:openai/)?gpt-6-rosalind",
+    r"(?:openai/)?gpt-ada",
     r"alx/(?:munin-2\.0|glm-5\.3-flash)",
     r"(?:mistral/)?mistral-large(?:-4(?:-0)?)?",
     r"(?:mistral/)?mistral-small-(?:2603|latest|4-0-26-03)",
