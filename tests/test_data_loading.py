@@ -165,29 +165,36 @@ class TestAllDatasets:
 class TestLoadData:
     """Tests for the `load_data` function."""
 
-    @pytest.fixture(scope="class")
+    @pytest.fixture
     def datasets(
-        self, benchmark_config: BenchmarkConfig
-    ) -> Generator[list[DatasetDict], None, None]:
-        """A loaded dataset.
+        self,
+        benchmark_config: BenchmarkConfig,
+        dataset_config: DatasetConfig,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> list[DatasetDict]:
+        """Load synthetic splits containing empty and non-empty examples.
 
         Args:
             benchmark_config:
-                Benchmark configuration exercised by the test.
+                The benchmark configuration fixture.
+            dataset_config:
+                The dataset configuration fixture.
+            monkeypatch:
+                Pytest fixture for replacing the raw data source.
 
-        Yields:
-            A loaded dataset.
+        Returns:
+            The processed datasets for each benchmark iteration.
         """
-        yield load_data(
+        source = DatasetDict(
+            {
+                split: Dataset.from_dict({"text": ["", f"{split}-1", f"{split}-2"]})
+                for split in ("train", "val", "test")
+            }
+        )
+        monkeypatch.setattr("euroeval.data_loading.load_raw_data", lambda **_: source)
+        return load_data(
             rng=default_rng(seed=4242),
-            dataset_config=get_all_dataset_configs(
-                custom_datasets_file=Path("custom_datasets.py"),
-                dataset_ids=[],
-                api_key=os.getenv("HF_TOKEN"),
-                cache_dir=Path(".euroeval_cache"),
-                trust_remote_code=True,
-                run_with_cli=True,
-            )["multi-wiki-qa-da"],
+            dataset_config=dataset_config,
             benchmark_config=benchmark_config,
         )
 

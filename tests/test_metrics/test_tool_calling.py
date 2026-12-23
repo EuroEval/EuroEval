@@ -72,6 +72,36 @@ def test_tool_calling_accuracy_allows_omitting_optional_arguments(
     assert score == 0.5
 
 
+@pytest.mark.parametrize("tool_calls", [None, 3, True, "f"])
+def test_tool_calling_accuracy_rejects_non_list_tool_calls(
+    tool_calls: object, benchmark_config: BenchmarkConfig, dataset_config: DatasetConfig
+) -> None:
+    """A prediction whose tool calls are not a list counts as a failed call.
+
+    Args:
+        tool_calls: The value supplied as the predicted tool calls.
+        benchmark_config: Benchmark configuration exercised by the test.
+        dataset_config: Dataset configuration exercised by the test.
+    """
+    dataset = Dataset.from_list(
+        [{"function": json.dumps([{"name": "f", "parameters": {}}])}] * 2
+    )
+    reference = json.dumps([{"f": {}}])
+
+    score = tool_calling_accuracy(
+        predictions=[
+            json.dumps({"tool_calls": tool_calls}),
+            json.dumps({"tool_calls": [{"function": "f", "arguments": {}}]}),
+        ],
+        references=[reference, reference],
+        dataset=dataset,
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+    )
+
+    assert score == 0.5
+
+
 @pytest.mark.parametrize(
     ("items", "expected"),
     [
