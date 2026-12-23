@@ -347,6 +347,17 @@ GOLDENSWAG_NL_CONFIG = DatasetConfig(
     revision="4e4c688b2e5b3324d69d17b9111e339f3cfe53eb",
 )
 
+OBVIOUSQA_NL_CONFIG = DatasetConfig(
+    name="obviousqa-nl",
+    pretty_name="ObviousQA-nl",
+    source="EuroEval/obviousqa-nl-mini",
+    task=COMMON_SENSE,
+    languages=[DUTCH],
+    labels=["a", "b", "c", "d", "e"],
+    unofficial=True,
+    revision="62e6a6793f585f0c2688d85f5b017b030f92317c",
+)
+
 GERLANGMOD_NL_CONFIG = DatasetConfig(
     name="gerlangmod-nl",
     pretty_name="GerLangMod-nl",

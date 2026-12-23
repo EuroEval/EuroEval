@@ -382,7 +382,7 @@ def test_hub_outage_does_not_report_invalid_outcome(
     Args:
         benchmarker: Runner and observable model resources.
         dataset_config: Dataset configuration to evaluate.
-        monkeypatch: Pytest fixture replacing Hub access and retry delays.
+        monkeypatch: Pytest fixture replacing exhausted Hub access.
         raise_errors: Whether exhausted benchmark failures are raised.
     """
     runner, models = benchmarker
@@ -399,7 +399,6 @@ def test_hub_outage_does_not_report_invalid_outcome(
         raise outage
 
     monkeypatch.setattr(benchmarker_module, "load_data", unavailable)
-    monkeypatch.setattr(benchmarker_module, "sleep", lambda seconds: None)
     evaluate = partial(
         runner.benchmark,
         model="model-a",

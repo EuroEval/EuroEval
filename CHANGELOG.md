@@ -12,6 +12,11 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - Added the Voyager release date and reasoning classification for OpenAI GPT-Ada.
 - Added Claude Opus 5.6 metadata: 1M-token context, release date, and reasoning
   classification for direct Anthropic and Bedrock model IDs.
+- Added the unofficial common-sense reasoning datasets
+  [ObviousQA](https://huggingface.co/datasets/Heronetic/ObviousQA) for English and its
+  Dutch translation [ObviousQA-nl](https://huggingface.co/datasets/AIStudioDelta/ObviousQA-nl).
+  They consist of objectively obvious true/false, yes/no and multiple-choice questions,
+  each with a paraphrase. This was contributed by @Rijgersberg ✨
 - Added the Swedish summarisation dataset `riksdagen-summ-sv`, built from CC0
   public-domain Swedish parliamentary committee reports and government bills
   (`naiss-se/riksdagen-summ-sv`). It is marked as `unofficial` for now. This was
@@ -44,6 +49,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Retry transient Hugging Face dataset outages with bounded backoff for up to 10.5 minutes,
+  while classifying missing datasets and credential failures as invalid benchmarks.
 - An `eval.yaml` with a non-string value in a string field (such as `prompt_template`,
   `input_column` or `test_split`) is now rejected, as invalid integer, label and
   choices fields already are, instead of logging an error and silently loading the
@@ -74,6 +81,9 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   `pad_to_multiple_of` rounding for verified padding-invariant encoder architectures on
   sequence-classification, token-classification, and text-to-text tasks, keeping static
   padding and unrounded collation as fallback for unverified architectures.
+- A tool-calling prediction whose `tool_calls` value is not a list (such as `null`) now
+  counts as an incorrect call instead of raising a `TypeError` that aborted the
+  evaluation of the whole dataset. This was contributed by @avalyset ✨
 
 ### Removed
 

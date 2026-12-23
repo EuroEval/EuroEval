@@ -79,6 +79,7 @@ def _evaluate_function_toolcall_response(
         assert isinstance(pred_calls_dict, dict)
         assert "tool_calls" in pred_calls_dict
         pred_calls = pred_calls_dict["tool_calls"]
+        assert isinstance(pred_calls, list)
     except (json.JSONDecodeError, AssertionError):
         return False
 
