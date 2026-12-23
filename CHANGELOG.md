@@ -57,6 +57,10 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   dataset with the default value. Contributed by @avalyset.
 - Normalize ChrF predictions and references to NFC before scoring so canonically
   equivalent Unicode text receives the same score without removing accents.
+- Free-text answers to multiple choice questions, such as "Answer: c", are now parsed as
+  the letter they contain, instead of as the first letter of the answer ("a"). This
+  applies when neither logprobs nor a JSON label is available. Contributed by
+  @avalyset.
 - Reduce LiteLLM request concurrency after gateway timeout errors.
 - Requesting a single `eval.yaml` task entry by its task-index identity (such as
   `repo::dan::test::__task_1__`) now selects only that entry. When another loaded entry

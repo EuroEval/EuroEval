@@ -103,6 +103,41 @@ def _model_config() -> ModelConfig:
     )
 
 
+@pytest.mark.parametrize(
+    argnames="template",
+    argvalues=[
+        "{}",
+        "{}. red",
+        "Answer: {}",
+        "Svar: {}",
+        "The answer is {}.",
+        "Det riktige svaret er {}.",
+        "Based on the text, the answer is {}.",
+        "Correct answer: {}",
+    ],
+)
+def test_multiple_choice_letter_is_found_in_free_text(template: str) -> None:
+    """A choice letter is matched as a word, not as the first letter of a word."""
+    config = DatasetConfig(
+        name="four-choices",
+        task=dataclasses.replace(
+            SENT, task_group=TaskGroup.MULTIPLE_CHOICE_CLASSIFICATION
+        ),
+        languages=[DANISH],
+        labels=["a", "b", "c", "d"],
+        prompt_label_mapping="auto",
+    )
+    labels, output = _extract(
+        sequences=[template.format(letter) for letter in "ABCD"],
+        scores=None,
+        prompts=["a. red b. blue c. green d. black"] * 4,
+        config=config,
+    )
+
+    assert labels == ["a", "b", "c", "d"]
+    assert not output.failed_instances
+
+
 def test_multiple_choice_logprobs_use_each_rows_candidates() -> None:
     """Score candidates are resolved against each prompt's own choices."""
     config = DatasetConfig(
