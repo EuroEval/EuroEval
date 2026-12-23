@@ -1614,6 +1614,89 @@ You can evaluate this dataset directly as follows:
 euroeval --model <model-id> --dataset goldenswag-nl
 ```
 
+### Unofficial: ObviousQA-nl
+
+This dataset is a Dutch translation of the English
+[ObviousQA](https://huggingface.co/datasets/Heronetic/ObviousQA) dataset by Marissa
+Tanner and Heronetic, published by AI Studio Delta
+[on the Hugging Face Hub](https://huggingface.co/datasets/AIStudioDelta/ObviousQA-nl)
+under the Apache 2.0 license. It consists of objectively obvious questions about
+everyday objects, animals, the human body, time, places and basic mathematics, which an
+average adult can answer without looking anything up. The questions are true/false
+(waar/onwaar), yes/no (ja/nee) or multiple choice with up to five options. Every
+question comes with a paraphrase and most come in matched pairs that differ in a single
+detail.
+
+The translation was made with Claude Opus 5.5, and 200 test samples were reviewed by a
+human reviewer. Questions about language, such as spelling, plurals and rhymes, were
+rewritten to test Dutch, and units were converted to their Dutch counterparts. The
+answer key is unchanged from the original.
+
+The original dataset consists of 2,476 / 800 samples for training and testing,
+respectively. We create a validation split by moving whole fact groups (all questions
+about the same fact, including their paraphrases and matched pairs) from the training
+split, so related questions never end up in different splits. This gives 1,988 / 488 /
+800 samples, from which we use a 1,024 / 256 / 800 split for training, validation and
+testing, respectively. The test split is the full original test split. The splits
+contain the same questions as those of the English ObviousQA dataset in EuroEval.
+
+Here are a few examples from the training split:
+
+```json
+{
+  "text": "Een nat shirt aan de waslijn wordt droog doordat onzichtbare kleermakers iedere natte draad verwisselen, niet doordat er water uit het textiel verdampt.\nAntwoordopties:\na. Waar\nb. Onwaar",
+  "label": "b"
+}
+```
+
+```json
+{
+  "text": "Wat doet een spiegel voornamelijk?\nAntwoordopties:\na. Water opslaan\nb. Licht weerkaatsen\nc. Eten maken\nd. Geluid produceren",
+  "label": "b"
+}
+```
+
+```json
+{
+  "text": "Als het vandaag maandag is, welke dag was het dan gisteren?\nAntwoordopties:\na. Maandag\nb. Dinsdag\nc. Zondag\nd. Donderdag",
+  "label": "c"
+}
+```
+
+When evaluating generative models, we use the following setup (see the
+[methodology](/methodology) for more information on how these are used):
+
+- Number of few-shot examples: 5
+- Prefix prompt:
+
+  ```text
+  Hieronder staan meerkeuzevragen (met antwoorden).
+  ```
+
+- Base prompt template:
+
+  ```text
+  Vraag: {text}
+  Antwoord: {label}
+  ```
+
+- Instruction-tuned prompt template:
+
+  ```text
+  Vraag: {text}
+
+  Beantwoord de bovenstaande vraag met {labels_str}, en niets anders.
+  ```
+
+  Here `{labels_str}` lists the options of the sample, such as `'a' of 'b'` for a
+  true/false question.
+
+You can evaluate this dataset directly as follows:
+
+```bash
+euroeval --model <model-id> --dataset obviousqa-nl
+```
+
 ## Summarisation
 
 ### WikiLingua-nl
