@@ -854,6 +854,7 @@ class LiteLLMModel(BenchmarkModule):
                     )
                     if not isinstance(logprobs_obj, list):
                         log_once(error_msg, level=logging.WARNING)
+                        scores.append(None)
                         continue
 
                     # Some APIs have implemented the logprobs differently, being a list
@@ -866,11 +867,13 @@ class LiteLLMModel(BenchmarkModule):
                         ]
                     except ValidationError:
                         log_once(error_msg, level=logging.WARNING)
+                        scores.append(None)
                         continue
                     if not all(
                         len(item.content or []) == 1 for item in choice_logprobs_list
                     ):
                         log_once(error_msg, level=logging.WARNING)
+                        scores.append(None)
                         continue
                     logprobs_obj = ChoiceLogprobs(
                         content=[

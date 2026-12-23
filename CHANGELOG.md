@@ -84,6 +84,10 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - A tool-calling prediction whose `tool_calls` value is not a list (such as `null`) now
   counts as an incorrect call instead of raising a `TypeError` that aborted the
   evaluation of the whole dataset. This was contributed by @avalyset ✨
+- A LiteLLM response with malformed logprobs now falls back to extracting its label
+  from the generated text. Before, unless every response was malformed, it raised
+  `Sequences and scores must have the same length` and the whole evaluation iteration
+  was skipped. Contributed by @zuraiz-anjum.
 
 ### Removed
 
