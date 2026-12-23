@@ -23,6 +23,7 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   contributed by @BirgerMoell ✨
 - Added Montenegrin (`cnr`) as a language, including Cyrillic-to-Latin
   transliteration for character-based metrics. No Montenegrin datasets yet.
+  This was contributed by @bassam-111 ✨
 - Added the Dutch words-in-context dataset WiC-NL, marked as official.
 - Added an optional invalid-benchmark callback so callers can record unscorable planned
   evaluations while continuing the benchmark run.
@@ -40,12 +41,13 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   `padding="max_length"` and unrounded collation for unverified architectures). This
   is an intentional QA objective change that may slightly shift QA scores while
   eliminating long-context padding waste and MPS segfaults.
+  This was contributed by @TheAstroByte ✨
 - Reduce encoder finetuning overhead by saving only the best checkpoint's model weights
   (outside FSDP/DeepSpeed), disabling Trainer NaN/Inf log filtering, and skipping unused
-  question-answering validation logit gathering.
+  question-answering validation logit gathering. This was contributed by @TheAstroByte ✨
 - Raised the minimum PyTorch requirement to `torch>=2.13.0` and enabled the fused
   `adamw_torch_fused` optimizer for finetuning on MPS and CUDA devices, keeping
-  `adamw_torch` on CPU.
+  `adamw_torch` on CPU. This was contributed by @TheAstroByte ✨
 
 ### Fixed
 
@@ -54,23 +56,23 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - An `eval.yaml` with a non-string value in a string field (such as `prompt_template`,
   `input_column` or `test_split`) is now rejected, as invalid integer, label and
   choices fields already are, instead of logging an error and silently loading the
-  dataset with the default value. Contributed by @avalyset.
+  dataset with the default value. This was contributed by @avalyset ✨
 - Normalize ChrF predictions and references to NFC before scoring so canonically
   equivalent Unicode text receives the same score without removing accents.
 - Free-text answers to multiple choice questions, such as "Answer: c", are now parsed as
   the letter they contain, instead of as the first letter of the answer ("a"). This
-  applies when neither logprobs nor a JSON label is available. Contributed by
-  @avalyset.
+  applies when neither logprobs nor a JSON label is available.
+  This was contributed by @avalyset ✨
 - Reduce LiteLLM request concurrency after gateway timeout errors.
 - Requesting a single `eval.yaml` task entry by its task-index identity (such as
   `repo::dan::test::__task_1__`) now selects only that entry. When another loaded entry
   shared its configuration and split, the request expanded to every subset of the
   repository, and an unknown task index did the same instead of being reported.
-  Thanks to @avalyset for the fix!
+  This was contributed by @avalyset ✨
 - Tool calling accuracy now accepts correct object arguments. BFCL lists the expected
   values for each key of an object, which the metric compared directly with the predicted
   object, so these calls were always scored as wrong. A prediction that copies these
-  lists is no longer accepted. Contributed by @avalyset.
+  lists is no longer accepted. This was contributed by @avalyset ✨
 - Reuse the shared checkpoint-download path for zero-shot classifiers in download-only
   benchmarks.
 - Enable RNG-preserving gradient checkpointing automatically for supported finetuning
@@ -80,18 +82,19 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - Release encoder models after alignment instead of retaining them in argument caches.
 - Avoid pickling encoder model weights during `datasets.map` preprocessing for
   sequence-classification and text-to-text tasks, and keep mapped
-  sequence-classification datasets in memory.
+  sequence-classification datasets in memory. This was contributed by @TheAstroByte ✨
 - Defer encoder padding to dynamic per-batch collation with aligned
   `pad_to_multiple_of` rounding for verified padding-invariant encoder architectures on
   sequence-classification, token-classification, and text-to-text tasks, keeping static
   padding and unrounded collation as fallback for unverified architectures.
+  This was contributed by @TheAstroByte ✨
 - A tool-calling prediction whose `tool_calls` value is not a list (such as `null`) now
   counts as an incorrect call instead of raising a `TypeError` that aborted the
   evaluation of the whole dataset. This was contributed by @avalyset ✨
 - A LiteLLM response with malformed logprobs now falls back to extracting its label
   from the generated text. Before, unless every response was malformed, it raised
   `Sequences and scores must have the same length` and the whole evaluation iteration
-  was skipped. Contributed by @zuraiz-anjum.
+  was skipped. This was contributed by @zuraiz-anjum ✨
 
 ### Removed
 
@@ -103,6 +106,7 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - JSON extraction from generated output, used by token classification, logic puzzles
   and LLM-as-a-judge, now skips brace-delimited text that is not a JSON dictionary
   (such as a placeholder in the reasoning) instead of giving up on the sample.
+  This was contributed by @sarankumar1325 ✨
 
 ## [v18.6.0] - 2026-12-10
 
