@@ -58,7 +58,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   Thanks to @avalyset for the fix!
 - Tool calling accuracy now accepts correct object arguments. BFCL lists the expected
   values for each key of an object, which the metric compared directly with the predicted
-  object, so these calls were always scored as wrong. Contributed by @avalyset.
+  object, so these calls were always scored as wrong. A prediction that copies these
+  lists is no longer accepted. Contributed by @avalyset.
 - Reuse the shared checkpoint-download path for zero-shot classifiers in download-only
   benchmarks.
 - Enable RNG-preserving gradient checkpointing automatically for supported finetuning
