@@ -49,6 +49,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Retry transient Hugging Face dataset outages with bounded backoff for up to 10.5 minutes,
+  while classifying missing datasets and credential failures as invalid benchmarks.
 - An `eval.yaml` with a non-string value in a string field (such as `prompt_template`,
   `input_column` or `test_split`) is now rejected, as invalid integer, label and
   choices fields already are, instead of logging an error and silently loading the
