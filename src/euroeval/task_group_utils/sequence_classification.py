@@ -193,14 +193,38 @@ def extract_labels_from_generation(
             predicted_label = m.group(1)
 
         # If the prediction starts with one of the candidate labels (case-insensitive)
-        # then use that one
+        # then use that one. Single-character labels, such as the letters in multiple
+        # choice tasks, have to be a word of their own, as "Answer: c" would otherwise
+        # be parsed as "a".
         prefix_candidate_labels = [
             candidate_label
             for candidate_label in sample_candidate_labels[idx]
             if predicted_label.lower().startswith(candidate_label.lower())
+            and (
+                len(candidate_label) > 1
+                or re.match(pattern=r".(?!\w)", string=predicted_label) is not None
+            )
         ]
         if prefix_candidate_labels:
             new_predicted_labels.append(prefix_candidate_labels[0])
+            continue
+
+        # Otherwise, if exactly one of the single-character labels occurs as a word of
+        # its own, then use that one. The edit distance below cannot tell these labels
+        # apart, since most sentences contain all the letters somewhere.
+        standalone_candidate_labels = [
+            candidate_label
+            for candidate_label in sample_candidate_labels[idx]
+            if len(candidate_label) == 1
+            and re.search(
+                pattern=rf"(?<!\w){re.escape(candidate_label)}(?!\w)",
+                string=predicted_label,
+                flags=re.IGNORECASE,
+            )
+            is not None
+        ]
+        if len(standalone_candidate_labels) == 1:
+            new_predicted_labels.append(standalone_candidate_labels[0])
             continue
 
         # We set the word edit distance weights such that we heavily penalise insertions
