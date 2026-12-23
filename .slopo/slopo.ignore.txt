@@ -276,3 +276,4 @@ b7d15592c509  # Slopo 0.9.1: Loading repairs malformed JSON through reconstructi
 e0aa721d7b49  # Slopo 0.9.1: Swap validation compares the outgoing task; add-only validation compares the first incoming task; scripts/swap_leaderboard_dataset.py
 e6de8ee6dbdf  # Slopo 0.9.1: CLI parsing retains requested providers in one flow and intersects providers present in the corpus in the other; scripts/run_core_model_evaluations.py, scripts/swap_leaderboard_dataset.py
 f5b1d543a636  # Slopo 0.9.1: Module and submodule rendering templates differ in heading levels, CSS classes and parse-error headings; scripts/build_api_reference.py
+8284eb993533  # Slopo 0.9.1: BPC uses bare questions and full answer text; multiple-choice classification uses labelled options and choice letters; euroeval/generation_utils.py
