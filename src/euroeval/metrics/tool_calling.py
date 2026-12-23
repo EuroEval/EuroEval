@@ -175,6 +175,22 @@ def _evaluate_function_toolcall_response(
     return True
 
 
+def _get_subschema(schema: dict, key: str) -> dict:
+    """Get a part of a parameter schema.
+
+    Args:
+        schema:
+            The schema to look in.
+        key:
+            The key of the part.
+
+    Returns:
+        The part of the schema, or an empty schema if it is not described.
+    """
+    subschema = schema.get(key)
+    return subschema if isinstance(subschema, dict) else {}
+
+
 def _is_expected_value(value: object, expected_values: list, schema: dict) -> bool:
     """Check whether a predicted value is among the expected values.
 
@@ -293,22 +309,6 @@ def _get_list_depth(value: object) -> int:
     if not isinstance(value, list):
         return 0
     return 1 + max((_get_list_depth(value=item) for item in value), default=0)
-
-
-def _get_subschema(schema: dict, key: str) -> dict:
-    """Get a part of a parameter schema.
-
-    Args:
-        schema:
-            The schema to look in.
-        key:
-            The key of the part.
-
-    Returns:
-        The part of the schema, or an empty schema if it is not described.
-    """
-    subschema = schema.get(key)
-    return subschema if isinstance(subschema, dict) else {}
 
 
 tool_calling_accuracy = ToolCallingAccuracy(
