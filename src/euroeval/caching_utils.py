@@ -52,7 +52,9 @@ def cache_arguments(
                     If an argument name is not found in the function parameters.
             """
             if not arguments:
-                key = args + tuple(kwargs[k] for k in sorted(kwargs.keys()))
+                # Include the keyword names, as otherwise calls such as `f(a=1)` and
+                # `f(b=1)` would share the same cache entry
+                key = args + tuple(sorted(kwargs.items()))
             else:
                 func_params = func.__code__.co_varnames
                 key_items: list[t.Any] = list()
