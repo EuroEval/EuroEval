@@ -21,6 +21,7 @@ from ..tasks import (
     SUMM,
     TOOL_CALLING,
     TRANSLATION,
+    WIC,
 )
 
 # Official datasets ###
@@ -186,6 +187,16 @@ WINOGRANDE_NL_CONFIG = DatasetConfig(
 )
 
 
+WIC_NL_CONFIG = DatasetConfig(
+    name="wic-nl",
+    pretty_name="WiC-NL",
+    source="EuroEval/wic-nl-mini",
+    task=WIC,
+    languages=[DUTCH],
+    revision="f0d964d4c80e2dc553ca247518f167018d8af40e",
+)
+
+
 # Unofficial datasets ###
 
 MULTI_BFCL_NL_CONFIG = DatasetConfig(
@@ -334,6 +345,17 @@ GOLDENSWAG_NL_CONFIG = DatasetConfig(
     languages=[DUTCH],
     unofficial=True,
     revision="4e4c688b2e5b3324d69d17b9111e339f3cfe53eb",
+)
+
+OBVIOUSQA_NL_CONFIG = DatasetConfig(
+    name="obviousqa-nl",
+    pretty_name="ObviousQA-nl",
+    source="EuroEval/obviousqa-nl-mini",
+    task=COMMON_SENSE,
+    languages=[DUTCH],
+    labels=["a", "b", "c", "d", "e"],
+    unofficial=True,
+    revision="62e6a6793f585f0c2688d85f5b017b030f92317c",
 )
 
 GERLANGMOD_NL_CONFIG = DatasetConfig(

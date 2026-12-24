@@ -65,6 +65,7 @@ from leaderboards.constants import (
     NEW_RESULTS_PATH,
     RESULTS_DIR,
 )
+from leaderboards.enums import LeaderboardCategory
 from leaderboards.evaluation_common import (
     PROVIDERS,
     PROVIDERS_BY_NAME,
@@ -1314,6 +1315,41 @@ def apply_size_filter(
     return kept, sorted(too_large)
 
 
+def _required_dataset_sets(
+    by_task: t.Mapping[str, list[str]],
+    affected_categories: list[LeaderboardCategory],
+    old_dataset: str | None,
+    new_datasets: tuple[str, ...],
+) -> list[set[str]]:
+    """Return the non-empty required dataset sets for each category.
+
+    Args:
+        by_task: Official datasets grouped by task.
+        affected_categories: Leaderboard categories affected by the task swap.
+        old_dataset: The outgoing dataset to restore to each requirement, if any.
+        new_datasets: Incoming datasets to exclude from prerequisites.
+
+    Returns:
+        Required datasets, keeping each category's alternatives separate.
+    """
+    required_sets: list[set[str]] = []
+    for category in affected_categories:
+        required = {
+            dataset
+            for task, task_datasets in by_task.items()
+            if task not in ORTHOGONAL_TASKS
+            and category_includes_task(category=category, task=task)
+            for dataset in task_datasets
+        }
+        for new_dataset in new_datasets:
+            required.discard(new_dataset)
+        if old_dataset:
+            required.add(old_dataset)
+        if required:
+            required_sets.append(required)
+    return required_sets
+
+
 def execute_jobs(
     jobs: list[Job], datasets: tuple[str, ...], gpu_memory_utilization: float | None
 ) -> tuple[list[str], list[str]]:
@@ -1676,22 +1712,12 @@ def build_eval_jobs(  # noqa: C901, PLR0912
             by_task = official_datasets_for_language(name)
         except ValueError:
             continue
-        required_sets: list[set[str]] = []
-        for category in affected:
-            required = {
-                dataset
-                for task, task_datasets in by_task.items()
-                if task not in ORTHOGONAL_TASKS
-                and category_includes_task(category=category, task=task)
-                for dataset in task_datasets
-            }
-            for nds in new_datasets:
-                required.discard(nds)
-            if old_dataset:
-                required.add(old_dataset)
-            if required:
-                required_sets.append(required)
-        required_sets_by_language[code] = required_sets
+        required_sets_by_language[code] = _required_dataset_sets(
+            by_task=by_task,
+            affected_categories=affected,
+            old_dataset=old_dataset,
+            new_datasets=new_datasets,
+        )
 
     for model_id, code in sorted(ranked):
         is_api = model_id in corpus.api_model_ids
@@ -2184,24 +2210,12 @@ def ranked_model_language_pairs(
             continue
 
         models_in_language = datasets_by_language.get(code, {})
-        # Compute each affected category's own required set separately. A model
-        # is ranked if it satisfies any one category's requirement, not every
-        # affected category's requirement at once.
-        required_sets: list[set[str]] = []
-        for category in affected:
-            required = {
-                dataset
-                for task, task_datasets in by_task.items()
-                if task not in ORTHOGONAL_TASKS
-                and category_includes_task(category=category, task=task)
-                for dataset in task_datasets
-            }
-            for nds in new_datasets:
-                required.discard(nds)
-            if old_dataset:
-                required.add(old_dataset)
-            if required:
-                required_sets.append(required)
+        required_sets = _required_dataset_sets(
+            by_task=by_task,
+            affected_categories=affected,
+            old_dataset=old_dataset,
+            new_datasets=new_datasets,
+        )
         if required_sets:
             for model_id, datasets in models_in_language.items():
                 if any(required <= datasets for required in required_sets):

@@ -14,6 +14,9 @@ if t.TYPE_CHECKING:
 
 from ..metrics.base import Metric
 
+# The names that BFCL uses for arrays in the parameter schemas
+ARRAY_TYPES = ("array", "tuple", "Array", "ArrayList")
+
 
 class ToolCallingAccuracy(Metric):
     """Metric for tool calling."""
@@ -79,6 +82,7 @@ def _evaluate_function_toolcall_response(
         assert isinstance(pred_calls_dict, dict)
         assert "tool_calls" in pred_calls_dict
         pred_calls = pred_calls_dict["tool_calls"]
+        assert isinstance(pred_calls, list)
     except (json.JSONDecodeError, AssertionError):
         return False
 
@@ -148,10 +152,9 @@ def _evaluate_function_toolcall_response(
             return False
 
         # get required arguments from function descriptions
-        parameters = description.get("parameters", None)
-        required_args = (
-            parameters.get("required", None) if isinstance(parameters, dict) else None
-        )
+        parameters = _get_subschema(schema=description, key="parameters")
+        required_args = parameters.get("required", None)
+        properties = _get_subschema(schema=parameters, key="properties")
 
         if any(key not in ref_args for key in pred_args):
             return False
@@ -164,9 +167,149 @@ def _evaluate_function_toolcall_response(
                     continue
                 return False
             # every predicted argument should be in the list of expected values
-            if pred_args[key] not in values:
+            if not _is_expected_value(
+                value=pred_args[key],
+                expected_values=values,
+                schema=_get_subschema(schema=properties, key=key),
+            ):
                 return False
     return True
+
+
+def _get_subschema(schema: dict, key: str) -> dict:
+    """Get a part of a parameter schema.
+
+    Args:
+        schema:
+            The schema to look in.
+        key:
+            The key of the part.
+
+    Returns:
+        The part of the schema, or an empty schema if it is not described.
+    """
+    subschema = schema.get(key)
+    return subschema if isinstance(subschema, dict) else {}
+
+
+def _is_expected_value(value: object, expected_values: list, schema: dict) -> bool:
+    """Check whether a predicted value is among the expected values.
+
+    Args:
+        value:
+            The predicted value.
+        expected_values:
+            The values that are accepted.
+        schema:
+            The parameter schema of the value, which is empty if it is not described.
+
+    Returns:
+        Whether the predicted value is accepted.
+    """
+    return any(
+        _matches_expected_value(value=value, expected=expected, schema=schema)
+        for expected in expected_values
+    )
+
+
+def _matches_expected_value(value: object, expected: object, schema: dict) -> bool:
+    """Check whether a predicted value matches a single expected value.
+
+    BFCL writes an expected object with a list of expected values for each of its keys,
+    so the object ``{"size": "large"}`` is expected as ``{"size": ["large"]}``. Objects
+    are therefore always compared key by key, also inside arrays, since a prediction
+    that is equal to the expected object has copied the lists of expected values.
+
+    Args:
+        value:
+            The predicted value.
+        expected:
+            The value that is accepted.
+        schema:
+            The parameter schema of the value, which is empty if it is not described.
+
+    Returns:
+        Whether the predicted value matches the expected value.
+    """
+    if isinstance(expected, dict):
+        if not isinstance(value, dict) or any(key not in expected for key in value):
+            return False
+        properties = _get_subschema(schema=schema, key="properties")
+        for key, reference in expected.items():
+            key_schema = _get_subschema(schema=properties, key=key)
+            expected_values = _get_expected_values(
+                reference=reference, schema=key_schema
+            )
+            if key not in value:
+                # the keys that may be left out have "" among their expected values
+                if "" not in expected_values:
+                    return False
+            elif not _is_expected_value(
+                value=value[key], expected_values=expected_values, schema=key_schema
+            ):
+                return False
+        return True
+
+    if isinstance(expected, list):
+        item_schema = _get_subschema(schema=schema, key="items")
+        return (
+            isinstance(value, list)
+            and len(value) == len(expected)
+            and all(
+                _matches_expected_value(
+                    value=item, expected=expected_item, schema=item_schema
+                )
+                for item, expected_item in zip(value, expected)
+            )
+        )
+
+    return value == expected
+
+
+def _get_expected_values(reference: object, schema: dict) -> list:
+    """Get the expected values of an object key from its reference.
+
+    The reference is normally a list of expected values, but it can also be the expected
+    value itself. If the value is an array then both are lists, and a list of expected
+    arrays is nested one level deeper than the schema says the array is.
+
+    Args:
+        reference:
+            The reference of the object key.
+        schema:
+            The parameter schema of the object key, which is empty if it is not
+            described.
+
+    Returns:
+        The values that are accepted for the object key.
+    """
+    if not isinstance(reference, list):
+        return [reference]
+
+    array_depth = 0
+    while schema.get("type") in ARRAY_TYPES:
+        array_depth += 1
+        schema = _get_subschema(schema=schema, key="items")
+
+    # [""] only says that the key may be left out
+    if reference != [""] and _get_list_depth(value=reference) <= array_depth:
+        return [reference]
+    return reference
+
+
+def _get_list_depth(value: object) -> int:
+    """Get the number of levels of lists in a value.
+
+    Args:
+        value:
+            The value to check.
+
+    Returns:
+        The number of levels, which is 0 if the value is not a list.
+    """
+    if not isinstance(value, list):
+        return 0
+    return 1 + max((_get_list_depth(value=item) for item in value), default=0)
 
 
 tool_calling_accuracy = ToolCallingAccuracy(

@@ -1027,6 +1027,8 @@ def build_kwargs(raw: dict[str, object], yaml_path: Path) -> DatasetKwargs | Non
         value = parse_string_field(raw=raw, field_name=field_name, yaml_path=yaml_path)
         if value is not None:
             kwargs[field_name] = value
+        elif raw.get(field_name) is not None:
+            return None
 
     for field_name in ("num_few_shot_examples", "max_generated_tokens"):
         value = parse_int_field(raw=raw, field_name=field_name, yaml_path=yaml_path)

@@ -8,6 +8,73 @@ import typing as t
 PROTOCOL_VERSION = "volunteer-worker/v1"
 
 
+@dataclasses.dataclass(frozen=True)
+class InvalidBenchmarkOutcome:
+    """An explicit claim that one planned evaluation is not benchmarkable."""
+
+    identity_suffix: str
+    reason: str
+
+    def to_dict(self) -> dict[str, str]:
+        """Serialise this outcome for the worker protocol.
+
+        Returns:
+            The JSON-compatible outcome fields.
+        """
+        return {"identity_suffix": self.identity_suffix, "reason": self.reason}
+
+
+def invalid_benchmark_outcome_from_dict(value: object) -> InvalidBenchmarkOutcome:
+    """Decode and validate an explicit invalid benchmark outcome.
+
+    Args:
+        value: JSON-compatible outcome object.
+
+    Returns:
+        The validated outcome.
+
+    Raises:
+        ValueError: If the outcome is malformed or non-canonical.
+    """
+    if not isinstance(value, dict) or set(value) != {"identity_suffix", "reason"}:
+        raise ValueError("invalid benchmark outcome has malformed fields")
+    suffix = value["identity_suffix"]
+    reason = value["reason"]
+    parse_identity_suffixes([suffix])
+    dataset = json.loads(suffix)[0]
+    if dataset == "contamination-canary" or dataset.startswith("contamination-canary-"):
+        raise ValueError("invalid benchmark outcome cannot replace a canary")
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 512:
+        raise ValueError("invalid benchmark outcome reason is invalid")
+    return InvalidBenchmarkOutcome(identity_suffix=suffix, reason=reason)
+
+
+def validate_plan_accounting(
+    plan: t.Sequence[str],
+    scored: t.Sequence[str],
+    reused: t.Sequence[str],
+    invalid: t.Sequence[str],
+) -> None:
+    """Require scored, reused and invalid identities to partition the runtime plan.
+
+    Args:
+        plan: Frozen ordinary runtime identities.
+        scored: Identities with validated scores.
+        reused: Identities with freshly verified reusable coverage.
+        invalid: Identities with explicit terminal failure claims.
+
+    Raises:
+        ValueError: If the identities do not form an exact, duplicate-free partition.
+    """
+    planned = set(plan)
+    groups = [list(scored), list(reused), list(invalid)]
+    flattened = [item for group in groups for item in group]
+    if len(planned) != len(plan) or len(set(flattened)) != len(flattened):
+        raise ValueError("plan accounting contains duplicates")
+    if set(flattened) != planned:
+        raise ValueError("plan accounting does not exactly cover the runtime plan")
+
+
 ModelType: t.TypeAlias = t.Literal["encoder", "generative"]
 
 
@@ -112,6 +179,45 @@ class EEERecord:
             SHA-256 digest stored for this record.
         """
         return self.digest
+
+    @property
+    def identity_suffix(self) -> str:
+        """Extract the compact dataset, split and shot identity from an EEE record.
+
+        Returns:
+            Canonical JSON identity suffix, normalising EEE string flags.
+
+        Raises:
+            ValueError: If model metadata, dataset metadata or flags are malformed.
+        """
+        record = self.record
+        model_info = record.get("model_info")
+        if not isinstance(model_info, dict):
+            raise ValueError("EEE record model metadata is malformed")
+        model_id = model_info.get("id") or model_info.get("name")
+        if not isinstance(model_id, str) or not model_id:
+            raise ValueError("EEE record model identifier is missing or malformed")
+        library = record.get("eval_library")
+        if not isinstance(library, dict):
+            raise ValueError("EEE record evaluation metadata is malformed")
+        details = library.get("additional_details")
+        if not isinstance(details, dict):
+            raise ValueError("EEE record additional details are malformed")
+        dataset = details.get("dataset")
+        if not isinstance(dataset, str) or not dataset:
+            raise ValueError("EEE record dataset is missing or malformed")
+        flags: list[bool | None] = []
+        for key in ("validation_split", "few_shot"):
+            value = details.get(key)
+            if isinstance(value, str):
+                normalised = {"true": True, "false": False, "none": None}
+                if value.lower() not in normalised:
+                    raise ValueError(f"EEE record {key} flag is malformed")
+                value = normalised[value.lower()]
+            if value is not None and not isinstance(value, bool):
+                raise ValueError(f"EEE record {key} flag is malformed")
+            flags.append(value)
+        return json.dumps([dataset, *flags], ensure_ascii=False, separators=(",", ":"))
 
     @property
     def record(self) -> JsonObject:

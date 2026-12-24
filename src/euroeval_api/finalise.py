@@ -13,6 +13,11 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
 
+from euroeval_worker.types import (
+    invalid_benchmark_outcome_from_dict,
+    validate_plan_accounting,
+)
+
 from . import markers, progress, state
 from .auth import authenticate, enforce_rate_limit
 from .canary import CANARY_RESULT_DATASET
@@ -25,6 +30,7 @@ from .dependencies import (
     require_protocol,
 )
 from .github import GitHub, has_issue_assignee, require_lease_ownership
+from .grants import WorkerIdentity
 from .leases import Lease
 from .result import accept_applicable_scope
 from .staging import upload_staging
@@ -54,6 +60,7 @@ class Receipt(t.TypedDict):
     manifest: t.NotRequired[str]
     matched_identity_suffixes: t.NotRequired[list[str]]
     reused_results: t.NotRequired[list[dict[str, object]]]
+    invalid_benchmarks: t.NotRequired[list[dict[str, str]]]
 
 
 @router.post("/api/worker/finalise")
@@ -84,9 +91,78 @@ async def finalise(request: Request) -> JSONResponse:
     lease_id = body.get("lease_id")
     if not isinstance(lease_id, str):
         raise HTTPException(status_code=400, detail="lease_id is required.")
+    old = t.cast(
+        Receipt | None,
+        await state.redis_get_json(
+            redis=redis, key=f"euroeval:worker:finalisation:{lease_id}"
+        ),
+    )
+    active = t.cast(
+        Lease | None, await state.get_lease_by_id(redis=redis, lease_id=lease_id)
+    )
+    lease = active or (old["lease"] if old else None)
+    if not lease or lease["contributor"].lower() != identity["contributor"].lower():
+        raise HTTPException(409, "Lease is absent or not owned.")
+    mutex = await state.acquire_renewable_issue_mutex(
+        redis=redis, issue=lease["issue_number"]
+    )
+    if mutex is None:
+        raise HTTPException(503, "Issue is busy; retry finalisation.")
+    try:
+        await mutex.assert_owned()
+        response, lease = await _finalise_locked(
+            request=request,
+            redis=redis,
+            github=GitHub(http=get_http(request=request)),
+            identity=identity,
+            body=body,
+            lease_id=lease_id,
+            mutex=mutex,
+        )
+    finally:
+        await mutex.release()
+    await progress.reconcile_evaluation_progress(
+        http=get_http(request=request), redis=redis, identity=identity, lease=lease
+    )
+    return response
+
+
+async def _finalise_locked(
+    *,
+    request: Request,
+    redis: Redis,
+    github: GitHub,
+    identity: WorkerIdentity,
+    body: dict[str, object],
+    lease_id: str,
+    mutex: state.IssueMutex,
+) -> tuple[JSONResponse, Lease]:
+    """Reload and finalise one receipt while holding its renewable issue mutex.
+
+    Args:
+        request: Authenticated worker request.
+        redis: Authoritative lease and receipt store.
+        github: Issue provider.
+        identity: Authenticated contributor.
+        body: Validated protocol request body.
+        lease_id: Requested submission lease.
+        mutex: Caller-owned mutex retained through staging and review transition.
+
+    Returns:
+        Public response and lease for progress reconciliation after unlocking.
+
+    Raises:
+        HTTPException: If claims conflict or ownership or evidence is invalid.
+    """
     key = f"euroeval:worker:finalisation:{lease_id}"
     old = t.cast(Receipt | None, await state.redis_get_json(redis=redis, key=key))
-    github = GitHub(http=get_http(request=request))
+    invalid_benchmarks = _invalid_benchmarks(
+        value=body.get(
+            "invalid_benchmarks", old.get("invalid_benchmarks", []) if old else []
+        )
+    )
+    if old and invalid_benchmarks != old.get("invalid_benchmarks", []):
+        raise HTTPException(409, "Invalid benchmark outcomes are already frozen.")
     if old and old["status"] == "ready":
         if old["lease"]["contributor"].lower() != identity["contributor"].lower():
             raise HTTPException(status_code=409, detail="Lease is not owned.")
@@ -96,12 +172,7 @@ async def finalise(request: Request) -> JSONResponse:
             receipt=old,
             retry=True,
             http=get_http(request=request),
-        )
-        await progress.reconcile_evaluation_progress(
-            http=get_http(request=request),
-            redis=redis,
-            identity=identity,
-            lease=old["lease"],
+            mutex=mutex,
         )
         return JSONResponse(
             {
@@ -109,7 +180,7 @@ async def finalise(request: Request) -> JSONResponse:
                 "status": "already_finalised",
                 "submission_id": old["submission_id"],
             }
-        )
+        ), old["lease"]
     active = t.cast(
         Lease | None, await state.get_lease_by_id(redis=redis, lease_id=lease_id)
     )
@@ -145,32 +216,30 @@ async def finalise(request: Request) -> JSONResponse:
                 *["SMEMBERS", f"euroeval:worker:results:{lease_id}"]
             )
         )
-        mutex = await state.acquire_renewable_issue_mutex(
-            redis=redis, issue=lease["issue_number"]
+        await mutex.assert_owned()
+        require_lease_ownership(
+            issue=await github.get_issue(number=lease["issue_number"]), lease=lease
         )
-        if mutex is None:
-            raise HTTPException(503, "Issue is busy.")
-        try:
-            await mutex.assert_owned()
-            require_lease_ownership(
-                issue=await github.get_issue(number=lease["issue_number"]), lease=lease
-            )
-            await mutex.assert_owned()
-            await accept_applicable_scope(
-                redis=redis, lease=lease, value=body.get("applicable_identity_suffixes")
-            )
-        finally:
-            await mutex.release()
+        await mutex.assert_owned()
+        await accept_applicable_scope(
+            redis=redis, lease=lease, value=body.get("applicable_identity_suffixes")
+        )
         applicable = lease["applicable_identity_suffixes"]
         matched, reused_records = await _validate_applicable_scope(
-            request=request, lease=lease, entries=entries, applicable=applicable
+            request=request,
+            lease=lease,
+            entries=entries,
+            applicable=applicable,
+            invalid_benchmarks=invalid_benchmarks,
         )
         receipt.update(
             entries=entries,
+            invalid_benchmarks=invalid_benchmarks,
             reused_results=reused_records,
             matched_identity_suffixes=matched,
             status="validating",
         )
+        await mutex.assert_owned()
         await redis.set(name=key, value=_json(value=receipt), ex=_RETENTION)
         issue = await github.get_issue(number=lease["issue_number"])
         require_lease_ownership(issue=issue, lease=lease)
@@ -199,6 +268,7 @@ async def finalise(request: Request) -> JSONResponse:
             "contamination_canary": lease.get("contamination_canary"),
             "results": entries,
             "reused_results": reused_records,
+            "invalid_benchmarks": invalid_benchmarks,
             "contributors": list(
                 dict.fromkeys(
                     [
@@ -231,7 +301,11 @@ async def finalise(request: Request) -> JSONResponse:
         }
         receipt["manifest"] = _json(value=manifest)
         matched, reused_records = await _validate_applicable_scope(
-            request=request, lease=lease, entries=entries, applicable=applicable
+            request=request,
+            lease=lease,
+            entries=entries,
+            applicable=applicable,
+            invalid_benchmarks=invalid_benchmarks,
         )
         manifest["matched_identity_suffixes"] = matched
         manifest["reused_results"] = reused_records
@@ -264,9 +338,13 @@ async def finalise(request: Request) -> JSONResponse:
             for item in reused_records
         }
         manifest["canonical_covered_identity_suffixes"] = sorted(
-            set(receipt["matched_identity_suffixes"]) - produced - reused_suffixes
+            set(receipt["matched_identity_suffixes"])
+            - produced
+            - reused_suffixes
+            - {item["identity_suffix"] for item in invalid_benchmarks}
         )
         receipt["manifest"] = _json(value=manifest)
+        await mutex.assert_owned()
         await upload_staging(
             http=get_http(request=request),
             path=receipt["manifest_path"],
@@ -276,13 +354,15 @@ async def finalise(request: Request) -> JSONResponse:
             issue=await github.get_issue(number=lease["issue_number"]), lease=lease
         )
         receipt["status"] = "manifest_uploaded"
+        await mutex.assert_owned()
         await redis.set(name=key, value=_json(value=receipt), ex=_RETENTION)
     _require_unexpired(lease=lease)
     await _finish_review(
-        redis=redis, github=github, receipt=receipt, http=get_http(request=request)
-    )
-    await progress.reconcile_evaluation_progress(
-        http=get_http(request=request), redis=redis, identity=identity, lease=lease
+        redis=redis,
+        github=github,
+        receipt=receipt,
+        http=get_http(request=request),
+        mutex=mutex,
     )
     return JSONResponse(
         {
@@ -295,7 +375,7 @@ async def finalise(request: Request) -> JSONResponse:
             },
             "manifest_path": receipt["manifest_path"],
         }
-    )
+    ), lease
 
 
 def _entries(value: object) -> list[ResultEntry]:
@@ -336,6 +416,7 @@ async def _finish_review(
     github: GitHub,
     receipt: Receipt,
     http: httpx.AsyncClient,
+    mutex: state.IssueMutex,
     retry: bool = False,
 ) -> None:
     """Fence the signed submission transition and recover label/projection retries.
@@ -349,6 +430,8 @@ async def _finish_review(
             Injected evidence provider client.
         receipt:
             Durable finalisation progress.
+        mutex:
+            Caller-owned issue mutex, retained until finalisation completes.
         retry (optional):
             Reconcile an already-ready receipt, defaulting to false.
 
@@ -357,129 +440,85 @@ async def _finish_review(
             If ownership, language or model identity changed.
     """
     lease = receipt["lease"]
-    mutex = await state.acquire_renewable_issue_mutex(
-        redis=redis, issue=lease["issue_number"]
+    await mutex.assert_owned()
+    issue = await github.get_issue(number=lease["issue_number"])
+    if lease.get("ownership_mode") != "public" and not has_issue_assignee(
+        issue=issue, login=lease["contributor"]
+    ):
+        raise HTTPException(status_code=409, detail="GitHub assignment fence lost.")
+    marker = markers.parse_volunteer_marker(body=issue["body"])
+    valid = bool(
+        marker
+        and markers.verify_volunteer_marker(issue_number=issue["number"], marker=marker)
+        and markers.extract_model_id(title=issue["title"], body=issue["body"])
+        == lease["model_id"]
+        and lease["language"] in markers.selected_languages(body=issue["body"])
     )
-    if mutex is None:
+    if retry and not valid:
+        return
+    if not marker or not valid:
         raise HTTPException(
-            status_code=503,
-            detail={
-                "error": "Issue is busy; retry finalisation.",
-                "code": "issue_busy",
-            },
+            status_code=409, detail="Issue scope or signed marker changed."
         )
-    try:
-        issue = await github.get_issue(number=lease["issue_number"])
-        if lease.get("ownership_mode") != "public" and not has_issue_assignee(
-            issue=issue, login=lease["contributor"]
-        ):
-            raise HTTPException(status_code=409, detail="GitHub assignment fence lost.")
-        marker = markers.parse_volunteer_marker(body=issue["body"])
-        valid = bool(
-            marker
-            and markers.verify_volunteer_marker(
-                issue_number=issue["number"], marker=marker
-            )
-            and markers.extract_model_id(title=issue["title"], body=issue["body"])
-            == lease["model_id"]
-            and lease["language"] in markers.selected_languages(body=issue["body"])
+    if not retry:
+        require_lease_ownership(issue=issue, lease=lease)
+        ours = any(item["lease_id"] == lease["lease_id"] for item in marker["leases"])
+        submitted = any(
+            item["submission_id"] == receipt["submission_id"]
+            for item in marker.get("submissions", [])
         )
-        if retry and not valid:
-            return
-        if not marker or not valid:
+        if not ours and not submitted:
             raise HTTPException(
-                status_code=409, detail="Issue scope or signed marker changed."
+                status_code=409, detail="Submission ownership fence lost."
             )
-        if not retry:
-            require_lease_ownership(issue=issue, lease=lease)
-            ours = any(
-                item["lease_id"] == lease["lease_id"] for item in marker["leases"]
-            )
-            submitted = any(
-                item["submission_id"] == receipt["submission_id"]
-                for item in marker.get("submissions", [])
-            )
-            if not ours and not submitted:
-                raise HTTPException(
-                    status_code=409, detail="Submission ownership fence lost."
-                )
-            if ours:
-                await _revalidate_cached_reuse(http=http, lease=lease, receipt=receipt)
-                await mutex.assert_owned()
-                submission: markers.Submission = {
-                    "submission_id": receipt["submission_id"],
-                    "language": lease["language"],
-                    "manifest_path": receipt["manifest_path"],
-                    "submitted_at": datetime.now(tz=UTC)
-                    .isoformat(timespec="milliseconds")
-                    .replace("+00:00", "Z"),
-                    "verified_contributor": lease["contributor"],
-                    "result_count": len(receipt["entries"])
-                    + len(receipt.get("reused_results", [])),
-                    "contributors": list(
-                        dict.fromkeys(
-                            [
-                                lease["contributor"],
-                                *[
-                                    t.cast(str, item["verified_contributor"])
-                                    for item in receipt.get("reused_results", [])
-                                ],
-                            ]
-                        )
-                    ),
-                    "status": "submitted",
-                    "ownership_mode": lease.get("ownership_mode", "assignee"),
-                }
-                signed = markers.sign_volunteer_marker(
-                    issue_number=issue["number"],
-                    marker={
-                        **marker,
-                        "submission": "submitted",
-                        "leases": [
-                            item
-                            for item in marker["leases"]
-                            if item["lease_id"] != lease["lease_id"]
-                        ],
-                        "submissions": [*marker.get("submissions", []), submission],
-                    },
-                )
-                _require_unexpired(lease=lease)
-                await mutex.assert_owned()
-                await github.patch_issue(
-                    number=issue["number"],
-                    body=markers.replace_volunteer_marker(
-                        body=issue["body"] or "", marker=signed
-                    ),
-                )
-                issue = await github.get_issue(number=issue["number"])
-                marker = markers.parse_volunteer_marker(body=issue["body"])
-                if (
-                    not marker
-                    or not markers.verify_volunteer_marker(
-                        issue_number=issue["number"], marker=marker
+        if ours:
+            await _revalidate_cached_reuse(http=http, lease=lease, receipt=receipt)
+            await mutex.assert_owned()
+            submission: markers.Submission = {
+                "submission_id": receipt["submission_id"],
+                "language": lease["language"],
+                "manifest_path": receipt["manifest_path"],
+                "submitted_at": datetime.now(tz=UTC)
+                .isoformat(timespec="milliseconds")
+                .replace("+00:00", "Z"),
+                "verified_contributor": lease["contributor"],
+                "result_count": len(receipt["entries"])
+                + len(receipt.get("reused_results", [])),
+                "contributors": list(
+                    dict.fromkeys(
+                        [
+                            lease["contributor"],
+                            *[
+                                t.cast(str, item["verified_contributor"])
+                                for item in receipt.get("reused_results", [])
+                            ],
+                        ]
                     )
-                    or not any(
-                        item["submission_id"] == receipt["submission_id"]
-                        for item in marker.get("submissions", [])
-                    )
-                ):
-                    raise HTTPException(
-                        status_code=409, detail="GitHub submission fence lost."
-                    )
-            if lease.get("ownership_mode") != "public" and not has_issue_assignee(
-                issue=await github.get_issue(number=lease["issue_number"]),
-                login=lease["contributor"],
-            ):
-                raise HTTPException(
-                    status_code=409, detail="GitHub assignment fence lost."
-                )
-            receipt["status"] = "ready"
-            await redis.set(
-                name=f"euroeval:worker:finalisation:{lease['lease_id']}",
-                value=_json(value=receipt),
-                ex=_RETENTION,
+                ),
+                "status": "submitted",
+                "ownership_mode": lease.get("ownership_mode", "assignee"),
+            }
+            signed = markers.sign_volunteer_marker(
+                issue_number=issue["number"],
+                marker={
+                    **marker,
+                    "submission": "submitted",
+                    "leases": [
+                        item
+                        for item in marker["leases"]
+                        if item["lease_id"] != lease["lease_id"]
+                    ],
+                    "submissions": [*marker.get("submissions", []), submission],
+                },
             )
-            await state.delete_lease(redis=redis, lease=lease)
+            _require_unexpired(lease=lease)
+            await mutex.assert_owned()
+            await github.patch_issue(
+                number=issue["number"],
+                body=markers.replace_volunteer_marker(
+                    body=issue["body"] or "", marker=signed
+                ),
+            )
             issue = await github.get_issue(number=issue["number"])
             marker = markers.parse_volunteer_marker(body=issue["body"])
             if (
@@ -487,39 +526,65 @@ async def _finish_review(
                 or not markers.verify_volunteer_marker(
                     issue_number=issue["number"], marker=marker
                 )
-                or markers.extract_model_id(title=issue["title"], body=issue["body"])
-                != lease["model_id"]
-                or lease["language"]
-                not in markers.selected_languages(body=issue["body"])
+                or not any(
+                    item["submission_id"] == receipt["submission_id"]
+                    for item in marker.get("submissions", [])
+                )
             ):
                 raise HTTPException(
-                    status_code=409,
-                    detail="Issue scope changed before review reconciliation.",
+                    status_code=409, detail="GitHub submission fence lost."
                 )
+        if lease.get("ownership_mode") != "public" and not has_issue_assignee(
+            issue=await github.get_issue(number=lease["issue_number"]),
+            login=lease["contributor"],
+        ):
+            raise HTTPException(status_code=409, detail="GitHub assignment fence lost.")
+        receipt["status"] = "ready"
         await mutex.assert_owned()
-        label = os.getenv("COMMUNITY_REVIEW_LABEL") or "community-review-ready"
-        complete = markers.is_ready_for_review(
-            marker=marker, selected=markers.selected_languages(body=issue["body"])
+        await redis.set(
+            name=f"euroeval:worker:finalisation:{lease['lease_id']}",
+            value=_json(value=receipt),
+            ex=_RETENTION,
         )
-        labelled = any(item.get("name") == label for item in issue.get("labels", []))
-        if complete and not labelled:
-            await github.add_issue_label(number=issue["number"], label=label)
-        if not complete and labelled:
-            await github.remove_issue_label(number=issue["number"], label=label)
-        if lease.get("ownership_mode") == "public":
-            fresh = await github.get_issue(number=issue["number"])
-            current = markers.parse_volunteer_marker(body=fresh["body"])
-            if current and markers.verify_volunteer_marker(
-                issue_number=fresh["number"], marker=current
-            ):
-                await github.reconcile_public_assignments(
-                    redis=redis,
-                    issue=fresh,
-                    marker=current,
-                    assert_owned=mutex.assert_owned,
-                )
-    finally:
-        await mutex.release()
+        await mutex.assert_owned()
+        await state.delete_lease(redis=redis, lease=lease)
+        issue = await github.get_issue(number=issue["number"])
+        marker = markers.parse_volunteer_marker(body=issue["body"])
+        if (
+            not marker
+            or not markers.verify_volunteer_marker(
+                issue_number=issue["number"], marker=marker
+            )
+            or markers.extract_model_id(title=issue["title"], body=issue["body"])
+            != lease["model_id"]
+            or lease["language"] not in markers.selected_languages(body=issue["body"])
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Issue scope changed before review reconciliation.",
+            )
+    await mutex.assert_owned()
+    label = os.getenv("COMMUNITY_REVIEW_LABEL") or "community-review-ready"
+    complete = markers.is_ready_for_review(
+        marker=marker, selected=markers.selected_languages(body=issue["body"])
+    )
+    labelled = any(item.get("name") == label for item in issue.get("labels", []))
+    if complete and not labelled:
+        await github.add_issue_label(number=issue["number"], label=label)
+    if not complete and labelled:
+        await github.remove_issue_label(number=issue["number"], label=label)
+    if lease.get("ownership_mode") == "public":
+        fresh = await github.get_issue(number=issue["number"])
+        current = markers.parse_volunteer_marker(body=fresh["body"])
+        if current and markers.verify_volunteer_marker(
+            issue_number=fresh["number"], marker=current
+        ):
+            await github.reconcile_public_assignments(
+                redis=redis,
+                issue=fresh,
+                marker=current,
+                assert_owned=mutex.assert_owned,
+            )
 
 
 def _json(value: object) -> str:
@@ -569,11 +634,16 @@ async def _revalidate_cached_reuse(
     produced = {
         _json(value=json.loads(entry["identity"])[1:]) for entry in receipt["entries"]
     }
-    missing = set(plan) - produced
+    invalid = {
+        item["identity_suffix"] for item in receipt.get("invalid_benchmarks", [])
+    }
+    missing = set(plan) - produced - invalid
     if not missing:
         return
     coverage = await read_coverage(
-        http=http, model_id=lease["model_id"], identity_suffixes=plan
+        http=http,
+        model_id=lease["model_id"],
+        identity_suffixes=sorted(set(plan) - invalid),
     )
     verified = {
         (
@@ -602,8 +672,45 @@ async def _revalidate_cached_reuse(
         )
 
 
+def _invalid_benchmarks(value: object) -> list[dict[str, str]]:
+    """Decode distinct ordinary failure claims in deterministic identity order.
+
+    Args:
+        value: Optional finalisation field or previously frozen outcomes.
+
+    Returns:
+        Validated serialisable failure claims.
+
+    Raises:
+        HTTPException: If claims are malformed, duplicated or refer to canaries.
+    """
+    if not isinstance(value, list):
+        raise HTTPException(422, "invalid_benchmarks must be a list.")
+    try:
+        outcomes = [invalid_benchmark_outcome_from_dict(value=item) for item in value]
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    suffixes = [item.identity_suffix for item in outcomes]
+    if len(set(suffixes)) != len(suffixes) or any(
+        str(json.loads(suffix)[0]).startswith(CANARY_RESULT_DATASET)
+        for suffix in suffixes
+    ):
+        raise HTTPException(
+            422, "Invalid benchmark identities are duplicated or canaries."
+        )
+    return [
+        item.to_dict()
+        for item in sorted(outcomes, key=lambda item: item.identity_suffix)
+    ]
+
+
 async def _validate_applicable_scope(
-    *, request: Request, lease: Lease, entries: list[ResultEntry], applicable: list[str]
+    *,
+    request: Request,
+    lease: Lease,
+    entries: list[ResultEntry],
+    applicable: list[str],
+    invalid_benchmarks: list[dict[str, str]],
 ) -> tuple[list[str], list[dict[str, object]]]:
     """Validate complete ordinary coverage and the current submission's canary.
 
@@ -612,6 +719,7 @@ async def _validate_applicable_scope(
         lease: Producing lease.
         entries: Newly produced exact result references.
         applicable: Selected full ordinary plan.
+        invalid_benchmarks: Explicit failure claims, never reusable evidence.
 
     Returns:
         Complete ordinary plan and reused staged references with original provenance.
@@ -621,11 +729,9 @@ async def _validate_applicable_scope(
     """
     if applicable != lease.get("applicable_identity_suffixes") or not applicable:
         raise HTTPException(426, detail={"code": "worker_update_required"})
-    coverage = await read_coverage(
-        http=get_http(request=request),
-        model_id=lease["model_id"],
-        identity_suffixes=applicable,
-    )
+    invalid = {item["identity_suffix"] for item in invalid_benchmarks}
+    if not invalid <= set(applicable):
+        raise HTTPException(422, "Invalid benchmark is outside the applicable plan.")
     actual = set()
     for entry in entries:
         parts = _parts(value=entry["identity"], width=4)
@@ -635,9 +741,30 @@ async def _validate_applicable_scope(
             actual.add(_json(value=parts[1:]))
     if not actual <= set(applicable):
         raise HTTPException(422, "Uploaded work is outside the applicable plan.")
-    missing = set(applicable) - actual
+    if actual & invalid:
+        raise HTTPException(422, "Scored and invalid benchmark identities overlap.")
+    reusable_plan = sorted(set(applicable) - invalid)
+    coverage = (
+        await read_coverage(
+            http=get_http(request=request),
+            model_id=lease["model_id"],
+            identity_suffixes=reusable_plan,
+        )
+        if reusable_plan
+        else {"covered_identity_suffixes": [], "covered_records": []}
+    )
+    missing = set(applicable) - actual - invalid
     if not missing <= set(coverage["covered_identity_suffixes"]):
         raise HTTPException(409, "Reusable coverage changed; required work remains.")
+    try:
+        validate_plan_accounting(
+            plan=applicable,
+            scored=list(actual),
+            reused=list(missing),
+            invalid=list(invalid),
+        )
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     synthetic = [
         *entries,
         *(
@@ -646,7 +773,7 @@ async def _validate_applicable_scope(
                 "digest": "covered",
                 "path": "covered",
             }
-            for suffix in missing
+            for suffix in missing | invalid
         ),
     ]
     reusable = {}
@@ -656,6 +783,8 @@ async def _validate_applicable_scope(
             reusable.setdefault(suffix, record)
     reused = list(reusable.values())
     if not actual and not reused:
+        if invalid:
+            raise HTTPException(409, "An ordinary scored result is required.")
         raise HTTPException(
             409,
             detail={

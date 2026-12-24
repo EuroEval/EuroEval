@@ -5,11 +5,12 @@ project environment variables or provide GitHub, Hugging Face, or Upstash creden
 EuroEval maintainers should use the [volunteer worker operations
 guide](VOLUNTEER_WORKER_OPERATIONS.md) instead.
 
-A worker claims one compatible model/language evaluation at a time, downloads the pinned
-model and datasets, and uploads records to private staging. The broker skips results
-already covered by the same model revision at the requested or a newer EuroEval version.
-The worker evaluates only the missing official datasets. It does not publish results
-directly to the public leaderboard.
+A worker claims one compatible model/language evaluation at a time, downloads the
+model and datasets, and uploads records to private staging. The broker skips existing
+results for matching result identities, regardless of EuroEval version or movement of
+the model's `main` branch. Historical results without revision metadata can be reused.
+The worker evaluates only missing official result identities. It does not publish
+results directly to the public leaderboard.
 
 ## Contributor quick start
 
@@ -221,14 +222,18 @@ attests which worker image they use.
    can participate without repository or organisation membership.
 2. It reports NVIDIA hardware and asks for a compatible queued model/language.
 3. The broker anonymously verifies that the queued Hugging Face model is public,
-   ungated, pinned to an immutable revision, safetensors-only, free of repository Python
+   ungated, safetensors-only, free of repository Python
    and remote-code configuration, within the reported disk/GPU limits, and exposes one
    supported EuroEval capability (`encoder` or `generative`).
-4. The broker checks canonical results for the exact model revision and EuroEval
-   version, then leases only missing official result identities. Older results without a
-   verifiable revision are not reused. The worker independently refetches the pinned
-   model metadata and capability, then evaluates its assigned datasets with remote code
-   disabled and safetensors required.
+4. The worker registers its runtime-derived result identities. The broker checks
+   canonical coverage, without requiring matching EuroEval versions or matching
+   revision metadata for `main` model identities, and the worker evaluates only missing
+   identities. Historical results without revision metadata can be reused. Explicit
+   non-main revisions use distinct `@revision` model identities in general benchmark
+   storage; the public volunteer queue currently selects `main` and does not accept
+   pinned requests. The worker independently refetches model metadata and capability,
+   then evaluates its assigned datasets with remote code disabled and safetensors
+   required.
 5. Each record is uploaded idempotently to private Hugging Face staging.
 6. For a lease that requires contamination collection, the worker explicitly runs the
    `contamination-detection` task alongside the normal official tasks. Generative models

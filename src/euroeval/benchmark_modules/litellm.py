@@ -168,6 +168,7 @@ MODEL_MAX_LENGTH_MAPPING = {
     (
         ANTHROPIC_PREFIX + r"claude-(?:(?:opus|sonnet|haiku)-5-5|(?:fable|mythos)-5-2)"
     ): 1_000_000,
+    ANTHROPIC_PREFIX + r"claude-opus-5-6": 1_000_000,
     ANTHROPIC_PREFIX + r"claude-opus-4-8": 1_000_000,
     ANTHROPIC_PREFIX + r"claude-sonnet-4-6": 1_000_000,
     ANTHROPIC_PREFIX + r"claude-haiku-4-5": 200_000,
@@ -278,6 +279,7 @@ MODEL_RELEASE_DATE_MAPPING = {
     OPENAI_PREFIX + r"gpt-5\.5-pro": "2026-04-23",
     OPENAI_PREFIX + r"gpt-5\.6(?:-(?:sol|terra|luna))?": "2026-07-09",
     OPENAI_PREFIX + r"gpt-6-astra": "2026-09-03",
+    r"(?:openai/)?gpt-ada": "2026-12-21",
     OPENAI_PREFIX + r"gpt-6-(?:sol|luna)": "2026-09-22",
     OPENAI_PREFIX + r"gpt-6\.2-(?:sol|astra)": "2026-11-17",
     OPENAI_PREFIX + r"gpt-6\.1-sol": "2026-09-29",
@@ -309,6 +311,7 @@ MODEL_RELEASE_DATE_MAPPING = {
     ANTHROPIC_PREFIX + r"claude-sonnet-5": "2026-06-30",
     ANTHROPIC_PREFIX + r"claude-opus-5": "2026-07-24",
     (ANTHROPIC_PREFIX + r"claude-opus-5-5"): "2026-09-22",
+    ANTHROPIC_PREFIX + r"claude-opus-5-6": "2026-12-21",
     (ANTHROPIC_PREFIX + r"claude-sonnet-5-5"): "2026-09-28",
     (ANTHROPIC_PREFIX + r"claude-haiku-5-5"): "2026-10-07",
     (ANTHROPIC_PREFIX + r"claude-fable-5-2"): "2026-11-09",
@@ -360,6 +363,7 @@ MODEL_RELEASE_DATE_MAPPING = {
 
 REASONING_MODELS = [
     r"(?:openai/)?gpt-6-rosalind",
+    r"(?:openai/)?gpt-ada",
     r"alx/(?:munin-2\.0|glm-5\.3-flash)",
     r"(?:mistral/)?mistral-large(?:-4(?:-0)?)?",
     r"(?:mistral/)?mistral-small-(?:2603|latest|4-0-26-03)",
@@ -380,6 +384,7 @@ REASONING_MODELS = [
     r"deepseek/deepseek-flash.*",
     r".*gpt-oss.*",
     (ANTHROPIC_PREFIX + r"claude-(?:(?:opus|sonnet|haiku)-5-5|(?:fable|mythos)-5-2)"),
+    ANTHROPIC_PREFIX + r"claude-opus-5-6",
     r"(ordbogen/)?odin-.*",
 ]
 
@@ -849,6 +854,7 @@ class LiteLLMModel(BenchmarkModule):
                     )
                     if not isinstance(logprobs_obj, list):
                         log_once(error_msg, level=logging.WARNING)
+                        scores.append(None)
                         continue
 
                     # Some APIs have implemented the logprobs differently, being a list
@@ -861,11 +867,13 @@ class LiteLLMModel(BenchmarkModule):
                         ]
                     except ValidationError:
                         log_once(error_msg, level=logging.WARNING)
+                        scores.append(None)
                         continue
                     if not all(
                         len(item.content or []) == 1 for item in choice_logprobs_list
                     ):
                         log_once(error_msg, level=logging.WARNING)
+                        scores.append(None)
                         continue
                     logprobs_obj = ChoiceLogprobs(
                         content=[
@@ -1920,25 +1928,28 @@ class LiteLLMModel(BenchmarkModule):
                 level=logging.DEBUG,
             )
 
-            # Check if any errors are due to HTTP 429 (too many requests), in which case
-            # we reduce the number of concurrent calls
-            http_429_errors = [
+            concurrency_errors = [
                 idx
                 for idx, (_, error) in enumerate(failures)
                 if isinstance(error, RateLimitError)
+                or (
+                    isinstance(error, litellm.BadGatewayError)
+                    and "timeout" in str(error).lower()
+                )
             ]
-            if http_429_errors and self.buffer["max_concurrent_calls"] > 1:
+            if concurrency_errors and self.buffer["max_concurrent_calls"] > 1:
                 failures = [
                     failures[i]
                     for i in range(len(failures))
-                    if i not in http_429_errors
+                    if i not in concurrency_errors
                 ]
                 self.buffer["max_concurrent_calls"] = max(
                     1, self.buffer["max_concurrent_calls"] // 2
                 )
                 log(
                     f"Reducing the maximum number of concurrent calls to "
-                    f"{self.buffer['max_concurrent_calls']:,} due to rate limiting.",
+                    f"{self.buffer['max_concurrent_calls']:,} due to rate limiting "
+                    "or gateway timeouts.",
                     level=logging.DEBUG,
                 )
 

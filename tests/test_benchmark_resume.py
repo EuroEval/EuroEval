@@ -3,6 +3,7 @@
 from collections.abc import Callable, Generator, Iterable, Sequence
 from copy import copy
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import cast
 
@@ -17,6 +18,7 @@ from euroeval.data_models import (
     ResultIdentity,
 )
 from euroeval.enums import GenerativeType, ModelType, ShotMode
+from euroeval.exceptions import HuggingFaceHubDown, InvalidBenchmark, InvalidModel
 from euroeval.tasks import CONTAMINATION_DETECTION
 
 
@@ -365,6 +367,217 @@ def test_hook_errors_propagate_after_model_cleanup(
         else:
             run_benchmark(runner, dataset_config, on_result=callback)
 
+    assert models and all(model.closed for model in models)
+
+
+@pytest.mark.parametrize("raise_errors", [True, False])
+def test_hub_outage_does_not_report_invalid_outcome(
+    benchmarker: tuple[Benchmarker, list[FakeModel]],
+    dataset_config: DatasetConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    raise_errors: bool,
+) -> None:
+    """Keep exhausted infrastructure failures out of terminal invalid claims.
+
+    Args:
+        benchmarker: Runner and observable model resources.
+        dataset_config: Dataset configuration to evaluate.
+        monkeypatch: Pytest fixture replacing exhausted Hub access.
+        raise_errors: Whether exhausted benchmark failures are raised.
+    """
+    runner, models = benchmarker
+    outage = HuggingFaceHubDown()
+    invalid: list[ResultIdentity] = []
+
+    def unavailable(**kwargs: object) -> list[object]:
+        """Model a dataset provider that remains unavailable across retries.
+
+        Args:
+            **kwargs: Dataset loading settings.
+
+        """
+        raise outage
+
+    monkeypatch.setattr(benchmarker_module, "load_data", unavailable)
+    evaluate = partial(
+        runner.benchmark,
+        model="model-a",
+        dataset=[dataset_config],
+        generative_type=GenerativeType.INSTRUCTION_TUNED,
+        few_shot=ShotMode.ZERO_SHOT,
+        raise_errors=raise_errors,
+        on_invalid_benchmark=lambda identity, error: invalid.append(identity),
+    )
+    if raise_errors:
+        with pytest.raises(InvalidBenchmark) as caught:
+            evaluate()
+        assert caught.value.__cause__ is outage
+    else:
+        assert evaluate() == []
+    assert invalid == []
+    assert models and all(model.closed for model in models)
+
+
+@pytest.mark.parametrize("raise_errors", [True, False])
+def test_invalid_benchmark_callback_continues_run(
+    benchmarker: tuple[Benchmarker, list[FakeModel]],
+    dataset_config: DatasetConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    raise_errors: bool,
+) -> None:
+    """Continue after both raised and returned invalid benchmark outcomes.
+
+    Args:
+        benchmarker: Benchmark fixture.
+        dataset_config: Dataset configuration used to create distinct datasets.
+        monkeypatch: Pytest fixture replacing dataset loading.
+        raise_errors: Whether ordinary benchmark failures are raised.
+    """
+    instance, models = benchmarker
+    datasets = [copy(dataset_config) for _ in range(3)]
+    for index, config in enumerate(datasets):
+        config.name = f"dataset-{index}"
+    seen: list[str] = []
+
+    def load_dataset(**kwargs: object) -> list[object]:
+        """Load supported datasets and reject an unsupported configuration.
+
+        Args:
+            **kwargs: Dataset loading settings.
+
+        Returns:
+            Empty datasets for the lightweight generation adapter.
+
+        Raises:
+            InvalidBenchmark: When the dataset configuration is unsupported.
+        """
+        config = cast(DatasetConfig, kwargs["dataset_config"])
+        seen.append(config.name)
+        if config.name == "dataset-1":
+            raise InvalidBenchmark("not supported")
+        return []
+
+    monkeypatch.setattr(benchmarker_module, "load_data", load_dataset)
+    invalid: list[ResultIdentity] = []
+    results = instance.benchmark(
+        model="model-a",
+        dataset=datasets,
+        generative_type=GenerativeType.INSTRUCTION_TUNED,
+        few_shot=ShotMode.ZERO_SHOT,
+        raise_errors=raise_errors,
+        on_invalid_benchmark=lambda identity, error: invalid.append(identity),
+    )
+
+    assert seen == ["dataset-0", "dataset-1", "dataset-2"]
+    assert [result.dataset for result in results] == ["dataset-0", "dataset-2"]
+    assert [identity.dataset for identity in invalid] == ["dataset-1"]
+    assert models and all(model.closed for model in models)
+
+
+@pytest.mark.parametrize("raise_errors", [True, False])
+@pytest.mark.parametrize("error_type", [RuntimeError, InvalidBenchmark, InvalidModel])
+def test_invalid_hook_errors_propagate_after_cleanup(
+    benchmarker: tuple[Benchmarker, list[FakeModel]],
+    dataset_config: DatasetConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    raise_errors: bool,
+    error_type: type[Exception],
+) -> None:
+    """Do not reinterpret terminal-hook failures as further invalid claims.
+
+    Args:
+        benchmarker: Runner and observable model resources.
+        dataset_config: Dataset configuration to evaluate.
+        monkeypatch: Pytest fixture replacing dataset loading.
+        raise_errors: Whether ordinary benchmark failures are raised.
+        error_type: Failure raised by the terminal hook.
+    """
+    runner, models = benchmarker
+    calls: list[ResultIdentity] = []
+    failure = error_type("hook failed")
+
+    def unsupported(**kwargs: object) -> list[object]:
+        """Reject an unsupported dataset configuration.
+
+        Args:
+            **kwargs: Dataset loading settings.
+
+        Raises:
+            InvalidBenchmark: The dataset cannot be evaluated.
+        """
+        raise InvalidBenchmark("not supported")
+
+    def fail(identity: ResultIdentity, error: InvalidBenchmark) -> None:
+        """Record the terminal claim and fail its delivery.
+
+        Args:
+            identity: Evaluation identity being reported.
+            error: Unsupported evaluation error.
+
+        """
+        calls.append(identity)
+        raise failure
+
+    monkeypatch.setattr(benchmarker_module, "load_data", unsupported)
+    with pytest.raises(error_type) as caught:
+        runner.benchmark(
+            model="model-a",
+            dataset=[dataset_config],
+            generative_type=GenerativeType.INSTRUCTION_TUNED,
+            few_shot=ShotMode.ZERO_SHOT,
+            raise_errors=raise_errors,
+            on_invalid_benchmark=fail,
+        )
+    assert caught.value is failure
+    assert len(calls) == 1
+    assert models and all(model.closed for model in models)
+
+
+@pytest.mark.parametrize("raise_errors", [True, False])
+def test_invalid_model_is_not_reported_as_invalid_benchmark(
+    benchmarker: tuple[Benchmarker, list[FakeModel]],
+    dataset_config: DatasetConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    raise_errors: bool,
+) -> None:
+    """Model-wide failures must not become dataset-specific terminal claims.
+
+    Args:
+        benchmarker: Runner and observable model resources.
+        dataset_config: Dataset configuration to evaluate.
+        monkeypatch: Pytest fixture replacing generation.
+        raise_errors: Whether model failures are raised.
+    """
+    runner, models = benchmarker
+    invalid: list[ResultIdentity] = []
+
+    def invalid_model(**kwargs: object) -> list[object]:
+        """Reject generation with an invalid model.
+
+        Args:
+            **kwargs: Generation settings.
+
+        Raises:
+            InvalidModel: The model cannot generate.
+        """
+        raise InvalidModel("model unavailable")
+
+    monkeypatch.setattr(benchmarker_module, "generate", invalid_model)
+    evaluate = partial(
+        runner.benchmark,
+        model="model-a",
+        dataset=[dataset_config],
+        generative_type=GenerativeType.INSTRUCTION_TUNED,
+        few_shot=ShotMode.ZERO_SHOT,
+        raise_errors=raise_errors,
+        on_invalid_benchmark=lambda identity, error: invalid.append(identity),
+    )
+    if raise_errors:
+        with pytest.raises(InvalidModel):
+            evaluate()
+    else:
+        assert evaluate() == []
+    assert invalid == []
     assert models and all(model.closed for model in models)
 
 

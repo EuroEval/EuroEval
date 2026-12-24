@@ -1223,6 +1223,73 @@ You can evaluate this dataset directly as follows:
 euroeval --model <model-id> --dataset schibsted-sv
 ```
 
+### Unofficial: Riksdagen Summarisation
+
+This dataset was published
+[here](https://huggingface.co/datasets/naiss-se/riksdagen-summ-sv) and consists of
+public-domain (CC0 / 9 § Swedish Copyright Act) Swedish parliamentary committee reports
+(`bet`) and government bills (`prop`) paired with their official human-written Swedish
+summaries (*Sammanfattning*) from the [Sveriges Riksdag Open Data API](https://data.riksdagen.se).
+
+The dataset has 1,024 / 256 / 2,048 samples for training, validation, and testing,
+respectively, temporally stratified by parliamentary session so older sessions
+(`2014/15`–`2018/19`) populate `train`, `2019/20`–`2020/21` populate `val`, and the
+newest sessions (`2021/22`–`2025/26`) populate `test`.
+
+Here are a few examples from the training split:
+
+```json
+{
+  "text": "I detta betänkande behandlar utskottet regeringens proposition 2017/18:15 Ändringar i konkurrenslagen. Inga motioner har väckts med anledning av propositionen. Den 30 april 2015 beslutade regeringen om att överväga en utökad beslutanderätt för Konkurrensverket i fråga om konkurrensskadeavgifter och företagskoncentrationer (dir. 2015:48). Utredningen redovisade i juni 2016 sitt uppdrag genom betänkandet En utökad beslutanderätt för Konkurrensverket (SOU 2016:49). Riksdagen antar regeringens förslag till lag om ändring i konkurrenslagen (2008:579) och lag om upphävande av lagen (2008:585) om gruppundantag för vissa konkurrensbegränsande avtal inom försäkringssektorn.",
+  "target_text": "I dag är det Patent- och marknadsdomstolen som är första instans att fatta beslut i frågor om företagskoncentrationer. Nu ska det i stället vara Konkurrensverket som tar besluten. På så vis kan domstolarna fokusera på enbart dömande uppgifter. Konkurrensverkets beslut ska kunna överklagas till domstolen. Regeringen vill också upphäva lagen om gruppundantag för vissa konkurrensbegränsande avtal inom försäkringssektorn. Syftet är att Sveriges konkurrensregler ska likställas med EU:s.\nRiksdagen sa ja till regeringens förslag och att lagändringarna börjar gälla den 1 januari 2018."
+}
+```
+
+```json
+{
+  "text": "Utskottets förslag till riksdagsbeslut: Nya regler för europeiska småmål. Riksdagen antar regeringens förslag till lag om ändring i lagen (2008:879) om europeiskt betalningsföreläggande och lag om ändring i lagen (2008:1038) om europeiskt småmålsförfarande. Den 16 december 2015 antogs Europaparlamentets och rådets förordning (EU) 2015/2421 om ändring av förordning (EG) nr 861/2007 om inrättande av ett europeiskt småmålsförfarande. I propositionen konstaterar regeringen att huvudsyftet med den reviderade förordningen är att det ska bli enklare för konsumenter och små och medelstora företag att använda sig av det europeiska småmålsförfarandet. Genom den reviderade förordningen höjs värdegränsen till att omfatta mål där värdet inte överstiger 5 000 euro.",
+  "target_text": "Inom EU finns ett särskilt tillvägagångssätt för tvistemål som gäller ett mindre värde, det europeiska småmålsförfarandet. Syftet med det här förfarandet är att förenkla och skynda på mindre tvister som är gränsöverskridande. EU-reglerna om detta har nu gjorts om för att förfarandet ska bli snabbare och enklare att använda för konsumenter och företag. Bland annat har värdegränsen för målen höjts från 2 000 euro till 5 000 euro. Regeringen har föreslagit nya regler för att anpassa svensk lag till de här ändringarna. Riksdagen sa ja till regeringens förslag. Reglerna börjar gälla den 14 juli 2017."
+}
+```
+
+```json
+{
+  "text": "Utskottets förslag till riksdagsbeslut: Riksdagen avslår motionerna från allmänna motionstiden 2018 om ersättningsrätt och insolvensrätt, bland annat avseende distansutmätning, avlägsnande av otillåtna bosättningar, skuldsanering och budget- och skuldrådgivning, företagsrekonstruktion och skärpt kontroll vid konkursansökan, med hänvisning till pågående arbete inom dessa områden.",
+  "target_text": "Riksdagen sa nej till motioner från allmänna motionstiden 2018 om ersättningsrätt och insolvensrätt. Anledningen är bland annat att det redan pågår arbete inom flera av de områden som motionerna handlar om.\nMotionerna handlar bland annat om distansutmätning, avlägsnande av otillåtna bosättningar, skuldsanering och budget- och skuldrådgivning, företagsrekonstruktion och skärpt kontroll vid konkursansökan."
+}
+```
+
+When evaluating generative models, we use the following setup (see the
+[methodology](/methodology) for more information on how these are used):
+
+- Number of few-shot examples: 1
+- Prefix prompt:
+
+  ```text
+  Nedan följer artiklar med tillhörande sammanfattningar.
+  ```
+
+- Base prompt template:
+
+  ```text
+  Artikel: {text}
+  Sammanfattning: {target_text}
+  ```
+
+- Instruction-tuned prompt template:
+
+  ```text
+  Artikel: {text}
+
+  Skriv en sammanfattning av artikeln ovan.
+  ```
+
+You can evaluate this dataset directly as follows:
+
+```bash
+euroeval --model <model-id> --dataset riksdagen-summ-sv
+```
+
 ### Unofficial: SVD SEO Title
 
 This dataset was published

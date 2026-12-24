@@ -1,18 +1,21 @@
 """Functions related to the finetuning of models."""
 
 import collections.abc as c
+import json
 import logging
+import os
 import sys
 import typing as t
 from functools import partial
 
 import torch
+from accelerate.state import AcceleratorState
 from transformers.trainer_callback import (
     EarlyStoppingCallback,
     PrinterCallback,
     ProgressCallback,
 )
-from transformers.trainer_utils import IntervalStrategy
+from transformers.trainer_utils import IntervalStrategy, SaveStrategy
 from transformers.training_args import OptimizerNames, TrainingArguments
 
 from .callbacks import NeverLeaveProgressCallback
@@ -219,8 +222,20 @@ def finetune_single_iteration(
             dtype_override=dtype_override,
         )
 
+    pytorch_module = model.get_pytorch_module()
+    if getattr(pytorch_module, "supports_gradient_checkpointing", False):
+        training_args.gradient_checkpointing = True
+        checkpointing_kwargs = training_args.gradient_checkpointing_kwargs
+        if isinstance(checkpointing_kwargs, str):
+            checkpointing_kwargs = json.loads(checkpointing_kwargs)
+        training_args.gradient_checkpointing_kwargs = {
+            "use_reentrant": False,
+            "preserve_rng_state": True,
+            **(checkpointing_kwargs or {}),
+        }
+
     trainer = model.trainer_class(
-        model=model.get_pytorch_module(),
+        model=pytorch_module,
         processing_class=model.get_tokeniser(),
         args=training_args,
         train_dataset=dataset["train"],
@@ -325,12 +340,20 @@ def get_training_args(
 
     max_steps = 1 if hasattr(sys, "_called_from_test") else 10_000
     warmup_steps = max(1, max_steps // 100)
+    optim = (
+        OptimizerNames.ADAMW_TORCH_FUSED
+        if benchmark_config.device.type in {"mps", "cuda"}
+        else OptimizerNames.ADAMW_TORCH
+    )
+
+    save_only_model = _can_save_only_model()
 
     training_args = TrainingArguments(
         output_dir=model_config.model_cache_dir,
         eval_strategy=IntervalStrategy.STEPS,
         logging_strategy=logging_strategy,
-        save_strategy=IntervalStrategy.STEPS,
+        save_strategy=SaveStrategy.BEST,
+        save_only_model=save_only_model,
         eval_steps=30,
         logging_steps=30,
         save_steps=30,
@@ -341,7 +364,7 @@ def get_training_args(
         per_device_train_batch_size=batch_size,
         per_device_eval_batch_size=batch_size,
         eval_accumulation_steps=32,
-        optim=OptimizerNames.ADAMW_TORCH,
+        optim=optim,
         learning_rate=2e-5,
         warmup_steps=warmup_steps,
         gradient_accumulation_steps=32 // batch_size,
@@ -351,13 +374,55 @@ def get_training_args(
         bf16=dtype == DataType.BF16,
         disable_tqdm=not benchmark_config.progress_bar,
         ddp_find_unused_parameters=False,
+        logging_nan_inf_filter=False,
     )
+    if not _can_save_only_model(training_args=training_args):
+        training_args.save_only_model = False
 
     # TEMP: Use only 1 GPU for now for finetuning
     if benchmark_config.device == torch.device("cuda"):
         training_args._n_gpu = 1
 
     return training_args
+
+
+def _can_save_only_model(training_args: "TrainingArguments | None" = None) -> bool:
+    """Return whether `save_only_model=True` is safe with `load_best_model_at_end`.
+
+    Hugging Face `Trainer` rejects `save_only_model=True` together with
+    `load_best_model_at_end=True` whenever FSDP or DeepSpeed is active.
+
+    Args:
+        training_args (optional):
+            A constructed `TrainingArguments` instance whose resolved FSDP and
+            DeepSpeed plugins should be checked. Defaults to None.
+
+    Returns:
+        False when FSDP or DeepSpeed is configured via `training_args`, Accelerate
+        environment variables, or initialized Accelerate state, otherwise True.
+    """
+    if training_args is not None and (
+        getattr(training_args, "deepspeed_plugin", None) is not None
+        or bool(getattr(training_args, "fsdp_plugin_args", None))
+        or bool(getattr(training_args, "fsdp", None))
+        or bool(getattr(training_args, "deepspeed", None))
+    ):
+        return False
+    truthy_values = {"1", "true", "t", "yes", "y", "on"}
+    if (
+        os.environ.get("ACCELERATE_USE_FSDP", "false").strip().lower() in truthy_values
+        or os.environ.get("ACCELERATE_USE_DEEPSPEED", "false").strip().lower()
+        in truthy_values
+    ):
+        return False
+    shared_state = AcceleratorState._shared_state
+    if (
+        shared_state.get("fsdp_plugin") is not None
+        or shared_state.get("deepspeed_plugin") is not None
+        or shared_state.get("deepspeed_plugins") is not None
+    ):
+        return False
+    return True
 
 
 def remove_extra_tensors_from_logits(

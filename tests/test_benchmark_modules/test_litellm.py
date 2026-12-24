@@ -1,5 +1,6 @@
 """Unit tests for the `litellm` module."""
 
+import asyncio
 import copy
 import dataclasses
 import json
@@ -10,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from datasets import Dataset, DatasetDict
-from litellm.exceptions import BadRequestError, UnsupportedParamsError
+from litellm.exceptions import BadGatewayError, BadRequestError, UnsupportedParamsError
 from litellm.llms.deepseek.chat.transformation import DeepSeekChatConfig
 from litellm.types.utils import (
     Choices,
@@ -604,30 +605,6 @@ class TestParameterErrorHandling:
         assert result == ({}, 0, ParameterAdjustment.NO_MAX_TOKENS)
 
 
-def _make_response(content: str = "positive") -> MagicMock:
-    """Build a fake successful LiteLLM `ModelResponse`.
-
-    The message mimics a non-reasoning model; tests that need reasoning
-    behaviour opt in by setting `reasoning_content` explicitly.
-
-    Args:
-        content (optional):
-            The text content of the response message.
-
-    Returns:
-        A mock response object shaped like a LiteLLM `ModelResponse`.
-    """
-    response = MagicMock()
-    choice = MagicMock(spec=Choices)
-    message = MagicMock()
-    message.content = content
-    message.reasoning_content = None
-    choice.message = message
-    choice.logprobs = None
-    response.choices = [choice]
-    return response
-
-
 def test_api_context_length_override_takes_precedence(
     dataset_config: DatasetConfig, benchmark_config: BenchmarkConfig
 ) -> None:
@@ -767,6 +744,7 @@ def test_deepseek_provider_prefix_is_preserved_for_custom_api(
         ("alx/munin-2.0", 131_072, 120_000_000_000),
         ("alx/glm-5.3-flash", -1, 320_000_000_000),
         ("openai/gpt-6-rosalind", -1, -1),
+        ("openai/gpt-ada", -1, -1),
         ("gemini-4-argon", 1_048_576, -1),
         ("gemini/gemini-4-carbon", 1_048_576, -1),
         ("gemini-4-hydrogen", 1_048_576, -1),
@@ -822,6 +800,186 @@ def test_frontier_api_model_metadata(
     assert model.generative_type == GenerativeType.REASONING
 
 
+@pytest.mark.parametrize("message", ["upstream timeout", "TIMEOUT while connecting"])
+def test_gateway_timeout_reduces_peak_transport_concurrency(
+    model_config: ModelConfig,
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+    message: str,
+) -> None:
+    """Gateway timeouts retry with fewer simultaneous transport requests.
+
+    Args:
+        model_config: The model configuration fixture.
+        dataset_config: The dataset configuration fixture.
+        benchmark_config: The benchmark configuration fixture.
+        message: The gateway error message to exercise.
+    """
+    model = LiteLLMModel(
+        model_config=dataclasses.replace(model_config, model_id="openai/gpt-4o"),
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+        log_metadata=False,
+    )
+    model.buffer["max_concurrent_calls"] = 4
+    model.generation_kwargs = {"temperature": 0.0}
+    active = 0
+    peak = 0
+    calls = 0
+
+    async def fake_acompletion(**kwargs: object) -> ModelResponse:
+        """Track transport concurrency and fail the first group with a gateway timeout.
+
+        Args:
+            kwargs: Completion request arguments.
+
+        Returns:
+            A successful response after retry.
+
+        Raises:
+            BadGatewayError: The simulated timeout for initial requests.
+        """
+        nonlocal active, peak, calls
+        active += 1
+        try:
+            calls += 1
+            if calls <= 8:
+                raise BadGatewayError(
+                    message=message, model="openai/gpt-4o", llm_provider="openai"
+                )
+            peak = max(peak, active)
+            await asyncio.sleep(0)
+            return _make_response()
+        finally:
+            active -= 1
+
+    with patch(
+        target="euroeval.benchmark_modules.litellm.Router.acompletion",
+        new=AsyncMock(side_effect=fake_acompletion),
+    ):
+        output = model.generate(
+            inputs={"messages": [[{"role": "user", "content": "hi"}] for _ in range(8)]}
+        )
+
+    assert len(output.sequences) == 8
+    assert peak == 2
+
+
+def _make_response(content: str = "positive") -> MagicMock:
+    """Build a fake successful LiteLLM `ModelResponse`.
+
+    The message mimics a non-reasoning model; tests that need reasoning
+    behaviour opt in by setting `reasoning_content` explicitly.
+
+    Args:
+        content (optional):
+            The text content of the response message.
+
+    Returns:
+        A mock response object shaped like a LiteLLM `ModelResponse`.
+    """
+    response = MagicMock()
+    choice = MagicMock(spec=Choices)
+    message = MagicMock()
+    message.content = content
+    message.reasoning_content = None
+    choice.message = message
+    choice.logprobs = None
+    response.choices = [choice]
+    return response
+
+
+@pytest.mark.parametrize(
+    "malformed_logprobs",
+    [
+        {"token": "negative", "logprob": -0.1},
+        [{"content": [{"token": "negative"}]}],
+        [
+            {
+                "content": [
+                    {"token": "neg", "logprob": -0.1, "top_logprobs": []},
+                    {"token": "ative", "logprob": -0.2, "top_logprobs": []},
+                ]
+            }
+        ],
+    ],
+    ids=["not-a-list", "invalid-entry", "two-tokens-in-one-entry"],
+)
+def test_generate_keeps_scores_aligned_for_malformed_logprobs(
+    model_config: ModelConfig,
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+    malformed_logprobs: object,
+) -> None:
+    """A response with malformed logprobs only loses its own scores.
+
+    Args:
+        model_config:
+            The model configuration fixture.
+        dataset_config:
+            The dataset configuration fixture.
+        benchmark_config:
+            The benchmark configuration fixture.
+        malformed_logprobs:
+            Logprobs in a shape that cannot be used to determine the label.
+    """
+    valid_response = _make_response(content="positive")
+    valid_response.choices[0].logprobs = [
+        {
+            "content": [
+                {
+                    "token": "positive",
+                    "logprob": -0.5,
+                    "top_logprobs": [{"token": "positive", "logprob": -0.5}],
+                }
+            ]
+        }
+    ]
+    malformed_response = _make_response(content="negative")
+    malformed_response.choices[0].logprobs = malformed_logprobs
+    responses = {"positive": valid_response, "negative": malformed_response}
+
+    async def fake_acompletion(
+        messages: list[dict[str, str]], **kwargs: object
+    ) -> MagicMock:
+        """Return the canned response for the prompt.
+
+        Args:
+            messages:
+                The messages of the completion request.
+            kwargs:
+                The other completion request arguments.
+
+        Returns:
+            The response for the prompt.
+        """
+        return responses[messages[0]["content"]]
+
+    model = LiteLLMModel(
+        model_config=dataclasses.replace(model_config, model_id="openai/gpt-4o"),
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+        log_metadata=False,
+    )
+    model.generation_kwargs = {"temperature": 0.0}
+
+    with patch(
+        target="euroeval.benchmark_modules.litellm.Router.acompletion",
+        new=AsyncMock(side_effect=fake_acompletion),
+    ):
+        output = model.generate(
+            inputs={
+                "messages": [
+                    [{"role": "user", "content": "positive"}],
+                    [{"role": "user", "content": "negative"}],
+                ]
+            }
+        )
+
+    assert output.sequences == ["positive", "negative"]
+    assert output.scores == [[[("positive", -0.5)]], []]
+
+
 @pytest.mark.parametrize(
     ("model_id", "expected"),
     [
@@ -866,6 +1024,8 @@ def test_frontier_api_model_metadata(
         ("mistral/zai-glm-5-3", "2026-09-28"),
         ("mistral/zai-glm-5-3-flash", "2026-10-22"),
         ("gpt-6.2-astra", "2026-11-17"),
+        ("gpt-ada", "2026-12-21"),
+        ("openai/gpt-ada", "2026-12-21"),
         ("openai/gpt-6.2-beta", None),
         ("deepseek-v4-pro", None),
         ("openai/gpt-6-luna", "2026-09-22"),
@@ -929,6 +1089,54 @@ def test_manual_api_release_date_overrides_embedded_date() -> None:
         clear=True,
     ):
         assert get_api_model_release_date("provider/model-2024-01-01") == "2024-02-03"
+
+
+@pytest.mark.parametrize("message", ["bad gateway", "upstream unavailable"])
+def test_non_timeout_gateway_error_keeps_failure_behavior(
+    model_config: ModelConfig,
+    dataset_config: DatasetConfig,
+    benchmark_config: BenchmarkConfig,
+    message: str,
+) -> None:
+    """Non-timeout gateway errors are not retried as concurrency failures.
+
+    Args:
+        model_config: The model configuration fixture.
+        dataset_config: The dataset configuration fixture.
+        benchmark_config: The benchmark configuration fixture.
+        message: The gateway error message to exercise.
+    """
+    model = LiteLLMModel(
+        model_config=dataclasses.replace(model_config, model_id="openai/gpt-4o"),
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+        log_metadata=False,
+    )
+    model.generation_kwargs = {"temperature": 0.0}
+
+    async def fake_acompletion(**kwargs: object) -> ModelResponse:
+        """Raise a non-timeout gateway error.
+
+        Args:
+            kwargs: Completion request arguments.
+
+        Raises:
+            BadGatewayError: The simulated gateway failure.
+        """
+        raise BadGatewayError(
+            message=message, model="openai/gpt-4o", llm_provider="openai"
+        )
+
+    with (
+        patch(
+            target="euroeval.benchmark_modules.litellm.Router.acompletion",
+            new=AsyncMock(side_effect=fake_acompletion),
+        ),
+        pytest.raises(InvalidBenchmark) as exc_info,
+    ):
+        model.generate(inputs={"messages": [[{"role": "user", "content": "hi"}]]})
+
+    assert isinstance(exc_info.value.__cause__, BadGatewayError)
 
 
 RESPONSE_FORMAT_UNAVAILABLE_MESSAGE = "This response_format type is unavailable now"
@@ -2638,6 +2846,7 @@ def test_chat_generation_kwargs_keep_empty_stop_tokens(
     ("name", "release_date"),
     [
         ("opus-5-5", "2026-09-22"),
+        ("opus-5-6", "2026-12-21"),
         ("sonnet-5-5", "2026-09-28"),
         ("haiku-5-5", "2026-10-07"),
         ("fable-5-2", "2026-11-09"),
@@ -2752,6 +2961,7 @@ def test_shared_provider_prefix_metadata(
     "model_id",
     [
         "bedrock/global.anthropic.claude-opus-5-50",
+        "anthropic/claude-opus-5-6-preview",
         "bedrock/us.anthropic.claude-fable-5-2-preview",
         "anthropic/claude-haiku-5-5-preview",
     ],
