@@ -197,6 +197,28 @@ class TestSymbolicEquivalence:
             (r"1\,234", "1234"),
             (r"50\%", "0.5"),
             (r"\frac{1}{2} + \frac{1}{4}", "0.75"),
+            # An integer in front of a fraction of integers is a mixed number
+            (r"2\frac{1}{2}", "2.5"),
+            (r"2 \dfrac{1}{2}", r"\frac{5}{2}"),
+            (r"-1\frac{3}{4}", "-1.75"),
+            (r"3 - 2\frac{1}{2}", "0.5"),
+            (r"\sqrt{2\frac{1}{4}}", "1.5"),
+            (r"(1,2\frac{1}{2})", r"(1, \frac{5}{2})"),
+            (r"50\frac{1}{2}\%", "0.505"),
+            # Anything else next to a fraction still multiplies it
+            (r"2 \cdot \frac{1}{2}", "1"),
+            (r"2\left(\frac{1}{2}\right)", "1"),
+            (r"2.5\frac{1}{2}", "1.25"),
+            (r"2^2\frac{1}{2}", "2"),
+            (r"10^-2\frac{1}{2}", "0.005"),
+            (r"2**3\frac{1}{2}", "4"),
+            (r"1e-5\frac{1}{2}", "0.000005"),
+            (r"\sqrt 4\frac{1}{2}", "1"),
+            (r"2\frac{\pi}{4}", r"\frac{\pi}{2}"),
+            (r"2\frac{1}{2}(4)", "4"),
+            (r"2\frac{1}{2}^2", "0.5"),
+            (r"2\frac{1}{2}\frac{1}{3}", r"\frac{1}{3}"),
+            (r"2\frac{1}{2}\sqrt[3]{8}", "2"),
         ],
     )
     def test_expressions_equal_their_values(self, left: str, right: str) -> None:
@@ -216,6 +238,8 @@ class TestSymbolicEquivalence:
         [
             ("0.5", r"\frac{1}{3}"),
             (r"\frac{1}{2}", "0.51"),
+            (r"2\frac{1}{2}", "1"),
+            (r"1 234\frac{1}{2}", "234.5"),
             ("1,000", "1001"),
             ("99999999999", "100000000000"),
             ("123456789012", "123456789013"),
