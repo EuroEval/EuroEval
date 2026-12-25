@@ -1807,6 +1807,11 @@
     "train": 1024,
     "val": 256
   },
+  "EuroEval/schibsted-article-summaries-sv": {
+    "test": 87,
+    "train": 543,
+    "val": 96
+  },
   "EuroEval/sentiment-headlines-es": {
     "test": 1024,
     "train": 861,
