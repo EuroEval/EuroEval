@@ -188,12 +188,9 @@ def process_results(
         )
         for record in tqdm(processed_records, desc="Adding missing entries")
     ]
-    processed_records = [
-        record
-        for record in processed_records
-        if identity_from_eee_record(record)[0] not in cache.removed_models
-    ]
     upload_options: dict[str, t.Any] = {}
+    if cache.removed_models:
+        upload_options["removed_models"] = cache.removed_models
     if conflict_resolver is not None:
         upload_options["conflict_resolver"] = conflict_resolver
     reconciled_records = _upload_per_model_files(
@@ -219,6 +216,7 @@ def _upload_per_model_files(
     processed_records: list[dict[str, t.Any]],
     upload_to_bucket: bool = False,
     local_only_label: str | None = None,
+    removed_models: set[str] | None = None,
     conflict_resolver: Callable[..., ConflictDecision] | None = None,
 ) -> list[dict[str, t.Any]]:
     """Write one JSON file per logical result and optionally sync to the HF bucket.
@@ -240,6 +238,8 @@ def _upload_per_model_files(
         local_only_label (optional):
             Safe description for local-only files, such as private canary
             results, included in the non-upload log message.
+        removed_models (optional):
+            Exact model identifiers excluded by the operator during enrichment.
         conflict_resolver (optional):
             Terminal adapter for unresolved records; omitted callers fail closed.
 
@@ -262,6 +262,8 @@ def _upload_per_model_files(
     for record in processed_records:
         try:
             identity = identity_from_eee_record(record)
+            if removed_models and identity[0] in removed_models:
+                continue
             path = identity_to_path(identity)
         except (ValueError, TypeError, AttributeError) as error:
             logger.warning("Dropping record with unresolvable identity: %s", error)
