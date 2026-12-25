@@ -8,9 +8,9 @@ divided by 100, expressions are evaluated and compared as values, and anything
 left over uses normalised case-folded text equality.
 
 Evaluating an expression needs no LaTeX grammar, only a rewrite: the forms
-benchmark answers use -- fractions, roots, powers, products, thousands
-grouping, percentages, implicit products like ``2\pi`` -- are turned into plain
-arithmetic, parsed with :mod:`ast` under limits that keep SymPy honest, and
+benchmark answers use -- fractions, mixed numbers, roots, powers, products,
+thousands grouping, percentages, implicit products like ``2\pi`` -- are turned into
+plain arithmetic, parsed with :mod:`ast` under limits that keep SymPy honest, and
 compared with the rules Inspect AI uses. SymPy itself arrives through torch, so
 this costs no dependency, whereas the ANTLR grammar behind Inspect's own LaTeX
 parsing would. Anything the rewrite cannot render faithfully reports itself
@@ -528,6 +528,15 @@ _TOKEN = re.compile(r"[-+]?\w+")
 _POWER = re.compile(r"\s*\^")
 
 _BARE_POWER = re.compile(r"\s*([-+]?\w+)")
+
+# An integer ending the text, unless it is part of a decimal, an exponent or a longer
+# number. The sign in `10^-2`, `2**-3` and `1e-5` belongs to the exponent.
+_WHOLE_PART = re.compile(
+    r"(^|(?<!\^)(?<!\*\*)(?<!\d[eE])[-+]|(?<!\*)\*|[/,(\[{])\s*(\d+)\s*$"
+)
+
+# Another factor right after a fraction, which makes the whole term a product
+_NEXT_FACTOR = re.compile(r"\s*(?:[\^(]|\*\*|\\sqrt|\\[dtc]?frac)")
 
 _HEADS = r"(?:pi|E|oo|sqrt|abs|exp|log|ln|sin|cos|tan)"
 
@@ -1203,7 +1212,17 @@ def _rewrite(text: str, depth: int) -> str | None:
             )
             if left is None or right is None:
                 return None
-            out.append(f"(({left})/({right}))")
+            fraction = f"(({left})/({right}))"
+            if (
+                numerator.strip().isdecimal()
+                and denominator.strip().isdecimal()
+                and _NEXT_FACTOR.match(text, after) is None
+            ):
+                # `2\frac{1}{2}` is the mixed number 2.5 rather than a product.
+                out[-1], is_mixed = _WHOLE_PART.subn(r"\1(\2+", out[-1])
+                if is_mixed:
+                    fraction += ")"
+            out.append(fraction)
         elif name == "sqrt":
             index, after = _optional_argument(text, after)
             radicand, after = _argument(text, after)
