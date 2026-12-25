@@ -158,3 +158,9 @@ def test_understanding_includes_classification_qa_and_multiple_choice() -> None:
     assert not category_includes_task(
         LeaderboardCategory.UNDERSTANDING, "multiple-choice-stereotype-bias"
     )
+
+
+def test_wic_nl_is_excluded_from_dutch_leaderboards() -> None:
+    """Dutch rankings must not require WiC-NL while coverage is sparse."""
+    datasets = official_datasets_for_language(language_name="dutch")
+    assert all("wic-nl" not in names for names in datasets.values())
