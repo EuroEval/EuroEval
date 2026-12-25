@@ -122,7 +122,7 @@ def add_missing_entries(
         )
     if "model_url" not in model_additional or model_additional["model_url"] is None:
         model_additional["model_url"] = _generate_model_url_with_cache(
-            model_id=plain_model_id(get_model_name(record=record)), cache=cache
+            model_id=_model_id_from_record(record=record), cache=cache
         )
     model_additional["release_date"] = _get_release_date(record=record, cache=cache)
     _add_numeric_metadata(record=record, additional=model_additional, cache=cache)
@@ -194,13 +194,15 @@ def _generate_model_url_with_cache(model_id: str, cache: Cache) -> str | None:
     Returns:
         The model URL, or None if no URL could be generated.
     """
+    removal_identity = model_id
     model_id = split_model_id(model_id=plain_model_id(model_id)).model_id
     if model_id in cache.model_url:
         return cache.model_url[model_id]
 
     model_url = generate_model_url(model_id=model_id)
     if model_url is None and ask_user_to_remove_model(model_id=model_id):
-        _remove_model_results(model_id=model_id)
+        _remove_model_results(model_id=removal_identity)
+        cache.removed_models.add(removal_identity)
     cache.model_url[model_id] = model_url
     return model_url
 
@@ -215,7 +217,7 @@ def _remove_model_results(model_id: str) -> None:
         model_id:
             The model id whose result directory should be removed.
     """
-    model_dir = RESULTS_DIR / sanitise_model_dir_name(plain_model_id(model_id))
+    model_dir = RESULTS_DIR / sanitise_model_dir_name(model_id)
     shutil.rmtree(model_dir, ignore_errors=True)
     logger.info(f"Removed result directory {model_dir.name} for {model_id}.")
 
@@ -302,7 +304,7 @@ def _model_id_from_record(record: dict) -> str:
     Returns:
         The model id, with any surrounding anchor tag stripped.
     """
-    model_id = get_model_name(record)
+    model_id = record.get("model_info", {}).get("id") or get_model_name(record)
     if model_id.startswith("<a href="):
         model_id_match = re.search(r">(.+?)<", model_id)
         if model_id_match:
@@ -353,7 +355,7 @@ def _get_release_date(record: dict, cache: Cache) -> str | None:
         return existing
 
     model_id = split_model_id(
-        model_id=plain_model_id(get_model_name(record=record))
+        model_id=plain_model_id(_model_id_from_record(record=record))
     ).model_id
     if model_id in cache.release_date:
         cached = cache.release_date[model_id]

@@ -634,6 +634,8 @@ def test_api_context_length_override_takes_precedence(
     ("model_id", "expected"),
     [
         ("openai/gpt-6-astra", 1_050_000),
+        ("gpt-6.3-astra", 1_050_000),
+        ("openai/gpt-6.3-astra", 1_050_000),
         ("openai/gpt-6.2-astra", 1_050_000),
         ("gpt-6.2-sol", 1_050_000),
         ("openai/gpt-6-sol", 1_050_000),
@@ -1012,6 +1014,8 @@ def test_generate_keeps_scores_aligned_for_malformed_logprobs(
         ("xai/grok-4.7", "2026-09-17"),
         ("openai/gpt-5.6-luna", "2026-07-09"),
         ("openai/gpt-5.6", "2026-07-09"),
+        ("gpt-6.3-astra", "2026-12-11"),
+        ("openai/gpt-6.3-astra", "2026-12-11"),
         ("openai/gpt-6-sol", "2026-09-22"),
         ("openai/gpt-6.2-sol", "2026-11-17"),
         ("gemini-4-argon", "2026-10-13"),

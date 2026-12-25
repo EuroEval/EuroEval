@@ -17,6 +17,9 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   Dutch translation [ObviousQA-nl](https://huggingface.co/datasets/AIStudioDelta/ObviousQA-nl).
   They consist of objectively obvious true/false, yes/no and multiple-choice questions,
   each with a paraphrase. This was contributed by @Rijgersberg ✨
+- Added GPT-6.3 Astra's 1.05M-token context and 2026-12-11 release date. Historical
+  records without a usable context now display the registered value without changing
+  stored results.
 - Added the Swedish summarisation dataset `riksdagen-summ-sv`, built from CC0
   public-domain Swedish parliamentary committee reports and government bills
   (`naiss-se/riksdagen-summ-sv`). It is marked as `unofficial` for now. This was

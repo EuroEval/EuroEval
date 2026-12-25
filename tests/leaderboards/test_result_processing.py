@@ -13,6 +13,7 @@ from huggingface_hub.errors import HfHubHTTPError
 
 from leaderboards import (
     bucket_sync,
+    model_metadata,
     result_conflict_prompt,
     result_loading,
     result_processing,
@@ -1038,6 +1039,99 @@ def test_process_results_clears_cache_after_upload(
     assert cache_clear_called, (
         "load_raw_results.cache_clear() should be called after upload"
     )
+
+
+def test_process_results_excludes_all_records_after_model_removal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Removed models are absent from returned and locally written results.
+
+    Args:
+        monkeypatch:
+            Pytest fixture for replacing dependencies during the test.
+        tmp_path:
+            Temporary directory for files created by the test.
+    """
+    monkeypatch.setattr(result_processing, "RESULTS_DIR", tmp_path)
+    records = [
+        {
+            "model_info": {
+                "id": model_id,
+                "name": display_name,
+                "additional_details": {
+                    "generative": False,
+                    "generative_type": "instruction_tuned",
+                    "merge": False,
+                    "commercially_licensed": True,
+                    "open": True,
+                    "trained_from_scratch": False,
+                    "release_date": "2020-01-01",
+                },
+            },
+            "eval_library": {
+                "name": "euroeval",
+                "version": "1.0.0",
+                "additional_details": {"dataset": dataset, "few_shot": False},
+            },
+            "evaluation_results": [{"score": score}],
+        }
+        for model_id, display_name, dataset, score in (
+            ("org/removed", "Removed display", "one", 0.1),
+            ("org/removed", "Removed display", "two", 0.2),
+            ("org/removed#variant", "Sibling display", "four", 0.4),
+            ("org/kept", "Kept display", "three", 0.3),
+        )
+    ]
+    load = MagicMock(return_value=records)
+    load.cache_clear = MagicMock()
+    cache = Cache()
+
+    with (
+        patch.object(result_processing, "load_raw_results", load),
+        patch.object(
+            result_processing,
+            "process_contamination_canaries",
+            return_value=(records, [], set(), {"status": "scored"}),
+        ),
+        patch.object(Cache, "from_results_dir", return_value=cache),
+        patch.object(
+            result_processing,
+            "deduplicate_records",
+            side_effect=lambda records: records,
+        ),
+        patch.object(
+            result_processing, "fix_metadata", side_effect=lambda record: record
+        ),
+        patch.object(result_processing, "record_is_valid", return_value=True),
+        patch.object(model_metadata, "ask_user_to_remove_model", return_value=True),
+        patch.object(
+            model_metadata,
+            "generate_model_url",
+            side_effect=lambda model_id: (
+                None
+                if model_id == "org/removed"
+                else f"https://huggingface.co/{model_id}"
+            ),
+        ),
+    ):
+        result = result_processing.process_results(
+            min_version="0.0.0",
+            min_number_of_model_records=0,
+            banned_versions=[],
+            banned_model_patterns=[],
+            api_model_patterns=[],
+            trained_from_scratch_patterns=[],
+        )
+
+    assert [record["model_info"]["id"] for record in result] == [
+        "org/removed#variant",
+        "org/kept",
+    ]
+    written = [json.loads(path.read_text()) for path in tmp_path.rglob("*.json")]
+    assert {record["model_info"]["id"] for record in written} == {
+        "org/removed#variant",
+        "org/kept",
+    }
 
 
 def test_process_results_keeps_canary_records_out_of_public_uploads() -> None:
