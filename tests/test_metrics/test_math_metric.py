@@ -94,6 +94,12 @@ class TestLimits:
         assert _symbolically_equivalent(text, "1") is False
         assert time.perf_counter() - start < 1.0
 
+    def test_a_long_run_of_spaces_is_answered_without_stalling(self) -> None:
+        """A model that rambles in whitespace does not hold up the evaluation."""
+        start = time.perf_counter()
+        assert _score(["The answer is 0.5" + " " * 1500 + "metres"], ["0.5"]) == 0
+        assert time.perf_counter() - start < 1.0
+
     @pytest.mark.parametrize(
         "text",
         [
@@ -119,6 +125,27 @@ class TestLimits:
         start = time.perf_counter()
         assert _symbolically_equivalent(text, "1") is None
         assert time.perf_counter() - start < 1.0
+
+
+def _score(predictions: list[str], references: list[str]) -> float | None:
+    """Call the metric with unused interface arguments set to None.
+
+    Args:
+        predictions:
+            Predictions supplied to the test.
+        references:
+            References supplied to the test.
+
+    Returns:
+        The metric score.
+    """
+    return MathAccuracy(name="math_accuracy", pretty_name="Math Accuracy")(
+        predictions=predictions,
+        references=references,
+        dataset=None,  # ty: ignore[invalid-argument-type]
+        dataset_config=None,  # ty: ignore[invalid-argument-type]
+        benchmark_config=None,  # ty: ignore[invalid-argument-type]
+    )
 
 
 class TestMathHelpers:
@@ -351,27 +378,6 @@ def test_metric_mean_and_empty_input() -> None:
     """The metric returns a mean and None when there are no paired items."""
     assert _score([r"\boxed{1}", "wrong"], ["1", "2"]) == 0.5
     assert _score([], []) is None
-
-
-def _score(predictions: list[str], references: list[str]) -> float | None:
-    """Call the metric with unused interface arguments set to None.
-
-    Args:
-        predictions:
-            Predictions supplied to the test.
-        references:
-            References supplied to the test.
-
-    Returns:
-        The metric score.
-    """
-    return MathAccuracy(name="math_accuracy", pretty_name="Math Accuracy")(
-        predictions=predictions,
-        references=references,
-        dataset=None,  # ty: ignore[invalid-argument-type]
-        dataset_config=None,  # ty: ignore[invalid-argument-type]
-        benchmark_config=None,  # ty: ignore[invalid-argument-type]
-    )
 
 
 @pytest.mark.parametrize("prediction", ["x=" * 400 + "5", "1e999999999%"])
