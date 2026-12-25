@@ -13,6 +13,7 @@ from huggingface_hub.errors import HfHubHTTPError
 
 from leaderboards import (
     bucket_sync,
+    model_metadata,
     result_conflict_prompt,
     result_loading,
     result_processing,
@@ -1054,7 +1055,19 @@ def test_process_results_excludes_all_records_after_model_removal(
     monkeypatch.setattr(result_processing, "RESULTS_DIR", tmp_path)
     records = [
         {
-            "model_info": {"id": "org/removed", "name": "org/removed"},
+            "model_info": {
+                "id": model_id,
+                "name": display_name,
+                "additional_details": {
+                    "generative": False,
+                    "generative_type": "instruction_tuned",
+                    "merge": False,
+                    "commercially_licensed": True,
+                    "open": True,
+                    "trained_from_scratch": False,
+                    "release_date": "2020-01-01",
+                },
+            },
             "eval_library": {
                 "name": "euroeval",
                 "version": "1.0.0",
@@ -1062,31 +1075,16 @@ def test_process_results_excludes_all_records_after_model_removal(
             },
             "evaluation_results": [{"score": score}],
         }
-        for dataset, score in (("one", 0.1), ("two", 0.2))
+        for model_id, display_name, dataset, score in (
+            ("org/removed", "Removed display", "one", 0.1),
+            ("org/removed", "Removed display", "two", 0.2),
+            ("org/removed#variant", "Sibling display", "four", 0.4),
+            ("org/kept", "Kept display", "three", 0.3),
+        )
     ]
-    records.append(
-        {
-            "model_info": {"id": "org/kept", "name": "org/kept"},
-            "eval_library": {
-                "name": "euroeval",
-                "version": "1.0.0",
-                "additional_details": {"dataset": "three", "few_shot": False},
-            },
-            "evaluation_results": [{"score": 0.3}],
-        }
-    )
     load = MagicMock(return_value=records)
     load.cache_clear = MagicMock()
     cache = Cache()
-
-    def enrich(
-        record: dict[str, t.Any],
-        trained_from_scratch_patterns: list[object],
-        cache: Cache,
-    ) -> dict[str, t.Any]:
-        if record["model_info"]["id"] == "org/removed":
-            cache.removed_models.add("org/removed")
-        return record
 
     with (
         patch.object(result_processing, "load_raw_results", load),
@@ -1105,7 +1103,16 @@ def test_process_results_excludes_all_records_after_model_removal(
             result_processing, "fix_metadata", side_effect=lambda record: record
         ),
         patch.object(result_processing, "record_is_valid", return_value=True),
-        patch.object(result_processing, "add_missing_entries", side_effect=enrich),
+        patch.object(model_metadata, "ask_user_to_remove_model", return_value=True),
+        patch.object(
+            model_metadata,
+            "generate_model_url",
+            side_effect=lambda model_id: (
+                None
+                if model_id == "org/removed"
+                else f"https://huggingface.co/{model_id}"
+            ),
+        ),
     ):
         result = result_processing.process_results(
             min_version="0.0.0",
@@ -1116,9 +1123,15 @@ def test_process_results_excludes_all_records_after_model_removal(
             trained_from_scratch_patterns=[],
         )
 
-    assert [record["model_info"]["id"] for record in result] == ["org/kept"]
+    assert [record["model_info"]["id"] for record in result] == [
+        "org/removed#variant",
+        "org/kept",
+    ]
     written = [json.loads(path.read_text()) for path in tmp_path.rglob("*.json")]
-    assert [record["model_info"]["id"] for record in written] == ["org/kept"]
+    assert {record["model_info"]["id"] for record in written} == {
+        "org/removed#variant",
+        "org/kept",
+    }
 
 
 def test_process_results_keeps_canary_records_out_of_public_uploads() -> None:

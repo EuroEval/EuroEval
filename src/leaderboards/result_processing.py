@@ -31,7 +31,7 @@ from .evaluation_common import resolve_hf_token
 from .model_metadata import add_missing_entries, fix_metadata, record_is_valid
 from .progress import action_progress
 from .record_fields import deduplicate_records
-from .records import get_model_name, plain_model_id
+from .records import get_model_name
 from .result_conflicts import ConflictDecision
 from .result_identity import ResultIdentity, identity_from_eee_record, identity_to_path
 from .result_loading import load_raw_results
@@ -191,7 +191,7 @@ def process_results(
     processed_records = [
         record
         for record in processed_records
-        if plain_model_id(get_model_name(record)) not in cache.removed_models
+        if identity_from_eee_record(record)[0] not in cache.removed_models
     ]
     upload_options: dict[str, t.Any] = {}
     if conflict_resolver is not None:
