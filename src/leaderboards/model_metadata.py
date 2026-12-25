@@ -201,6 +201,7 @@ def _generate_model_url_with_cache(model_id: str, cache: Cache) -> str | None:
     model_url = generate_model_url(model_id=model_id)
     if model_url is None and ask_user_to_remove_model(model_id=model_id):
         _remove_model_results(model_id=model_id)
+        cache.removed_models.add(model_id)
     cache.model_url[model_id] = model_url
     return model_url
 

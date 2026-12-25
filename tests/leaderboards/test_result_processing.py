@@ -1040,6 +1040,87 @@ def test_process_results_clears_cache_after_upload(
     )
 
 
+def test_process_results_excludes_all_records_after_model_removal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Removed models are absent from returned and locally written results.
+
+    Args:
+        monkeypatch:
+            Pytest fixture for replacing dependencies during the test.
+        tmp_path:
+            Temporary directory for files created by the test.
+    """
+    monkeypatch.setattr(result_processing, "RESULTS_DIR", tmp_path)
+    records = [
+        {
+            "model_info": {"id": "org/removed", "name": "org/removed"},
+            "eval_library": {
+                "name": "euroeval",
+                "version": "1.0.0",
+                "additional_details": {"dataset": dataset, "few_shot": False},
+            },
+            "evaluation_results": [{"score": score}],
+        }
+        for dataset, score in (("one", 0.1), ("two", 0.2))
+    ]
+    records.append(
+        {
+            "model_info": {"id": "org/kept", "name": "org/kept"},
+            "eval_library": {
+                "name": "euroeval",
+                "version": "1.0.0",
+                "additional_details": {"dataset": "three", "few_shot": False},
+            },
+            "evaluation_results": [{"score": 0.3}],
+        }
+    )
+    load = MagicMock(return_value=records)
+    load.cache_clear = MagicMock()
+    cache = Cache()
+
+    def enrich(
+        record: dict[str, t.Any],
+        trained_from_scratch_patterns: list[object],
+        cache: Cache,
+    ) -> dict[str, t.Any]:
+        if record["model_info"]["id"] == "org/removed":
+            cache.removed_models.add("org/removed")
+        return record
+
+    with (
+        patch.object(result_processing, "load_raw_results", load),
+        patch.object(
+            result_processing,
+            "process_contamination_canaries",
+            return_value=(records, [], set(), {"status": "scored"}),
+        ),
+        patch.object(Cache, "from_results_dir", return_value=cache),
+        patch.object(
+            result_processing,
+            "deduplicate_records",
+            side_effect=lambda records: records,
+        ),
+        patch.object(
+            result_processing, "fix_metadata", side_effect=lambda record: record
+        ),
+        patch.object(result_processing, "record_is_valid", return_value=True),
+        patch.object(result_processing, "add_missing_entries", side_effect=enrich),
+    ):
+        result = result_processing.process_results(
+            min_version="0.0.0",
+            min_number_of_model_records=0,
+            banned_versions=[],
+            banned_model_patterns=[],
+            api_model_patterns=[],
+            trained_from_scratch_patterns=[],
+        )
+
+    assert [record["model_info"]["id"] for record in result] == ["org/kept"]
+    written = [json.loads(path.read_text()) for path in tmp_path.rglob("*.json")]
+    assert [record["model_info"]["id"] for record in written] == ["org/kept"]
+
+
 def test_process_results_keeps_canary_records_out_of_public_uploads() -> None:
     """Only ordinary records are eligible for canonical bucket upload."""
     canary = {"private": "evidence"}
