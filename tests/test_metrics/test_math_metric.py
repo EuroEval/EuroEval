@@ -94,6 +94,12 @@ class TestLimits:
         assert _symbolically_equivalent(text, "1") is False
         assert time.perf_counter() - start < 1.0
 
+    def test_a_long_run_of_spaces_is_answered_without_stalling(self) -> None:
+        """A model that rambles in whitespace does not hold up the evaluation."""
+        start = time.perf_counter()
+        assert _score(["The answer is 0.5" + " " * 1500 + "metres"], ["0.5"]) == 0
+        assert time.perf_counter() - start < 1.0
+
     @pytest.mark.parametrize(
         "text",
         [

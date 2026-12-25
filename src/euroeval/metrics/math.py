@@ -47,9 +47,10 @@ _NUMBER = re.compile(
     r"[-+]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
     r"(?:[eE][-+]?\d+)?\s*%?"
 )
+# Starting at the beginning of a run of whitespace keeps long runs from being rescanned
 _PERCENT_SUFFIX = re.compile(
-    r"\s*(?:\\?%|\\percent|\\text\s*\{\s*(?:percent(?:age)?|pct)\s*\}|"
-    r"\s+(?:percent(?:age)?|pct))\s*$",
+    r"(?<!\s)\s*(?:\\?%|\\percent|\\text\s*\{\s*(?:percent(?:age)?|pct)\s*\}|"
+    r"(?<=\s)(?:percent(?:age)?|pct))\s*$",
     re.IGNORECASE,
 )
 _MARKER = re.compile(
