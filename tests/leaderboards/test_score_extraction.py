@@ -384,6 +384,32 @@ class TestExtractModelMetadata:
         assert metadata[model_key].get("commercial") is True
         assert metadata[model_key].get("open") is True
 
+    def test_registered_context_fills_only_missing_historical_context(self) -> None:
+        """Registered context is a display fallback and never replaces records."""
+        missing = self._record(
+            name="openai/gpt-6.3-astra",
+            additional_details={"max_sequence_length": "-1"},
+        )
+        recorded = self._record(
+            name="openai/gpt-6.3-astra",
+            additional_details={"max_sequence_length": "65536"},
+        )
+
+        missing["eval_library"]["additional_details"] = {
+            "few_shot": False,
+            "validation_split": True,
+        }
+        metadata = extract_model_metadata(results=[missing])
+        assert (
+            metadata["openai/gpt-6.3-astra (zero-shot, val)"]["context"] == 1_050_000.0
+        )
+        assert (
+            missing["model_info"]["additional_details"]["max_sequence_length"] == "-1"
+        )
+
+        metadata = extract_model_metadata(results=[recorded])
+        assert metadata["openai/gpt-6.3-astra"]["context"] == 65_536.0
+
     def test_stale_record_does_not_override_enriched_metadata(self) -> None:
         """A stale record should not override enriched metadata.
 
