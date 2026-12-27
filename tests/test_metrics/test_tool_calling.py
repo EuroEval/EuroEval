@@ -72,14 +72,27 @@ def test_tool_calling_accuracy_allows_omitting_optional_arguments(
     assert score == 0.5
 
 
-@pytest.mark.parametrize("tool_calls", [None, 3, True, "f"])
-def test_tool_calling_accuracy_rejects_non_list_tool_calls(
-    tool_calls: object, benchmark_config: BenchmarkConfig, dataset_config: DatasetConfig
+@pytest.mark.parametrize(
+    "prediction",
+    [
+        "null",
+        "[]",
+        "{}",
+        '{"tool_calls": null}',
+        '{"tool_calls": 3}',
+        '{"tool_calls": true}',
+        '{"tool_calls": "f"}',
+        pytest.param('{"tool_calls": ' + "[" * 10_000, id="repeated-opening-brackets"),
+        pytest.param('{"tool_calls": ' + "9" * 10_000 + "}", id="long-integer"),
+    ],
+)
+def test_tool_calling_accuracy_rejects_invalid_predictions(
+    prediction: str, benchmark_config: BenchmarkConfig, dataset_config: DatasetConfig
 ) -> None:
-    """A prediction whose tool calls are not a list counts as a failed call.
+    """An invalid prediction counts as a failed call without losing the next score.
 
     Args:
-        tool_calls: The value supplied as the predicted tool calls.
+        prediction: The raw model output for the first example.
         benchmark_config: Benchmark configuration exercised by the test.
         dataset_config: Dataset configuration exercised by the test.
     """
@@ -90,7 +103,7 @@ def test_tool_calling_accuracy_rejects_non_list_tool_calls(
 
     score = tool_calling_accuracy(
         predictions=[
-            json.dumps({"tool_calls": tool_calls}),
+            prediction,
             json.dumps({"tool_calls": [{"function": "f", "arguments": {}}]}),
         ],
         references=[reference, reference],

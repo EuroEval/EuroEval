@@ -54,6 +54,9 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Tool-calling accuracy now counts malformed model outputs as failed calls even when
+  running Python with `-O` or when a prediction exceeds the JSON decoder's nesting or
+  integer length limits.
 - Retry transient Hugging Face dataset outages with bounded backoff for up to 10.5 minutes,
   while classifying missing datasets and credential failures as invalid benchmarks.
 - An `eval.yaml` with a non-string value in a string field (such as `prompt_template`,
