@@ -62,6 +62,10 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   dataset with the default value. This was contributed by @avalyset ✨
 - Normalize ChrF predictions and references to NFC before scoring so canonically
   equivalent Unicode text receives the same score without removing accents.
+- The IFEval constraints that ask for an answer in Spanish, French or Catalan in all
+  capital letters now detect the language on the lowercased answer. The language detector
+  takes most all-caps text in these languages for English, German or Portuguese, so
+  correct answers were scored as wrong. This was contributed by @alialrikabi313 ✨
 - Free-text answers to multiple choice questions, such as "Answer: c", are now parsed as
   the letter they contain, instead of as the first letter of the answer ("a"). This
   applies when neither logprobs nor a JSON label is available.
