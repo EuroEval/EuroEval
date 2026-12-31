@@ -29,6 +29,7 @@ from euroeval.benchmark_modules.litellm import (
     LiteLLMModel,
     clean_model_id,
     get_api_model_release_date,
+    set_up_benchmark_config_for_model,
 )
 from euroeval.constants import (
     CLASSIFICATION_OUTPUT_KEY,
@@ -2763,6 +2764,41 @@ def test_bedrock_openai_and_grok_metadata(
     assert (
         clean_model_id(model_id=model_id, benchmark_config=benchmark_config)
         == expected_transport_id
+    )
+
+
+@pytest.mark.parametrize(
+    "model_id, expected",
+    [
+        (
+            "atlascloud/deepseek-ai/deepseek-v4.1-flash",
+            "openai/deepseek-ai/deepseek-v4.1-flash",
+        ),
+        ("atlascloud/deepseek/deepseek-chat", "openai/deepseek/deepseek-chat"),
+    ],
+)
+def test_atlascloud_provider_configuration(
+    model_id: str, expected: str, benchmark_config: BenchmarkConfig
+) -> None:
+    """Atlas Cloud models use the OpenAI-compatible transport with their own key.
+
+    Args:
+        model_id:
+            The Atlas Cloud model ID.
+        expected:
+            The expected LiteLLM transport ID.
+        benchmark_config:
+            The benchmark configuration fixture.
+    """
+    benchmark_config = dataclasses.replace(benchmark_config)
+    with patch.dict("os.environ", {"ATLASCLOUD_API_KEY": "test-key"}):
+        set_up_benchmark_config_for_model(
+            model_id=model_id, benchmark_config=benchmark_config
+        )
+    assert benchmark_config.api_key == "test-key"
+    assert benchmark_config.api_base == "https://api.atlascloud.ai/v1"
+    assert (
+        clean_model_id(model_id=model_id, benchmark_config=benchmark_config) == expected
     )
 
 

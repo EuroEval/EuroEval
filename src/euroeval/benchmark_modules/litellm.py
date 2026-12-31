@@ -413,7 +413,7 @@ CUSTOM_INFERENCE_API_PREFIXES = [
     "lm_studio/",
 ]
 
-UNOFFICIAL_INFERENCE_API_PREFIXES = ["ordbogen/", "alx/"]
+UNOFFICIAL_INFERENCE_API_PREFIXES = ["ordbogen/", "alx/", "atlascloud/"]
 
 
 class LiteLLMModel(BenchmarkModule):
@@ -2741,14 +2741,22 @@ def clean_model_id(model_id: str, benchmark_config: BenchmarkConfig) -> str:
     ):
         new_model_id = "bedrock/converse/" + new_model_id.removeprefix("bedrock/")
 
+    # Atlas Cloud model IDs are `atlascloud/<vendor>/<model>`, where the vendor part can
+    # collide with a LiteLLM provider prefix (e.g., `deepseek/`), so we always use the
+    # OpenAI-compatible transport for them
+    is_atlascloud_model = new_model_id.startswith("atlascloud/")
+
     # Remove unofficial prefixes
     for unofficial_prefix in UNOFFICIAL_INFERENCE_API_PREFIXES:
         new_model_id = re.sub(
             pattern=rf"^{re.escape(unofficial_prefix)}", repl="", string=new_model_id
         )
 
-    if benchmark_config.api_base is not None and not any(
-        new_model_id.startswith(prefix) for prefix in CUSTOM_INFERENCE_API_PREFIXES
+    if benchmark_config.api_base is not None and (
+        is_atlascloud_model
+        or not any(
+            new_model_id.startswith(prefix) for prefix in CUSTOM_INFERENCE_API_PREFIXES
+        )
     ):
         if benchmark_config.generative_type == GenerativeType.BASE:
             prefix = "text-completion-openai/"
@@ -2860,6 +2868,9 @@ def set_up_benchmark_config_for_model(
     elif model_id.startswith("alx/"):
         benchmark_config.api_key = os.getenv("ALX_API_KEY")
         benchmark_config.api_base = "https://inference.alexandra.dk/v1"
+    elif model_id.startswith("atlascloud/"):
+        benchmark_config.api_key = os.getenv("ATLASCLOUD_API_KEY")
+        benchmark_config.api_base = "https://api.atlascloud.ai/v1"
 
 
 def try_download_ollama_model(model_id: str, progress_bar: bool) -> bool:
