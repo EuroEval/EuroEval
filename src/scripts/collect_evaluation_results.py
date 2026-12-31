@@ -9,7 +9,7 @@ been picked up by the compute server), it:
 3. Runs ``generate_leaderboards.py`` to merge the new results into the
    leaderboards.
 4. Builds the static frontend, previews that artifact, and prompts for confirmation.
-5. Deploys the same verified artifact to Cloudflare Pages.
+5. Deploys the same verified artifact to Sparkie.
 6. Posts a comment and closes each processed issue.
 
 To avoid race conditions, the script snapshots the list of results-ready
@@ -493,7 +493,7 @@ def _result_inventory() -> dict[ResultIdentity, dict[str, object]]:
 def _run_production_tail(*, harvested: list[tuple[int, list[str]]]) -> None:
     """Run deployment and issue-closure steps excluded from local review."""
     with action_progress(description="Building and verifying frontend"):
-        build_failed = build_frontend(project_dir=REPO_ROOT)
+        build_failed = build_frontend(project_dir=REPO_ROOT, local_data=True)
     if build_failed:
         logger.error("Aborting: static frontend build or verification failed.")
         sys.exit(1)
@@ -503,9 +503,9 @@ def _run_production_tail(*, harvested: list[tuple[int, list[str]]]) -> None:
     with action_progress(description="Updating model inventory"):
         _commit_and_push_openai_models()
     with action_progress(description="Deploying verified frontend"):
-        deployed = deploy_to_pages()
+        deployed = deploy_to_website()
     if not deployed:
-        logger.error("Aborting: not closing issues because the Pages deploy failed.")
+        logger.error("Aborting: not closing issues because the Sparkie deploy failed.")
         sys.exit(1)
     with action_progress(description="Syncing leaderboard Space"):
         _sync_hf_space()
@@ -572,15 +572,15 @@ def _upload_model_list_to_space(models_file: Path) -> None:
         )
 
 
-def deploy_to_pages() -> bool:
-    """Deploy the already-built static artifact to Cloudflare Pages.
+def deploy_to_website() -> bool:
+    """Deploy the already-built static artifact to Sparkie.
 
     Returns:
-        True if Wrangler deploys the verified artifact successfully.
+        True if the verified artifact is served successfully.
     """
     status = deploy_frontend(project_dir=REPO_ROOT)
     if status:
-        logger.error("Cloudflare Pages deployment failed (exit %s).", status)
+        logger.error("Sparkie website deployment failed (exit %s).", status)
         return False
     return True
 

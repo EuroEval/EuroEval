@@ -168,7 +168,7 @@ test("static build packages generated SEO, CSV, and model-index outputs", async 
   try {
     await writeFile(path.join(csvDir, "leaderboard.csv"), CSV_CONTENT);
     for (const stem of stems) {
-      for (const kind of ["generative", "understanding", "all_models"]) {
+      for (const kind of ["chat", "generative", "understanding", "all_models"]) {
         await writeFile(
           path.join(csvDir, `${stem}_${kind}.csv`),
           `model,score\npackaged-model,0.75\n`,

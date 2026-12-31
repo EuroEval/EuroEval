@@ -130,7 +130,10 @@ async function readPublishedFiles(root) {
     files.set(`csv/${name}`, await readFile(path.join(csvDir, name)));
   }
   for (const name of ["category-ranked.json", "task-metrics.json"]) {
-    files.set(`generated/${name}`, await readFile(path.join(generatedDir, name)));
+    files.set(
+      `generated/${name}`,
+      await readFile(path.join(generatedDir, name)),
+    );
   }
   return files;
 }
@@ -235,15 +238,21 @@ test("HTTP preparation and build use only the remote published snapshot", async 
     });
     const dist = await createBuildRoot(buildRoot, prepared);
     assert.deepEqual(
-      await readFile(path.join(dist, "leaderboard-data/csv/albanian_generative.csv")),
+      await readFile(
+        path.join(dist, "leaderboard-data/csv/albanian_generative.csv"),
+      ),
       remoteCsv,
     );
     assert.deepEqual(
-      await readFile(path.join(dist, "leaderboards-csv/albanian_generative.csv")),
+      await readFile(
+        path.join(dist, "leaderboards-csv/albanian_generative.csv"),
+      ),
       remoteCsv,
     );
     assert.deepEqual(
-      await readFile(path.join(dist, "leaderboard-data/generated/task-metrics.json")),
+      await readFile(
+        path.join(dist, "leaderboard-data/generated/task-metrics.json"),
+      ),
       remoteMetrics,
     );
     assert.deepEqual(
@@ -290,7 +299,17 @@ test("HTTP snapshots reject invalid or incomplete remote data", async (t) => {
           files.delete("csv/albanian_generative.json");
           manifest = await manifestFor(files);
         } else if (scenario === "missing false-category table and companion") {
+          const categories = JSON.parse(
+            files.get("generated/category-ranked.json"),
+          );
+          categories.albanian.chat = false;
+          files.set(
+            "generated/category-ranked.json",
+            Buffer.from(JSON.stringify(categories)),
+          );
           files.set("csv/albanian_chat.csv", CSV);
+          files.delete("csv/albanian_chat_simplified.csv");
+          files.delete("csv/albanian_chat.json");
           manifest = await manifestFor(files);
         } else if (scenario === "unsafe path") {
           manifest.files.push({ ...manifest.files[0], path: "../outside.csv" });

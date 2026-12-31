@@ -1,4 +1,4 @@
-"""Build, verify and deploy the static EuroEval frontend to Cloudflare Pages."""
+"""Build, verify and deploy the static EuroEval frontend."""
 
 import os
 import re
@@ -6,23 +6,29 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 MAX_FILES = 20_000
 MAX_FILE_SIZE = 25 * 1024 * 1024
 
 
-def build_frontend(*, project_dir: Path | None = None) -> int:
+def build_frontend(*, project_dir: Path | None = None, local_data: bool = False) -> int:
     """Build and verify the complete static frontend in ``dist/``.
 
     Args:
         project_dir (optional): Project root; defaults to the current directory.
+        local_data: Ignore published snapshots and require locally generated data.
 
     Returns:
         Build or validation exit status.
     """
     root = project_dir or Path.cwd()
-    build = subprocess.run(["pnpm", "run", "build"], check=False, cwd=root)
+    env = os.environ.copy()
+    if local_data:
+        env.pop("CF_PAGES", None)
+        env.pop("EUROEVAL_USE_PUBLISHED_DATA", None)
+    build = subprocess.run(["pnpm", "run", "build"], check=False, cwd=root, env=env)
     if build.returncode:
         return build.returncode
     try:
@@ -104,6 +110,69 @@ class VerificationError(ValueError):
 
 
 def deploy_frontend(*, project_dir: Path | None = None) -> int:
+    """Publish the verified static site to Sparkie without recreating containers.
+
+    Args:
+        project_dir: Project root; defaults to the current directory.
+
+    Returns:
+        Zero after the uploaded release is serving on the public website.
+    """
+    root = project_dir or Path.cwd()
+    remote_root = ".config/euroeval/api-compose/website"
+    release = f"releases/{uuid.uuid4().hex}"
+    try:
+        with tempfile.TemporaryDirectory(prefix="euroeval-site-") as temporary:
+            site = Path(temporary) / "site"
+            shutil.copytree(root / "dist", site, symlinks=True)
+            verify_static_frontend(dist_dir=site)
+            subprocess.run(
+                [
+                    "rsync",
+                    "-rt",
+                    "--chmod=Da+rx,Fa+r",
+                    f"{site}/",
+                    f"sparkie:{remote_root}/{release}/",
+                ],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    "ssh",
+                    "-o",
+                    "BatchMode=yes",
+                    "sparkie",
+                    f"cd {remote_root} && flock .publish.lock bash -s -- {release}",
+                ],
+                input=_PROMOTE_RELEASE,
+                text=True,
+                check=True,
+            )
+    except (OSError, subprocess.CalledProcessError, VerificationError) as error:
+        print(f"Sparkie website deploy failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+_PROMOTE_RELEASE = """
+set -euo pipefail
+release=$1
+previous=$(readlink current)
+test -s "$release/index.html"
+test -s "$release/leaderboard-data/manifest.json"
+ln -s "$release" "$release.pending"
+mv -Tf "$release.pending" current
+if ! curl -fsS --max-time 10 https://euroeval.com/ | cmp -s - "$release/index.html" ||
+   ! curl -fsS --max-time 10 https://euroeval.com/leaderboard-data/manifest.json |
+      cmp -s - "$release/leaderboard-data/manifest.json"; then
+    ln -s "$previous" "$release.pending"
+    mv -Tf "$release.pending" current
+    exit 1
+fi
+"""
+
+
+def deploy_pages_frontend(*, project_dir: Path | None = None) -> int:
     """Upload the verified static artifact to the configured Pages production site.
 
     Requires ``CLOUDFLARE_ACCOUNT_ID`` and ``CLOUDFLARE_PAGES_PROJECT``, plus

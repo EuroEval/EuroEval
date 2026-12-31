@@ -1095,7 +1095,7 @@ do not make the root writable or `/tmp` executable to hide a cache failure.
 
 ### Local image deployment
 
-The Sparkie API and Redis are operated through the fixed Compose project. Deployment
+The Sparkie API and Redis share the fixed Compose project with the website. Deployment
 requires a private override at
 `~/.config/euroeval/api-compose/runtime.compose.json`, owned by the operator and mode
 `0600`. The orchestrator generates it from inspected runtime values; never print secret
@@ -1112,8 +1112,10 @@ dollars once as `$$`; public `x-runtime` values remain unescaped. Before cutover
 verify the resolved environment against the original inspected values in memory.
 
 The deployed files live under `~/.config/euroeval/api-compose/deployment/` on Sparkie.
-Synchronise `compose.api.yaml` and `src/scripts/api_compose.py` from this repository
-before an authorised deployment. From that deployed directory, use:
+Synchronise `compose.api.yaml`, `src/scripts/api_compose.py` and
+`deployment/website.nginx.conf` from this repository before an authorised deployment.
+Use `up website` to start only the website; see [ADR 0016](docs/adr/0016-website-compose.md)
+for publishing. From that deployed directory, use:
 
 ```sh
 python3 src/scripts/api_compose.py validate
