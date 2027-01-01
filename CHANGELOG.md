@@ -112,6 +112,7 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   This was contributed by @sarankumar1325 ✨
 - Keep keyword argument names in the cache keys of `cache_arguments()`, so calls
   such as `f(a=1)` and `f(b=1)` no longer share a cached result.
+  This was contributed by @sarankumar1325 ✨
 
 ## [v18.6.0] - 2026-12-10
 
