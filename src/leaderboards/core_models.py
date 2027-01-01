@@ -443,7 +443,12 @@ def _complete_coverage_model_results(
     return {
         model_id: model_results[model_id]
         for model_id in sorted(model_results)
-        if all(dataset in model_results[model_id] for dataset in required_datasets)
+        if all(
+            dataset in model_results[model_id]
+            and model_results[model_id][dataset]
+            and math.isfinite(model_results[model_id][dataset][0][1])
+            for dataset in required_datasets
+        )
         and not (
             category == LeaderboardCategory.UNDERSTANDING
             and model_types is not None

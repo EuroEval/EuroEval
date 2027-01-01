@@ -592,8 +592,8 @@ class TestGroupResultsByModel:
         }
 
         scores = group_results_by_model(results=[record])["org/model"]["angry-tweets"]
-        assert scores[0][0] == [70.0, 80.0]
-        assert scores[0][1] == 70.0
+        assert scores[1][0] == [70.0, 80.0]
+        assert scores[1][1] == 70.0
 
     @pytest.mark.parametrize("serialized", [False, True])
     def test_raw_result_lists_keep_existing_iteration_handling(
@@ -614,6 +614,48 @@ class TestGroupResultsByModel:
         assert scores[0][0] == [50.0]
         assert scores[0][1] == 62.0
         assert get_scored_count(record=record, dataset="angry-tweets") == 4096
+
+    def test_secondary_metric_keeps_its_declared_slot_when_primary_is_invalid(
+        self,
+    ) -> None:
+        """Keep a valid secondary score from occupying the primary slot."""
+        record = {
+            "model_info": {"name": "org/model"},
+            "eval_library": {
+                "additional_details": {
+                    "dataset": "angry-tweets",
+                    "task": "sentiment-classification",
+                    "raw_results": [
+                        {"test_mcc": -0.5, "test_macro_f1": 0.7},
+                        {"test_mcc": -0.4, "test_macro_f1": 0.8},
+                    ],
+                }
+            },
+            "evaluation_results": [
+                {"evaluation_name": "test_mcc", "score_details": {"score": "NaN"}},
+                {"evaluation_name": "test_macro_f1", "score_details": {"score": 75.0}},
+            ],
+        }
+        valid_primary = {
+            **record,
+            "model_info": {"name": "org/valid"},
+            "evaluation_results": [
+                {"evaluation_name": "test_mcc", "score_details": {"score": -45.0}},
+                {"evaluation_name": "test_macro_f1", "score_details": {"score": 75.0}},
+            ],
+        }
+
+        grouped = group_results_by_model(results=[record, valid_primary])
+
+        invalid_primary_scores = grouped["org/model"]["angry-tweets"]
+        assert len(invalid_primary_scores) == 2
+        assert invalid_primary_scores[0][0] == []
+        assert math.isnan(invalid_primary_scores[0][1])
+        assert math.isnan(invalid_primary_scores[0][2])
+        assert invalid_primary_scores[1][0] == [70.0, 80.0]
+        assert invalid_primary_scores[1][1] == 75.0
+        assert invalid_primary_scores[1][2] == pytest.approx(7.0710678119)
+        assert grouped["org/valid"]["angry-tweets"][0][1] == -45.0
 
     def test_split_agnostic_dataset_mirrored_onto_val_variant(self) -> None:
         """Regression: a no-validation-split dataset shows on both variant rows.

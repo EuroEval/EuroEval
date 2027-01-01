@@ -470,6 +470,8 @@ def group_results_by_model(
     Returns:
         The results grouped by model ID. The dict structure is
         model_id -> dataset -> list of (raw_scores, total_score, std_err).
+        The first slot is always the primary metric; a secondary-only result
+        has an empty primary slot with a NaN total.
     """
     # Deduplicate up front so each leaderboard row shows one score per metric.
     # `load_raw_results` is cached and populated before `process_results`
@@ -502,11 +504,13 @@ def group_results_by_model(
         primary, secondary = task_metric_names(task)
         metrics = [primary] + ([secondary] if secondary is not None else [])
 
-        for metric_type, metric in zip(("primary", "secondary"), metrics):
-            raw_results = get_raw_results(record)
-            if raw_results is None:
-                continue
+        raw_results = get_raw_results(record)
+        total_scores = get_total_scores(record)
+        if raw_results is None or total_scores is None:
+            continue
 
+        record_scores: list[tuple[list[float], float, float]] = []
+        for metric_type, metric in zip(("primary", "secondary"), metrics):
             # Raw per-iteration scores are keyed by the bare metric name (e.g.
             # "mcc"), occasionally with a "test_" prefix.
             raw_scores: list[float] = []
@@ -528,10 +532,6 @@ def group_results_by_model(
                         raw_scores.append(float(score))
 
             if not raw_scores:
-                continue
-
-            total_scores = get_total_scores(record)
-            if total_scores is None:
                 continue
 
             # Total scores are keyed by evaluation name (e.g. "test_mcc"), but
@@ -573,12 +573,16 @@ def group_results_by_model(
             else:
                 std_err = float("nan")
 
-            for model_id in model_ids:
-                model_scores[model_id][dataset].append(
-                    (raw_scores, total_score, std_err)
-                )
-                if record_is_split_agnostic:
-                    split_agnostic_datasets[model_id].add(dataset)
+            if metric_type == "secondary" and not record_scores:
+                record_scores.append(([], float("nan"), float("nan")))
+            record_scores.append((raw_scores, total_score, std_err))
+
+        if not record_scores:
+            continue
+        for model_id in model_ids:
+            model_scores[model_id][dataset].extend(record_scores)
+            if record_is_split_agnostic:
+                split_agnostic_datasets[model_id].add(dataset)
 
     _mirror_split_agnostic_datasets(
         model_scores=model_scores, split_agnostic_datasets=split_agnostic_datasets
