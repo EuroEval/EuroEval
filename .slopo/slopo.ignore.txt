@@ -258,13 +258,13 @@ ac4a327580b8  # Slopo 0.9.1: Fingerprint encoders intentionally differ in Unicod
 10bf873dcc1a  # Slopo 0.9.1: Sequence-label serialization differs from token joining and NER-tag serialization; euroeval/generation_utils.py
 1b62c2655b53  # Slopo 0.9.1: Sentence constraints use default versus selected tokenizer languages and different accepted relation aliases; euroeval/metrics/ifeval/constraints.py
 423369f68e83  # Slopo 0.9.1: Separate language-specific registered uppercase/lowercase constraints retain opposite predicates and established language-detection failures; euroeval/metrics/ifeval/constraints.py
-46879f35ebf4  # Slopo 0.9.1: Separate language-specific registered uppercase/lowercase constraints retain opposite predicates and established language-detection failures; euroeval/metrics/ifeval/constraints.py
 4e18cef23015  # Slopo 0.9.1: Scalar classification labels and nested token labels require different normalization shapes; euroeval/generation.py
-6c3e9a896028  # Slopo 0.9.1: Separate language-specific registered uppercase/lowercase constraints retain opposite predicates and established language-detection failures; euroeval/metrics/ifeval/constraints.py
+6eb92ef4f0d1  # Slopo 0.9.1: Separate French registered uppercase/lowercase constraints retain opposite predicates and established language-detection failures; euroeval/metrics/ifeval/constraints.py
 6faf92943648  # Slopo 0.9.1: Credential attempts retain their ordering and deliberately different exception and retry contexts; euroeval/data_loading.py
 738658ce35cb  # Slopo 0.9.1: Classification balances labels and deduplicates text; QA deduplicates context; text-to-text preserves candidate order; euroeval/generation_utils.py
+911b92b6ee00  # Slopo 0.9.1: Separate Catalan registered uppercase/lowercase constraints retain opposite predicates and established language-detection failures; euroeval/metrics/ifeval/constraints.py
 a5ed2b4c8fae  # Slopo 0.9.1: Fresh results assign predictions; cached results preserve predictions unless absent; euroeval/generation.py
-bf2612f1245d  # Slopo 0.9.1: Separate language-specific registered uppercase/lowercase constraints retain opposite predicates and established language-detection failures; euroeval/metrics/ifeval/constraints.py
+b3506f087167  # Slopo 0.9.1: Separate Spanish registered uppercase/lowercase constraints retain opposite predicates and established language-detection failures; euroeval/metrics/ifeval/constraints.py
 c48abc433dc6  # Slopo 0.9.1: Classification balances labels and deduplicates text; QA deduplicates context; text-to-text preserves candidate order; euroeval/generation_utils.py
 
 
