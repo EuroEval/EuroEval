@@ -415,6 +415,10 @@ CUSTOM_INFERENCE_API_PREFIXES = [
 
 UNOFFICIAL_INFERENCE_API_PREFIXES = ["ordbogen/", "alx/", "atlascloud/"]
 
+ATLASCLOUD_API_PREFIX = "atlascloud/"
+ATLASCLOUD_API_BASE = "https://api.atlascloud.ai/v1"
+ATLASCLOUD_API_KEY_ENV_VAR = "ATLASCLOUD_API_KEY"
+
 
 class LiteLLMModel(BenchmarkModule):
     """A generative model from LiteLLM."""
@@ -495,6 +499,15 @@ class LiteLLMModel(BenchmarkModule):
             benchmark_config=benchmark_config, model_id=model_config.model_id
         )
 
+        # Atlas Cloud settings are kept on the model rather than on the shared
+        # benchmark config, so they neither leak into other models nor into the
+        # Hugging Face dataset token, and they survive config swaps
+        self._atlascloud_api_key: str | None = None
+        self._atlascloud_api_base: str | None = None
+        if model_config.model_id.startswith(ATLASCLOUD_API_PREFIX):
+            self._atlascloud_api_key = get_atlascloud_api_key()
+            self._atlascloud_api_base = ATLASCLOUD_API_BASE
+
         # Detect whether the model is an Ollama model, as we need to extract metadata
         # differently for these models
         self.is_ollama = model_config.model_id.startswith(
@@ -567,8 +580,8 @@ class LiteLLMModel(BenchmarkModule):
             "stop": [],
             "temperature": 0.0,
             "seed": 4242,
-            "api_key": self.benchmark_config.api_key,
-            "api_base": self.benchmark_config.api_base,
+            "api_key": self.inference_api_key,
+            "api_base": self.inference_api_base,
             "api_version": self.benchmark_config.api_version,
             "max_retries": 3,
         }
@@ -1730,16 +1743,19 @@ class LiteLLMModel(BenchmarkModule):
         # match the original precedence where NotFoundError always raised before /v1.
         if (
             isinstance(error, BadRequestError)
-            and self.benchmark_config.api_base is not None
-            and not self.benchmark_config.api_base.endswith("/v1")
+            and self.inference_api_base is not None
+            and not self.inference_api_base.endswith("/v1")
         ):
             log_once(
-                f"The API base {self.benchmark_config.api_base!r} is not valid. We "
+                f"The API base {self.inference_api_base!r} is not valid. We "
                 "will try appending '/v1' to it and try again.",
                 level=logging.DEBUG,
             )
-            self.benchmark_config.api_base += "/v1"
-            generation_kwargs["api_base"] = self.benchmark_config.api_base
+            if self._atlascloud_api_base is not None:
+                self._atlascloud_api_base += "/v1"
+            else:
+                self.benchmark_config.api_base += "/v1"  # type: ignore[operator]
+            generation_kwargs["api_base"] = self.inference_api_base
             return generation_kwargs, 0
 
         return None
@@ -2044,8 +2060,8 @@ class LiteLLMModel(BenchmarkModule):
             stop=(["\n\n"] if self.generative_type == GenerativeType.BASE else []),
             temperature=0.0,
             seed=4242,
-            api_key=self.benchmark_config.api_key,
-            api_base=self.benchmark_config.api_base,
+            api_key=self.inference_api_key,
+            api_base=self.inference_api_base,
             api_version=self.benchmark_config.api_version,
             max_retries=3,
         )
@@ -2159,7 +2175,7 @@ class LiteLLMModel(BenchmarkModule):
             )
             return generation_kwargs
 
-        if self.benchmark_config.api_base is not None or supports_response_schema(
+        if self.inference_api_base is not None or supports_response_schema(
             model=self.model_config.model_id
         ):
             if dataset_config.task.task_group == TaskGroup.TOKEN_CLASSIFICATION:
@@ -2300,6 +2316,20 @@ class LiteLLMModel(BenchmarkModule):
             adapter_base_model_id=None,
             release_date=get_api_model_release_date(model_id_components.model_id),
         )
+
+    @property
+    def inference_api_base(self) -> str | None:
+        """The API base used for inference requests."""
+        if self._atlascloud_api_base is not None:
+            return self._atlascloud_api_base
+        return self.benchmark_config.api_base
+
+    @property
+    def inference_api_key(self) -> str | None:
+        """The API key used for inference requests."""
+        if self._atlascloud_api_key is not None:
+            return self._atlascloud_api_key
+        return self.benchmark_config.api_key
 
     @cached_property
     def model_max_length(self) -> int:
@@ -2445,6 +2475,18 @@ class LiteLLMModel(BenchmarkModule):
             benchmark_config=benchmark_config, model_id=model_id
         )
 
+        # Atlas Cloud settings are resolved per model, without touching the shared
+        # benchmark config that is reused for all the other models
+        api_key = benchmark_config.api_key
+        api_base = benchmark_config.api_base
+        is_atlascloud_model = model_id.startswith(ATLASCLOUD_API_PREFIX)
+        if is_atlascloud_model:
+            try:
+                api_key = get_atlascloud_api_key()
+            except NeedsEnvironmentVariable as e:
+                return e
+            api_base = ATLASCLOUD_API_BASE
+
         # Separate check for Ollama models
         if model_id.startswith("ollama/") or model_id.startswith("ollama_chat/"):
             ollama_model_exists = try_download_ollama_model(
@@ -2462,8 +2504,8 @@ class LiteLLMModel(BenchmarkModule):
                         model_id=model_id, benchmark_config=benchmark_config
                     ),
                     max_tokens=1,
-                    api_key=benchmark_config.api_key,
-                    api_base=benchmark_config.api_base,
+                    api_key=api_key,
+                    api_base=api_base,
                     api_version=benchmark_config.api_version,
                 )
                 return True
@@ -2501,11 +2543,10 @@ class LiteLLMModel(BenchmarkModule):
                     return True
 
                 # In case we're using `api_base`, try again with the `/v1` suffix
-                if (
-                    benchmark_config.api_base is not None
-                    and not benchmark_config.api_base.endswith("/v1")
-                ):
-                    benchmark_config.api_base += "/v1"
+                if api_base is not None and not api_base.endswith("/v1"):
+                    api_base += "/v1"
+                    if not is_atlascloud_model:
+                        benchmark_config.api_base = api_base
                     continue
 
                 # Check for misspelled model IDs
@@ -2741,19 +2782,27 @@ def clean_model_id(model_id: str, benchmark_config: BenchmarkConfig) -> str:
     ):
         new_model_id = "bedrock/converse/" + new_model_id.removeprefix("bedrock/")
 
-    # Atlas Cloud model IDs are `atlascloud/<vendor>/<model>`, where the vendor part can
-    # collide with a LiteLLM provider prefix (e.g., `deepseek/`), so we always use the
-    # OpenAI-compatible transport for them
-    is_atlascloud_model = new_model_id.startswith("atlascloud/")
+    # Detect the gateway before stripping its prefix. Once a gateway prefix such as
+    # `atlascloud/` has been matched, the remainder is that gateway's own model ID
+    # (which can start with a LiteLLM provider prefix such as `deepseek/`), so the
+    # transport must not be inferred from it
+    gateway_prefix = next(
+        (
+            prefix
+            for prefix in UNOFFICIAL_INFERENCE_API_PREFIXES
+            if new_model_id.startswith(prefix)
+        ),
+        None,
+    )
+    if gateway_prefix is not None:
+        new_model_id = new_model_id.removeprefix(gateway_prefix)
 
-    # Remove unofficial prefixes
-    for unofficial_prefix in UNOFFICIAL_INFERENCE_API_PREFIXES:
-        new_model_id = re.sub(
-            pattern=rf"^{re.escape(unofficial_prefix)}", repl="", string=new_model_id
-        )
+    api_base = benchmark_config.api_base
+    if gateway_prefix == ATLASCLOUD_API_PREFIX:
+        api_base = ATLASCLOUD_API_BASE
 
-    if benchmark_config.api_base is not None and (
-        is_atlascloud_model
+    if api_base is not None and (
+        gateway_prefix is not None
         or not any(
             new_model_id.startswith(prefix) for prefix in CUSTOM_INFERENCE_API_PREFIXES
         )
@@ -2768,7 +2817,7 @@ def clean_model_id(model_id: str, benchmark_config: BenchmarkConfig) -> str:
     # inference endpoints, LiteLLM gets confused since it's already using the `openai/`
     # prefix. We thus have to add it twice, and this hack here is to ensure that we
     # don't store the results with model ID `openai/openai/...`.
-    elif benchmark_config.api_base is not None and new_model_id.startswith("openai/"):
+    elif api_base is not None and new_model_id.startswith("openai/"):
         new_model_id = "openai/openai/" + re.sub(r"(openai/)*", "", new_model_id)
 
     return new_model_id
@@ -2833,6 +2882,24 @@ def get_annotated_release_date(model_id: str) -> str | None:
     return None
 
 
+def get_atlascloud_api_key() -> str:
+    """Get the Atlas Cloud API key from the environment.
+
+    Returns:
+        The API key.
+
+    Raises:
+        NeedsEnvironmentVariable:
+            If the `ATLASCLOUD_API_KEY` environment variable is missing or empty.
+            This is checked up front, as LiteLLM's OpenAI transport would otherwise
+            fall back to `OPENAI_API_KEY` and send it to Atlas Cloud.
+    """
+    api_key = os.getenv(ATLASCLOUD_API_KEY_ENV_VAR)
+    if api_key is None or not api_key.strip():
+        raise NeedsEnvironmentVariable(env_var=ATLASCLOUD_API_KEY_ENV_VAR)
+    return api_key
+
+
 def set_up_benchmark_config_for_model(
     benchmark_config: BenchmarkConfig, model_id: str
 ) -> None:
@@ -2868,9 +2935,6 @@ def set_up_benchmark_config_for_model(
     elif model_id.startswith("alx/"):
         benchmark_config.api_key = os.getenv("ALX_API_KEY")
         benchmark_config.api_base = "https://inference.alexandra.dk/v1"
-    elif model_id.startswith("atlascloud/"):
-        benchmark_config.api_key = os.getenv("ATLASCLOUD_API_KEY")
-        benchmark_config.api_base = "https://api.atlascloud.ai/v1"
 
 
 def try_download_ollama_model(model_id: str, progress_bar: bool) -> bool:
