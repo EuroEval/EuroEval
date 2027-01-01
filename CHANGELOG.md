@@ -9,6 +9,10 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Added the `atlascloud/` provider, being the OpenAI-compatible [Atlas
+  Cloud](https://www.atlascloud.ai/docs?utm_source=github&utm_medium=link&utm_campaign=EuroEval)
+  gateway. Set the `ATLASCLOUD_API_KEY` environment variable and use model IDs such as
+  `atlascloud/deepseek-ai/deepseek-v4.1-flash`.
 - Added the Voyager release date and reasoning classification for OpenAI GPT-Ada.
 - Added Claude Opus 5.6 metadata: 1M-token context, release date, and reasoning
   classification for direct Anthropic and Bedrock model IDs.

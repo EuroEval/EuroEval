@@ -9,6 +9,7 @@ import typing as t
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import litellm
 import pytest
 from datasets import Dataset, DatasetDict
 from litellm.exceptions import BadGatewayError, BadRequestError, UnsupportedParamsError
@@ -29,6 +30,7 @@ from euroeval.benchmark_modules.litellm import (
     LiteLLMModel,
     clean_model_id,
     get_api_model_release_date,
+    set_up_benchmark_config_for_model,
 )
 from euroeval.constants import (
     CLASSIFICATION_OUTPUT_KEY,
@@ -38,7 +40,7 @@ from euroeval.constants import (
 )
 from euroeval.data_models import BenchmarkConfig, DatasetConfig, ModelConfig
 from euroeval.enums import GenerativeType, ParameterAdjustment, TaskGroup
-from euroeval.exceptions import InvalidBenchmark, InvalidModel
+from euroeval.exceptions import InvalidBenchmark, InvalidModel, NeedsEnvironmentVariable
 from euroeval.model_loading import load_model
 
 
@@ -2516,6 +2518,60 @@ class TestTransientParameterErrors:
             assert "response_format" not in kwargs
 
 
+@pytest.mark.parametrize("env", [{}, {"ATLASCLOUD_API_KEY": "  "}])
+def test_atlascloud_requires_api_key(
+    env: dict[str, str], benchmark_config: BenchmarkConfig
+) -> None:
+    """A missing or empty Atlas Cloud key is rejected before any request.
+
+    Args:
+        env:
+            The environment overrides to apply.
+        benchmark_config:
+            The benchmark configuration fixture.
+    """
+    with (
+        patch.dict("os.environ", {"OPENAI_API_KEY": "unrelated"}, clear=True),
+        patch.dict("os.environ", env),
+        patch.object(litellm, "completion") as completion,
+    ):
+        result = LiteLLMModel.model_exists(
+            model_id="atlascloud/deepseek-ai/deepseek-v4.1-flash",
+            benchmark_config=benchmark_config,
+        )
+    assert isinstance(result, NeedsEnvironmentVariable)
+    completion.assert_not_called()
+
+
+def test_atlascloud_settings_do_not_touch_shared_config(
+    benchmark_config: BenchmarkConfig,
+) -> None:
+    """Atlas Cloud settings stay on the model, not on the shared config.
+
+    Args:
+        benchmark_config:
+            The benchmark configuration fixture.
+    """
+    benchmark_config = dataclasses.replace(
+        benchmark_config, api_key="hf-token", api_base=None
+    )
+    model_id = "atlascloud/deepseek-ai/deepseek-v4.1-flash"
+    with (
+        patch.dict("os.environ", {"ATLASCLOUD_API_KEY": "atlas-key"}),
+        patch.object(litellm, "completion") as completion,
+    ):
+        assert LiteLLMModel.model_exists(
+            model_id=model_id, benchmark_config=benchmark_config
+        )
+    assert benchmark_config.api_key == "hf-token"
+    assert benchmark_config.api_base is None
+    assert completion.call_args.kwargs["api_key"] == "atlas-key"
+    assert completion.call_args.kwargs["api_base"] == "https://api.atlascloud.ai/v1"
+    assert completion.call_args.kwargs["model"] == (
+        "openai/deepseek-ai/deepseek-v4.1-flash"
+    )
+
+
 def test_base_generate_accepts_text_completion_responses(
     model_config: ModelConfig,
     dataset_config: DatasetConfig,
@@ -2907,6 +2963,41 @@ def test_current_claude_metadata(
     assert config.model_id == model_id
     assert config.release_date == release_date
     assert model.model_max_length == 1_000_000
+
+
+@pytest.mark.parametrize(
+    "model_id, expected",
+    [
+        (
+            "atlascloud/deepseek-ai/deepseek-v4.1-flash",
+            "openai/deepseek-ai/deepseek-v4.1-flash",
+        ),
+        ("atlascloud/deepseek/deepseek-chat", "openai/deepseek/deepseek-chat"),
+        ("alx/deepseek/deepseek-chat", "openai/deepseek/deepseek-chat"),
+        ("ordbogen/deepseek/deepseek-chat", "openai/deepseek/deepseek-chat"),
+    ],
+)
+def test_gateway_prefix_selects_openai_transport(
+    model_id: str, expected: str, benchmark_config: BenchmarkConfig
+) -> None:
+    """Gateway prefixes always select the OpenAI-compatible transport.
+
+    Args:
+        model_id:
+            The gateway model ID.
+        expected:
+            The expected LiteLLM transport ID.
+        benchmark_config:
+            The benchmark configuration fixture.
+    """
+    benchmark_config = dataclasses.replace(benchmark_config, api_base=None)
+    with patch.dict("os.environ", {"ALX_API_KEY": "k", "ORDBOGEN_API_KEY": "k"}):
+        set_up_benchmark_config_for_model(
+            model_id=model_id, benchmark_config=benchmark_config
+        )
+    assert (
+        clean_model_id(model_id=model_id, benchmark_config=benchmark_config) == expected
+    )
 
 
 @pytest.mark.parametrize(
