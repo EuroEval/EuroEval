@@ -26,3 +26,14 @@ def test_cache_arguments_reuses_cached_result() -> None:
     assert double(value=2) == 4
     assert double(value=2) == 4
     assert calls == [2]
+
+
+def test_cache_arguments_separates_positional_tuples_and_keywords() -> None:
+    """Test that tuple positional arguments do not collide with keyword pairs."""
+
+    @cache_arguments()
+    def pair(first: object = 0, second: object = 0) -> tuple[object, object]:
+        return first, second
+
+    assert pair(("second", 1)) == (("second", 1), 0)
+    assert pair(second=1) == (0, 1)
