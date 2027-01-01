@@ -28,7 +28,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=("validate", "up", "status", "stop"))
     parser.add_argument(
-        "target", nargs="?", choices=("redis", "api", "all"), default="all"
+        "target", nargs="?", choices=("redis", "api", "website", "all"), default="all"
     )
     parser.add_argument("--force-recreate", action="store_true")
     args = parser.parse_args()
@@ -56,6 +56,8 @@ def main() -> int:
                 if health.stdout.strip() != "healthy":
                     raise ValueError("Compose Redis must already be healthy")
                 command.extend(("--no-deps", "api"))
+            elif args.target == "website":
+                command.extend(("--no-deps", "website"))
             elif args.target != "all":
                 command.append(args.target)
             if args.force_recreate:
@@ -77,6 +79,12 @@ def main() -> int:
                 str(ROOT / "compose.api.yaml"),
                 "-f",
                 str(RUNTIME),
+                *(
+                    ["--profile", "website"]
+                    if args.operation in {"status", "validate"}
+                    or args.target == "website"
+                    else []
+                ),
                 *command,
             ],
             cwd=ROOT,

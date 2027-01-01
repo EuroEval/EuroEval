@@ -2,8 +2,8 @@
 
 from dotenv import load_dotenv
 
-from euroeval_api.frontend_deployment import deploy_frontend
+from euroeval_api.frontend_deployment import deploy_pages_frontend
 
 if __name__ == "__main__":
     load_dotenv()
-    raise SystemExit(deploy_frontend())
+    raise SystemExit(deploy_pages_frontend())
