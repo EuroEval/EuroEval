@@ -76,14 +76,16 @@ def _evaluate_function_toolcall_response(
     Returns:
         True: success, False: failure
     """
-    # try deserialize prediction
     try:
         pred_calls_dict = json.loads(pred_calls_str)
-        assert isinstance(pred_calls_dict, dict)
-        assert "tool_calls" in pred_calls_dict
-        pred_calls = pred_calls_dict["tool_calls"]
-        assert isinstance(pred_calls, list)
-    except (json.JSONDecodeError, AssertionError):
+    except (ValueError, RecursionError):
+        # The decoder can also reject very long integers or deeply nested output.
+        return False
+
+    if not isinstance(pred_calls_dict, dict):
+        return False
+    pred_calls = pred_calls_dict.get("tool_calls")
+    if not isinstance(pred_calls, list):
         return False
 
     ref_calls = json.loads(ref_calls_str)

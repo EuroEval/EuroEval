@@ -54,6 +54,9 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Tool-calling accuracy now counts malformed model outputs as failed calls even when
+  running Python with `-O` or when a prediction exceeds the JSON decoder's nesting or
+  integer length limits. This was contributed by @Honorllq ✨
 - The `math` metric no longer stalls on answers with a long run of whitespace. An answer
   with 1,000 spaces took about a second to score, and one with 4,000 over a minute. This
   was contributed by @hassaanch23 ✨
