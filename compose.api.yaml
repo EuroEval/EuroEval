@@ -1,4 +1,29 @@
 services:
+  website:
+    profiles: [website]
+    image: nginxinc/nginx-unprivileged:1.28-alpine@sha256:7377697a821c131a924a7105fafbe7414db4e9fcc77a6f08f776f33f141ec3f8
+    restart: unless-stopped
+    read_only: true
+    mem_limit: 128m
+    tmpfs:
+      - /tmp
+    ports:
+      - "127.0.0.1:3003:8080"
+    volumes:
+      - ./deployment/website.nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../website:/srv/website:ro
+    networks: [website]
+    healthcheck:
+      test: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:8080/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   redis:
     image: ${API_REDIS_IMAGE:?use api_compose.py}
     pull_policy: never
@@ -59,6 +84,7 @@ services:
       retries: 3
 
 networks:
+  website: {}
   state:
     internal: true
     ipam:
