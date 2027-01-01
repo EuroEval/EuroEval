@@ -8,6 +8,7 @@ import statistics
 import typing as t
 from collections import defaultdict
 
+from euroeval.benchmark_modules.litellm import get_api_model_context_length
 from euroeval.dataset_configs import dataset_bootstrap_eligibility
 from euroeval.date_utils import normalise_release_date
 from euroeval.logging_utils import log_once
@@ -124,6 +125,14 @@ def extract_model_metadata(
                         existing[f"{dataset}_scored"] = scored
 
     _ensure_standard_metadata_keys(metadata_dict=metadata_dict)
+    for model_id, metadata in metadata_dict.items():
+        context = metadata.get("context")
+        if isinstance(context, (int, float)) and (math.isnan(context) or context <= 0):
+            registered_context = get_api_model_context_length(
+                model_id=plain_model_id(model_id)
+            )
+            if registered_context is not None:
+                metadata["context"] = float(registered_context)
     logger.info("Extracted model metadata.")
     return metadata_dict
 

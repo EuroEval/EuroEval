@@ -41,6 +41,8 @@ class Cache:
             A mapping from model IDs to whether they were trained from scratch.
         model_url:
             A mapping from model IDs to their model URL.
+        removed_models:
+            Model IDs with an explicit remove decision during this processing run.
         release_date:
             A mapping from model IDs to their ISO-formatted release date.
     """
@@ -53,6 +55,7 @@ class Cache:
     open: dict[str, bool] = field(default_factory=dict)
     trained_from_scratch: dict[str, bool] = field(default_factory=dict)
     model_url: dict[str, str | None] = field(default_factory=dict)
+    removed_models: set[str] = field(default_factory=set)
     release_date: dict[str, str | None] = field(default_factory=dict)
     numeric_metadata: dict[str, dict[str, int]] = field(default_factory=dict)
     numeric_metadata_attempts: dict[str, int] = field(default_factory=dict)
