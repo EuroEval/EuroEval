@@ -176,7 +176,9 @@ def _generate_dataframe(
         model_id: {
             dataset: scores
             for dataset, scores in results.items()
-            if dataset not in invalid_datasets.get(model_id, set())
+            if scores
+            and math.isfinite(scores[0][1])
+            and dataset not in invalid_datasets.get(model_id, set())
         }
         for model_id, results in model_results.items()
     }
@@ -526,8 +528,7 @@ def _build_model_row_data(
                 )
         else:
             scores = [(list(), float("nan"), 0)]
-        main_score = scores[0][1]
-        if not math.isnan(main_score):
+        if any(math.isfinite(total_score) for _, total_score, _ in scores):
             score_str = " / ".join(
                 _format_dataset_score(
                     raw_scores=raw_scores,
@@ -620,6 +621,8 @@ def _format_dataset_score(
     Returns:
         The formatted score, with a confidence halfwidth when available.
     """
+    if not math.isfinite(total_score):
+        return "-"
     if not math.isfinite(std_err):
         return f"{total_score:,.2f}"
     multiplier = (

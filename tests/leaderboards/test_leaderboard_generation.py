@@ -1666,6 +1666,67 @@ def test_release_date_is_emitted_for_frontend_visualizations() -> None:
     assert full.loc[0, "Release Date"] == "2024-02-03"
 
 
+def test_secondary_only_score_is_visible_without_a_primary_rank(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Display secondary-only results without counting them toward primary ranks.
+
+    Args:
+        monkeypatch:
+            Fixture for isolating the leaderboard configuration and output.
+        tmp_path:
+            Directory for the generated CSV files.
+    """
+    dataset = ANGRY_TWEETS_CONFIG.name
+    scores = {
+        "org/without-mcc": {
+            dataset: [([], math.nan, math.nan), ([70.0], 70.0, math.nan)]
+        },
+        "org/with-mcc": {dataset: [([40.0], 40.0, math.nan), ([65.0], 65.0, math.nan)]},
+    }
+    prepared = PreparedLeaderboardResults(
+        model_results=scores,
+        metadata={
+            model_id: {
+                "generative_type": None,
+                "open": True,
+                "commercial": False,
+                "merge": False,
+                "trained_from_scratch": False,
+                "release_date": None,
+                "parameters": 100,
+                "vocabulary_size": math.nan,
+                "context": math.nan,
+            }
+            for model_id in scores
+        },
+        invalid_datasets={},
+    )
+    monkeypatch.setattr(leaderboard_generation, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(leaderboard_generation, "NUM_BOOTSTRAPS", 20)
+    monkeypatch.setattr(
+        leaderboard_generation,
+        "official_datasets_for_language",
+        lambda language: {ANGRY_TWEETS_CONFIG.task.name: [dataset]},
+    )
+
+    leaderboard_generation.generate_leaderboard(
+        leaderboard_name="danish",
+        language_names=["danish"],
+        categories=[LeaderboardCategory.ALL_MODELS],
+        force=True,
+        prepared_results=prepared,
+    )
+
+    frame = pd.read_csv(tmp_path / "danish_all_models.csv", skiprows=1)
+    score_column = next(column for column in frame if dataset in column)
+    secondary_only = frame.loc[frame["Model"].str.contains("org/without-mcc")].iloc[0]
+    control = frame.loc[frame["Model"].str.contains("org/with-mcc")].iloc[0]
+    assert secondary_only[score_column] == "- / 70.00"
+    assert secondary_only["Rank"] == "-"
+    assert str(control["Rank"]) == "1"
+
+
 def test_understanding_rank_pool_excludes_zero_shot_classifier(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

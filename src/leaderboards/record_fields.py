@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import typing as t
 
@@ -175,7 +176,8 @@ def get_total_scores(record: dict) -> dict[str, float] | None:
     """Get the aggregated total scores from an EEE record.
 
     Scores are aggregated from ``evaluation_results``, keyed by their
-    ``evaluation_name`` (e.g. ``"test_mcc"``).
+    ``evaluation_name`` (e.g. ``"test_mcc"``). Ignore booleans, malformed
+    values and non-finite scores without discarding other metrics.
 
     Args:
         record:
@@ -186,15 +188,24 @@ def get_total_scores(record: dict) -> dict[str, float] | None:
     """
     scores: dict[str, float] = {}
     eval_results = record.get("evaluation_results", [])
-    if isinstance(eval_results, list):
-        for er in eval_results:
-            if isinstance(er, dict):
-                name = er.get("evaluation_name", "")
-                score_details = er.get("score_details", {})
-                if isinstance(score_details, dict):
-                    score = score_details.get("score")
-                    if score is not None and isinstance(name, str) and name:
-                        scores[name] = float(score)
+    if not isinstance(eval_results, list):
+        return None
+    for er in eval_results:
+        if not isinstance(er, dict):
+            continue
+        name = er.get("evaluation_name")
+        score_details = er.get("score_details")
+        if not isinstance(name, str) or not name or not isinstance(score_details, dict):
+            continue
+        score = score_details.get("score")
+        if isinstance(score, bool) or score is None:
+            continue
+        try:
+            value = float(score)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(value):
+            scores[name] = value
     return scores if scores else None
 
 
