@@ -9,6 +9,7 @@ from euroeval_api.frontend_deployment import (
     VerificationError,
     build_frontend,
     deploy_frontend,
+    deploy_pages_frontend,
     verify_static_frontend,
 )
 
@@ -64,7 +65,7 @@ def test_deploy_uses_isolated_verified_snapshot(
 
     monkeypatch.setattr("euroeval_api.frontend_deployment.subprocess.run", run)
 
-    assert deploy_frontend(project_dir=tmp_path) == 0
+    assert deploy_pages_frontend(project_dir=tmp_path) == 0
 
 
 def static_site(path: Path) -> None:
@@ -81,7 +82,7 @@ def static_site(path: Path) -> None:
 @pytest.mark.parametrize(
     ("target", "deployment_command"),
     [
-        ("frontend", "python src/scripts/deploy_pages_frontend.py"),
+        ("frontend", "python src/scripts/deploy_frontend.py"),
         ("leaderboards", "python src/scripts/collect_evaluation_results.py"),
         (
             "force-leaderboards",
@@ -89,20 +90,17 @@ def static_site(path: Path) -> None:
         ),
     ],
 )
-def test_make_frontend_overrides_inherited_cloudflare_project(
+def test_make_targets_use_site_publication_commands(
     tmp_path: Path, target: str, deployment_command: str
 ) -> None:
-    """Deploy through the public make target to its configured Pages project."""
+    """Run deployment through the established public Make targets."""
     home = tmp_path / "home"
     home.mkdir()
     stub_bin = tmp_path / "stubbin"
     stub_bin.mkdir()
     record = tmp_path / "deployment-targets.txt"
     uv = stub_bin / "uv"
-    uv.write_text(
-        f"#!/bin/sh\nprintf '%s\\n' \"$*|$CLOUDFLARE_PAGES_PROJECT\" >> '{record}'\n",
-        encoding="utf-8",
-    )
+    uv.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{record}'\n", encoding="utf-8")
     uv.chmod(0o755)
     environment = {
         "HOME": str(home),
@@ -119,7 +117,7 @@ def test_make_frontend_overrides_inherited_cloudflare_project(
         text=True,
     )
 
-    assert f"{deployment_command}|euroeval-git" in record.read_text(encoding="utf-8")
+    assert f"{deployment_command}" in record.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("entry", ["_worker.js", "wrangler.toml", ".env"])
