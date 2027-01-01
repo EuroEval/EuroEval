@@ -3916,8 +3916,9 @@ def test_state_round_trip_preserves_scope_alternatives_and_canary(
     assert active.release_pending
 
 
+@pytest.mark.parametrize("error_type", [RuntimeError, TimeoutError])
 def test_terminal_evaluation_failure_releases_lease_for_once(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error_type: type[Exception]
 ) -> None:
     """Release ownership and propagate terminal evaluation errors in once mode.
 
@@ -3926,6 +3927,8 @@ def test_terminal_evaluation_failure_releases_lease_for_once(
             Pytest fixture for replacing dependencies during the test.
         tmp_path:
             Temporary directory for files created by the test.
+        error_type:
+            Evaluator exception to propagate after releasing the lease.
     """
     monkeypatch.setattr(
         runtime, "authenticate", lambda client, state: ("cred", "login")
@@ -3947,10 +3950,8 @@ def test_terminal_evaluation_failure_releases_lease_for_once(
                 output_path:
                     Path where evaluation results would be written.
 
-            Raises:
-                RuntimeError: Always, to exercise release handling.
             """
-            raise RuntimeError("evaluation failed")
+            raise error_type("evaluation failed")
 
     worker = runtime.Worker(
         client=broker,
@@ -3958,7 +3959,7 @@ def test_terminal_evaluation_failure_releases_lease_for_once(
         evaluator=FailingEvaluator(),
         hardware_factory=lambda: HARDWARE,
     )
-    with pytest.raises(RuntimeError, match="evaluation failed"):
+    with pytest.raises(error_type, match="evaluation failed"):
         worker.run(once=True)
     assert broker.releases == ["worker_failed"]
     assert StateStore(tmp_path).load_active() is None

@@ -186,6 +186,30 @@ def test_batches_reject_sanitised_collisions(*, collection: bool) -> None:
             reconcile_processed_results(records=[first, second], sources={})
 
 
+@pytest.mark.parametrize("canonical_predecessor", [False, True])
+def test_batches_without_resolver_fail_closed_without_mutating_inputs(
+    *, canonical_predecessor: bool
+) -> None:
+    """Unresolved contender and predecessor conflicts do not produce batches.
+
+    Args:
+        canonical_predecessor: Whether the conflict is against a stored predecessor.
+    """
+    first = make_record(score=0.2)
+    second = make_record(score=0.8)
+    identity = identity_from_eee_record(first)
+    source = serialise_record(first)
+    records_before = json.dumps([first, second], sort_keys=True)
+
+    with pytest.raises(UnresolvedResultConflictError):
+        if canonical_predecessor:
+            reconcile_processed_results(records=[second], sources={identity: source})
+        else:
+            reconcile_processed_results(records=[first, second], sources={})
+
+    assert json.dumps([first, second], sort_keys=True) == records_before
+
+
 @pytest.mark.parametrize("canonical_score", [0.2, 0.7])
 def test_collection_batch_binds_selected_alias_to_canonical_bytes(
     *, canonical_score: float

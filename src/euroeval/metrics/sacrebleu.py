@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections.abc as c
 import typing as t
+import unicodedata
 
 from sacrebleu.metrics import CHRF
 
@@ -86,6 +87,9 @@ class ChrF(Metric):
                     transliterate(text=reference, language=target_language)
                     for reference in references
                 ]
+
+        predictions = [unicodedata.normalize("NFC", text) for text in predictions]
+        references = [unicodedata.normalize("NFC", text) for text in references]
 
         scores = [
             self.metric.sentence_score(

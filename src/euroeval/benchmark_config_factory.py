@@ -314,6 +314,14 @@ def _resolve_dataset_id(
             If no dataset matches the request.
     """
     exact_match = all_dataset_configs.get(dataset_id)
+    requested_parts = dataset_id.split("::")
+
+    # The task-index component identifies a single task entry, so it never expands
+    if len(requested_parts) == 4:
+        if exact_match is None:
+            raise KeyError(dataset_id)
+        return [exact_match]
+
     if exact_match is not None:
         identity = _dataset_identity_components(name=dataset_id)
         matching_identities = [
@@ -324,7 +332,6 @@ def _resolve_dataset_id(
         if identity is None or len(matching_identities) == 1:
             return [exact_match]
 
-    requested_parts = dataset_id.split("::")
     repo_id = requested_parts[0]
     requested_config = requested_split = None
     if len(requested_parts) == 2:

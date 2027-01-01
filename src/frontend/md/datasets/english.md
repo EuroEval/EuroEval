@@ -1212,6 +1212,82 @@ You can evaluate this dataset directly as follows:
 euroeval --model <model-id> --dataset winogrande
 ```
 
+### Unofficial: ObviousQA
+
+This dataset was published by Marissa Tanner and Heronetic
+[on the Hugging Face Hub](https://huggingface.co/datasets/Heronetic/ObviousQA) under the
+Apache 2.0 license. It consists of objectively obvious questions about everyday objects,
+animals, the human body, time, places and basic mathematics, which an average adult can
+answer without looking anything up. Some questions ask the model to spot absurd claims,
+to tell factual explanations apart from fabricated ones, or to pick the most likely next
+event in an ordinary situation. The questions are true/false, yes/no or multiple choice
+with up to five options. Every question comes with a paraphrase and most come in matched
+pairs that differ in a single detail.
+
+The original dataset consists of 2,476 / 800 samples for training and testing,
+respectively. We create a validation split by moving whole fact groups (all questions
+about the same fact, including their paraphrases and matched pairs) from the training
+split, so related questions never end up in different splits. This gives 1,988 / 488 /
+800 samples, from which we use a 1,024 / 256 / 800 split for training, validation and
+testing, respectively. The test split is the full original test split.
+
+Here are a few examples from the training split:
+
+```json
+{
+  "text": "A wet shirt on a clothesline dries because invisible tailors swap out each wet thread, not because water evaporates from the cloth.\nChoices:\na. True\nb. False",
+  "label": "b"
+}
+```
+
+```json
+{
+  "text": "What does a mirror mainly do?\nChoices:\na. Stores water\nb. Reflects light\nc. Makes food\nd. Produces sound",
+  "label": "b"
+}
+```
+
+```json
+{
+  "text": "If today is Monday, what day was yesterday?\nChoices:\na. Monday\nb. Tuesday\nc. Sunday\nd. Thursday",
+  "label": "c"
+}
+```
+
+When evaluating generative models, we use the following setup (see the
+[methodology](/methodology) for more information on how these are used):
+
+- Number of few-shot examples: 5
+- Prefix prompt:
+
+  ```text
+  The following are multiple choice questions (with answers).
+  ```
+
+- Base prompt template:
+
+  ```text
+  Question: {text}
+  Answer: {label}
+  ```
+
+- Instruction-tuned prompt template:
+
+  ```text
+  Question: {text}
+
+  Answer the above question by replying with {labels_str}, and nothing else.
+  ```
+
+  Here `{labels_str}` lists the options of the sample, such as `'a' or 'b'` for a
+  true/false question.
+
+You can evaluate this dataset directly as follows:
+
+```bash
+euroeval --model <model-id> --dataset obviousqa
+```
+
 ## Summarisation
 
 ### CNN/DailyMail

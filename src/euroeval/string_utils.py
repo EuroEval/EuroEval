@@ -93,47 +93,54 @@ def extract_classification_label(s: str) -> str | None:
 def extract_json_dict_from_string(s: str) -> dict | None:
     """Extract a JSON dictionary from a string.
 
+    Brace-delimited text that is not a JSON dictionary with string keys, such as a
+    placeholder in the model's reasoning, is skipped in favour of the next candidate.
+
     Args:
         s:
             The string to extract the JSON dictionary from.
 
     Returns:
-        The extracted JSON dictionary, or None if no JSON dictionary could be found.
+        The first JSON dictionary with string keys in the string, or None if there is
+        none.
     """
     json_regex = r"\{[^{}]*?\}"
-    if (json_match := re.search(pattern=json_regex, string=s, flags=re.DOTALL)) is None:
+    json_matches = list(re.finditer(pattern=json_regex, string=s, flags=re.DOTALL))
+    if not json_matches:
         log(
             "The model output does not contain any JSON dictionary, so cannot parse "
             f"it. Skipping. Here is the output: {s!r}",
             level=logging.DEBUG,
         )
         return None
-    json_string = json_match.group()
-    try:
-        json_output = demjson3.decode(txt=json_string)
-    except demjson3.JSONDecodeError:
-        log(
-            "The model output is not valid JSON, so cannot parse it. Skipping. "
-            f"Here is the output: {json_string!r}",
-            level=logging.DEBUG,
-        )
-        return None
-    if not isinstance(json_output, dict):
-        log(
-            "The model output is not a JSON dictionary, so cannot parse "
-            f"it. Skipping. Here is the output: {json_string!r}",
-            level=logging.DEBUG,
-        )
-        return None
-    elif not all(isinstance(key, str) for key in json_output.keys()):
-        log(
-            "The model output is not a JSON dictionary with string keys, "
-            "so cannot parse it. Skipping. Here is the output: "
-            f"{json_string!r}",
-            level=logging.DEBUG,
-        )
-        return None
-    return json_output
+    for json_match in json_matches:
+        json_string = json_match.group()
+        try:
+            json_output = demjson3.decode(txt=json_string)
+        except demjson3.JSONDecodeError:
+            log(
+                "The model output is not valid JSON, so cannot parse it. Skipping. "
+                f"Here is the output: {json_string!r}",
+                level=logging.DEBUG,
+            )
+            continue
+        if not isinstance(json_output, dict):
+            log(
+                "The model output is not a JSON dictionary, so cannot parse "
+                f"it. Skipping. Here is the output: {json_string!r}",
+                level=logging.DEBUG,
+            )
+            continue
+        if not all(isinstance(key, str) for key in json_output.keys()):
+            log(
+                "The model output is not a JSON dictionary with string keys, "
+                "so cannot parse it. Skipping. Here is the output: "
+                f"{json_string!r}",
+                level=logging.DEBUG,
+            )
+            continue
+        return json_output
+    return None
 
 
 def extract_multiple_choice_labels(

@@ -24,6 +24,32 @@ from .result_identity import (
 )
 
 
+def _unresolved_conflict_message(
+    *, identity: ResultIdentity, current: dict[str, t.Any], candidate: dict[str, t.Any]
+) -> str:
+    """Describe an unresolved record conflict for fail-closed errors.
+
+    Args:
+        identity: Shared result identity.
+        current: Current contender.
+        candidate: Conflicting contender.
+
+    Returns:
+        An error message describing differing fields, or unknown differences.
+    """
+    differences = (
+        ", ".join(
+            sorted(
+                key
+                for key in current.keys() | candidate.keys()
+                if current.get(key) != candidate.get(key)
+            )
+        )
+        or "unknown differences"
+    )
+    return f"Unresolved result conflict for {identity}: {differences}"
+
+
 def _validate_choice(
     *,
     decision: ConflictDecision,
@@ -209,18 +235,10 @@ class _BatchChoices:
         """
         identity = identity_from_eee_record(current)
         if self._resolver is None:
-            differences = (
-                ", ".join(
-                    sorted(
-                        key
-                        for key in current.keys() | candidate.keys()
-                        if current.get(key) != candidate.get(key)
-                    )
-                )
-                or "unknown differences"
-            )
             raise UnresolvedResultConflictError(
-                f"Unresolved result conflict for {identity}: {differences}"
+                _unresolved_conflict_message(
+                    identity=identity, current=current, candidate=candidate
+                )
             )
         if self._resolver is result_conflict_prompt.resolve_result_interactively:
             return result_conflict_prompt.resolve_result_interactively(
@@ -430,18 +448,10 @@ def reconcile_final_winner(
             break
     else:
         if conflict_resolver is None:
-            differences = (
-                ", ".join(
-                    sorted(
-                        key
-                        for key in stored.keys() | candidate.keys()
-                        if stored.get(key) != candidate.get(key)
-                    )
-                )
-                or "unknown differences"
-            )
             raise UnresolvedResultConflictError(
-                f"Unresolved result conflict for {identity}: {differences}"
+                _unresolved_conflict_message(
+                    identity=identity, current=stored, candidate=candidate
+                )
             )
         decision = conflict_resolver(
             current=stored,

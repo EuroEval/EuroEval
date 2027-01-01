@@ -17,7 +17,8 @@ from transformers.models.auto.modeling_auto import (
     MODEL_FOR_TOKEN_CLASSIFICATION_MAPPING,
 )
 
-from euroeval.constants import GENERATIVE_PIPELINE_TAGS
+from euroeval_shared import derive_model_type as derive_model_type
+from euroeval_shared import resolve_model_metadata
 
 from .evaluator import official_dataset_configs
 from .types import Gpu, Lease
@@ -154,8 +155,6 @@ class HuggingFaceMetadata:
         if not isinstance(siblings, list):
             raise SafetyError("Hugging Face response omitted repository files")
         pipeline_tag = getattr(info, "pipeline_tag", None)
-        if not isinstance(pipeline_tag, str) or not pipeline_tag.strip():
-            raise SafetyError("Hugging Face response omitted pipeline_tag")
         files: list[str] = []
         estimated = 0
         repository_bytes = 0
@@ -179,19 +178,16 @@ class HuggingFaceMetadata:
             for field in ("auto_map", "custom_code", "trust_remote_code")
         ):
             raise SafetyError("model declares custom code and remote code is disabled")
-        architectures = config.get("architectures")
-        if (
-            not isinstance(architectures, list)
-            or not architectures
-            or not all(isinstance(item, str) and item for item in architectures)
-        ):
-            raise SafetyError("Hugging Face config omitted architectures")
-        config_model_type = config.get("model_type")
-        if not isinstance(config_model_type, str) or not config_model_type.strip():
-            raise SafetyError("Hugging Face config omitted model_type")
-        is_encoder_decoder = config.get("is_encoder_decoder")
-        if is_encoder_decoder is not None and not isinstance(is_encoder_decoder, bool):
-            raise SafetyError("Hugging Face config has an invalid is_encoder_decoder")
+        try:
+            classification = resolve_model_metadata(
+                pipeline_tag=pipeline_tag, config=config
+            )
+        except ValueError as error:
+            raise SafetyError(str(error)) from error
+        pipeline_tag = classification.pipeline_tag
+        architectures = classification.architectures
+        config_model_type = config["model_type"]
+        is_encoder_decoder = classification.is_encoder_decoder
         try:
             recognised_config = AutoConfig.from_pretrained(
                 config_path.parent, local_files_only=True, trust_remote_code=False
@@ -202,9 +198,7 @@ class HuggingFaceMetadata:
             ) from error
         if getattr(recognised_config, "model_type", None) != config_model_type:
             raise SafetyError("Hugging Face config disagrees with AutoConfig")
-        model_type = derive_model_type(
-            pipeline_tag=pipeline_tag, is_encoder_decoder=is_encoder_decoder
-        )
+        model_type = classification.model_type
         if model_type is None:
             raise SafetyError("Hugging Face metadata has no unambiguous capability")
         if not _installed_backend_supports(
@@ -243,37 +237,6 @@ class HuggingFaceMetadata:
             backend_compatible=True,
             config=recognised_config,
         )
-
-
-def derive_model_type(
-    *, pipeline_tag: str | None, is_encoder_decoder: object = None
-) -> str | None:
-    """Classify a model using EuroEval's Hub pipeline/backend contract.
-
-    Non-generative Hub pipelines use the Transformers encoder path; generative
-    pipelines use vLLM. Architecture names are not classification evidence because
-    they are implementation details, not a compatibility contract.
-
-    Args:
-        pipeline_tag:
-            Hub pipeline tag; missing or blank tags are ambiguous.
-        is_encoder_decoder (optional):
-            Encoder-decoder flag. Defaults to ``None``; non-boolean values are treated
-            as ambiguous metadata.
-
-    Returns:
-        ``"generative"`` for recognised generative pipeline tags, ``"encoder"`` for
-        other non-blank tags unless the encoder-decoder flag conflicts, or ``None``
-        when metadata is missing, malformed, or contradictory.
-    """
-    if not isinstance(pipeline_tag, str) or not pipeline_tag.strip():
-        return None
-    if is_encoder_decoder is not None and not isinstance(is_encoder_decoder, bool):
-        return None
-    generative = pipeline_tag in GENERATIVE_PIPELINE_TAGS
-    if not generative and is_encoder_decoder is True:
-        return None
-    return "generative" if generative else "encoder"
 
 
 class SafetyError(RuntimeError):

@@ -36,6 +36,7 @@ RUN --mount=type=cache,target=/cache/uv,sharing=locked \
 
 COPY src/euroeval ./src/euroeval
 COPY src/euroeval_worker ./src/euroeval_worker
+COPY src/euroeval_shared ./src/euroeval_shared
 RUN --mount=type=cache,target=/cache/uv,sharing=locked \
     uv sync --frozen --no-dev --extra generative --python /usr/bin/python3.12
 
@@ -74,6 +75,7 @@ WORKDIR /opt/euroeval
 COPY --from=build /opt/euroeval/.venv ./.venv
 COPY --from=build /opt/euroeval/src/euroeval ./src/euroeval
 COPY --from=build /opt/euroeval/src/euroeval_worker ./src/euroeval_worker
+COPY --from=build /opt/euroeval/src/euroeval_shared ./src/euroeval_shared
 
 RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin worker && \
     mkdir -p /cache && \

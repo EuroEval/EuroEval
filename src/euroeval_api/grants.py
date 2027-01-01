@@ -988,6 +988,7 @@ class UserGrants:
                     == grant["contributor"].lower()
                 ]
                 target = next((item for item in own if item is latest), None)
+                most_recent_own = own[-1] if own else None
                 await assert_owned()
                 latest_grant = await self.redis.get(grant_key)
                 if (
@@ -1001,7 +1002,7 @@ class UserGrants:
                 ):
                     raise InvalidGrant()
                 intent = json.dumps({"body": body}, separators=(",", ":"))
-                if target is not None and target.get("body") == body:
+                if most_recent_own is not None and most_recent_own.get("body") == body:
                     return True
                 await self.redis.set(name=pending_key, value=intent, ex=2592000)
                 try:

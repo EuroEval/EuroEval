@@ -205,7 +205,8 @@ def check_catalan_capital(response: str, **_) -> bool:
         False otherwise. Returns True if language detection fails.
     """
     try:
-        return response.isupper() and langdetect.detect(response) == "ca"
+        # langdetect mistakes all-caps text for other languages
+        return response.isupper() and langdetect.detect(response.lower()) == "ca"
     except langdetect.LangDetectException:
         return True
 
@@ -455,7 +456,8 @@ def check_french_capital(response: str, **_) -> bool:
         False otherwise. Returns True if language detection fails.
     """
     try:
-        return response.isupper() and langdetect.detect(response) == "fr"
+        # langdetect mistakes all-caps text for other languages
+        return response.isupper() and langdetect.detect(response.lower()) == "fr"
     except langdetect.LangDetectException:
         return True
 
@@ -1213,7 +1215,8 @@ def check_spanish_capital(response: str, **_) -> bool:
         otherwise. Returns True if language detection fails.
     """
     try:
-        return response.isupper() and langdetect.detect(response) == "es"
+        # langdetect mistakes all-caps text for other languages
+        return response.isupper() and langdetect.detect(response.lower()) == "es"
     except langdetect.LangDetectException:
         return True
 

@@ -87,8 +87,16 @@ def test_extract_json_dict_from_string_non_string_keys_returns_none() -> None:
         ('{"key": "value"}', {"key": "value"}),
         ('prefix {"key": "value"} suffix', {"key": "value"}),
         ('line1\n{   "key": 123   }\nline3', {"key": 123}),
+        ('use the {placeholder} format: {"key": "value"}', {"key": "value"}),
+        ('{1: "a"} {"key": "value"}', {"key": "value"}),
     ],
-    ids=["plain_json", "with_prefix_suffix", "with_whitespace"],
+    ids=[
+        "plain_json",
+        "with_prefix_suffix",
+        "with_whitespace",
+        "after_invalid_braces",
+        "after_non_string_keys",
+    ],
 )
 def test_extract_json_dict_from_string_with_prefix_suffix(
     s: str, expected: dict

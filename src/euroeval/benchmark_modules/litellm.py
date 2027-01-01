@@ -139,6 +139,7 @@ MODEL_MAX_LENGTH_MAPPING = {
         r"gpt-6\.1-sol"
     ): 1_000_000,
     OPENAI_PREFIX + r"gpt-6-(astra|sol|luna)": 1_050_000,
+    OPENAI_PREFIX + r"gpt-6\.3-astra": 1_050_000,
     OPENAI_PREFIX + r"gpt-6\.2-(sol|astra)": 1_050_000,
     OPENAI_PREFIX + r"gpt-6\.1-sol": 1_050_000,
     OPENAI_PREFIX + r"gpt-6\.1-terra": 1_050_000,
@@ -168,6 +169,7 @@ MODEL_MAX_LENGTH_MAPPING = {
     (
         ANTHROPIC_PREFIX + r"claude-(?:(?:opus|sonnet|haiku)-5-5|(?:fable|mythos)-5-2)"
     ): 1_000_000,
+    ANTHROPIC_PREFIX + r"claude-opus-5-6": 1_000_000,
     ANTHROPIC_PREFIX + r"claude-opus-4-8": 1_000_000,
     ANTHROPIC_PREFIX + r"claude-sonnet-4-6": 1_000_000,
     ANTHROPIC_PREFIX + r"claude-haiku-4-5": 200_000,
@@ -278,6 +280,8 @@ MODEL_RELEASE_DATE_MAPPING = {
     OPENAI_PREFIX + r"gpt-5\.5-pro": "2026-04-23",
     OPENAI_PREFIX + r"gpt-5\.6(?:-(?:sol|terra|luna))?": "2026-07-09",
     OPENAI_PREFIX + r"gpt-6-astra": "2026-09-03",
+    OPENAI_PREFIX + r"gpt-6\.3-astra": "2026-12-11",
+    r"(?:openai/)?gpt-ada": "2026-12-21",
     OPENAI_PREFIX + r"gpt-6-(?:sol|luna)": "2026-09-22",
     OPENAI_PREFIX + r"gpt-6\.2-(?:sol|astra)": "2026-11-17",
     OPENAI_PREFIX + r"gpt-6\.1-sol": "2026-09-29",
@@ -309,6 +313,7 @@ MODEL_RELEASE_DATE_MAPPING = {
     ANTHROPIC_PREFIX + r"claude-sonnet-5": "2026-06-30",
     ANTHROPIC_PREFIX + r"claude-opus-5": "2026-07-24",
     (ANTHROPIC_PREFIX + r"claude-opus-5-5"): "2026-09-22",
+    ANTHROPIC_PREFIX + r"claude-opus-5-6": "2026-12-21",
     (ANTHROPIC_PREFIX + r"claude-sonnet-5-5"): "2026-09-28",
     (ANTHROPIC_PREFIX + r"claude-haiku-5-5"): "2026-10-07",
     (ANTHROPIC_PREFIX + r"claude-fable-5-2"): "2026-11-09",
@@ -360,6 +365,7 @@ MODEL_RELEASE_DATE_MAPPING = {
 
 REASONING_MODELS = [
     r"(?:openai/)?gpt-6-rosalind",
+    r"(?:openai/)?gpt-ada",
     r"alx/(?:munin-2\.0|glm-5\.3-flash)",
     r"(?:mistral/)?mistral-large(?:-4(?:-0)?)?",
     r"(?:mistral/)?mistral-small-(?:2603|latest|4-0-26-03)",
@@ -380,6 +386,7 @@ REASONING_MODELS = [
     r"deepseek/deepseek-flash.*",
     r".*gpt-oss.*",
     (ANTHROPIC_PREFIX + r"claude-(?:(?:opus|sonnet|haiku)-5-5|(?:fable|mythos)-5-2)"),
+    ANTHROPIC_PREFIX + r"claude-opus-5-6",
     r"(ordbogen/)?odin-.*",
 ]
 
@@ -849,6 +856,7 @@ class LiteLLMModel(BenchmarkModule):
                     )
                     if not isinstance(logprobs_obj, list):
                         log_once(error_msg, level=logging.WARNING)
+                        scores.append(None)
                         continue
 
                     # Some APIs have implemented the logprobs differently, being a list
@@ -861,11 +869,13 @@ class LiteLLMModel(BenchmarkModule):
                         ]
                     except ValidationError:
                         log_once(error_msg, level=logging.WARNING)
+                        scores.append(None)
                         continue
                     if not all(
                         len(item.content or []) == 1 for item in choice_logprobs_list
                     ):
                         log_once(error_msg, level=logging.WARNING)
+                        scores.append(None)
                         continue
                     logprobs_obj = ChoiceLogprobs(
                         content=[
@@ -1920,25 +1930,28 @@ class LiteLLMModel(BenchmarkModule):
                 level=logging.DEBUG,
             )
 
-            # Check if any errors are due to HTTP 429 (too many requests), in which case
-            # we reduce the number of concurrent calls
-            http_429_errors = [
+            concurrency_errors = [
                 idx
                 for idx, (_, error) in enumerate(failures)
                 if isinstance(error, RateLimitError)
+                or (
+                    isinstance(error, litellm.BadGatewayError)
+                    and "timeout" in str(error).lower()
+                )
             ]
-            if http_429_errors and self.buffer["max_concurrent_calls"] > 1:
+            if concurrency_errors and self.buffer["max_concurrent_calls"] > 1:
                 failures = [
                     failures[i]
                     for i in range(len(failures))
-                    if i not in http_429_errors
+                    if i not in concurrency_errors
                 ]
                 self.buffer["max_concurrent_calls"] = max(
                     1, self.buffer["max_concurrent_calls"] // 2
                 )
                 log(
                     f"Reducing the maximum number of concurrent calls to "
-                    f"{self.buffer['max_concurrent_calls']:,} due to rate limiting.",
+                    f"{self.buffer['max_concurrent_calls']:,} due to rate limiting "
+                    "or gateway timeouts.",
                     level=logging.DEBUG,
                 )
 
@@ -2297,10 +2310,11 @@ class LiteLLMModel(BenchmarkModule):
         """
         if self.benchmark_config.max_context_length is not None:
             return self.benchmark_config.max_context_length
-        # Start by trying out the regex mapping, and use the value if it matches
-        for key, value in MODEL_MAX_LENGTH_MAPPING.items():
-            if re.fullmatch(pattern=key, string=self.model_config.model_id) is not None:
-                return value
+        registered_length = get_api_model_context_length(
+            model_id=self.model_config.model_id
+        )
+        if registered_length is not None:
+            return registered_length
 
         # If it is an Ollama model then we can get the maximum length from the Ollama
         # Python SDK
@@ -2750,6 +2764,22 @@ def clean_model_id(model_id: str, benchmark_config: BenchmarkConfig) -> str:
         new_model_id = "openai/openai/" + re.sub(r"(openai/)*", "", new_model_id)
 
     return new_model_id
+
+
+def get_api_model_context_length(model_id: str) -> int | None:
+    """Get a registered context length for an API model identifier.
+
+    Args:
+        model_id:
+            The LiteLLM model identifier.
+
+    Returns:
+        The registered context length, or None if no mapping matches.
+    """
+    for pattern, context_length in MODEL_MAX_LENGTH_MAPPING.items():
+        if re.fullmatch(pattern=pattern, string=model_id) is not None:
+            return context_length
+    return None
 
 
 def get_api_model_release_date(model_id: str) -> str | None:

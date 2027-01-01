@@ -351,10 +351,22 @@ without a plan receive `426 worker_update_required` before result acceptance or
 finalisation and require an updated worker. Release labels are provenance, not runtime
 attestation or plan selection keys.
 
-Completeness is checked against the frozen runtime plan and verified canonical
-coverage, not an independently maintained dataset list. Ownership, revision, language,
-record identity, canary and immutable-byte validation remain required. See
-[ADR 0010](docs/adr/0010-volunteer-runtime-plans.md) for the trust boundary.
+Completeness is checked against the frozen runtime plan, verified canonical coverage
+and explicit per-identity `invalid_benchmarks` failure claims. A terminal ordinary
+`InvalidBenchmark` is checkpointed and not retried within that lease; remaining
+datasets continue. Claims contain a canonical identity suffix and a bounded diagnostic
+reason. They are not scores, independent execution evidence or reusable coverage.
+Review shows failures and binds them to approval confirmation and immutable decisions.
+Ordinary scored results and required canaries remain mandatory. Ownership, revision,
+language, record identity and immutable-byte validation remain required. See
+[ADR 0010](docs/adr/0010-volunteer-runtime-plans.md) and
+[ADR 0013](docs/adr/0013-volunteer-invalid-benchmark-outcomes.md).
+
+Deploy compatible broker and review tooling before promoting a worker that reports
+invalid outcomes. Older brokers or review tools reject incomplete result coverage;
+do not strip failure claims or alter the frozen plan to bypass that failure. Missing
+`invalid_benchmarks` remains compatible with historical submissions and state. No
+worker release or production deployment is authorised by this protocol change.
 
 This change authorises no production deployment. Coordinate API, worker image and
 review-tool rollout separately with explicit production approval; account for active
@@ -651,11 +663,17 @@ validation.
 
 After claim admission, the worker registers its runtime-derived ordinary identities.
 The broker freezes the full plan and returns canonical coverage for those identities.
-Coverage reuse requires the exact immutable model revision and the requested or a newer
-EuroEval version. Unknown revisions, invalid records and unavailable coverage are not
-proof that evaluation is complete. Finalisation and review recheck coverage against
-canonical records; submitted records plus reusable coverage must account for the frozen
-plan, with no arbitrary post-registration omissions or out-of-plan uploads.
+EuroEval producer version does not gate canonical coverage reuse. In the general
+benchmark and storage identity convention, explicitly selected non-main revisions use
+`@revision` model identities and distinct result paths. The public volunteer queue
+currently accepts untagged model IDs and selects `main`; this is not pinned-request
+syntax for that queue. Implicit or explicit `main` identities reuse otherwise matching
+results across main movement, including historical records without revision metadata.
+Invalid records and unavailable coverage are not proof that evaluation is complete.
+Finalisation and review recheck coverage against canonical records; submitted records
+plus reusable coverage must account for the frozen plan, with no arbitrary
+post-registration omissions or out-of-plan uploads. Producer provenance checks for newly
+submitted worker results remain in force.
 
 Current workers advertise `runtime_plan_v1` and `canonical_coverage_v1`, evaluate the
 missing ordinary identities, and run only `contamination-detection` for a required
@@ -664,11 +682,12 @@ pull in the ordinary tasks again. New claims without `runtime_plan_v1` receive `
 when work would otherwise be admitted. Active legacy plan-reporting leases can finish;
 no-plan legacy workers must update before uploading or finalising.
 
-The broker persists the authoritative `record_revision_required` flag: modern leases
-require the expected revision in every record, while legacy full-scope leases can omit
-it with a warning. Explicitly wrong or null revisions still fail. Do not manufacture a
-revision or edit raw records to get through validation. Missing-revision canonical
-records cannot establish reusable coverage.
+For newly submitted worker results, the broker persists the authoritative
+`record_revision_required` flag: modern leases require the expected revision in every
+submitted record, while legacy full-scope leases can omit it with a warning. Explicitly
+wrong or null revisions still fail submission validation. Do not manufacture a revision
+or edit raw records to get through validation. These producer-provenance checks do not
+disqualify historical canonical records from reuse.
 
 Local validated bucket refreshes also replace changed canonical objects atomically,
 track content hashes/generations outside the result glob, and invalidate result caches.
@@ -1076,7 +1095,7 @@ do not make the root writable or `/tmp` executable to hide a cache failure.
 
 ### Local image deployment
 
-The Sparkie API and Redis are operated through the fixed Compose project. Deployment
+The Sparkie API and Redis share the fixed Compose project with the website. Deployment
 requires a private override at
 `~/.config/euroeval/api-compose/runtime.compose.json`, owned by the operator and mode
 `0600`. The orchestrator generates it from inspected runtime values; never print secret
@@ -1093,8 +1112,10 @@ dollars once as `$$`; public `x-runtime` values remain unescaped. Before cutover
 verify the resolved environment against the original inspected values in memory.
 
 The deployed files live under `~/.config/euroeval/api-compose/deployment/` on Sparkie.
-Synchronise `compose.api.yaml` and `src/scripts/api_compose.py` from this repository
-before an authorised deployment. From that deployed directory, use:
+Synchronise `compose.api.yaml`, `src/scripts/api_compose.py` and
+`deployment/website.nginx.conf` from this repository before an authorised deployment.
+Use `up website` to start only the website; see [ADR 0016](docs/adr/0016-website-compose.md)
+for publishing. From that deployed directory, use:
 
 ```sh
 python3 src/scripts/api_compose.py validate

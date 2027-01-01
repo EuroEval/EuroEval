@@ -48,6 +48,7 @@ class TestBenchmarkParametersAreConsistent:
             "completed_identities",
             "on_plan",
             "on_result",
+            "on_invalid_benchmark",
         }
         assert benchmark_config_params == benchmark_method_params
 

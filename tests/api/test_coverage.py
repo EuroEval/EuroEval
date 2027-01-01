@@ -43,22 +43,20 @@ async def test_cancellation_propagates_from_canonical_lookup() -> None:
 
 
 @pytest.mark.anyio
-async def test_coverage_checks_each_runtime_identity() -> None:
-    """Report reusable suffixes without changing the worker's original plan."""
-    paths: list[str] = []
+async def test_coverage_accepts_historical_record_without_revision() -> None:
+    """Reuse historical canonical results that predate revision metadata."""
+    historical = record(version="0.2.1")
+    model = historical["model_info"]
+    assert isinstance(model, dict)
+    model.pop("revision")
 
-    def respond(request: httpx.Request) -> httpx.Response:
-        paths.append(request.url.path)
-        if "dataset__val__fewshot.json" in request.url.path:
-            return httpx.Response(200, json=record())
-        return httpx.Response(404)
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=historical))
+    ) as client:
         result = await read_coverage(
-            http=client, identity_suffixes=SUFFIXES, model_id=MODEL
+            http=client, identity_suffixes=[SUFFIX], model_id=MODEL
         )
     assert result["covered_identity_suffixes"] == [SUFFIX]
-    assert len(paths) == 2
 
 
 def record(
@@ -86,6 +84,25 @@ def record(
 
 
 @pytest.mark.anyio
+async def test_coverage_checks_each_runtime_identity() -> None:
+    """Report reusable suffixes without changing the worker's original plan."""
+    paths: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if "dataset__val__fewshot.json" in request.url.path:
+            return httpx.Response(200, json=record())
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        result = await read_coverage(
+            http=client, identity_suffixes=SUFFIXES, model_id=MODEL
+        )
+    assert result["covered_identity_suffixes"] == [SUFFIX]
+    assert len(paths) == 2
+
+
+@pytest.mark.anyio
 async def test_coverage_is_cross_revision_and_version() -> None:
     """Reuse canonical results across producer revisions and EuroEval versions."""
     async with httpx.AsyncClient(
@@ -97,6 +114,36 @@ async def test_coverage_is_cross_revision_and_version() -> None:
             http=client, identity_suffixes=SUFFIXES, model_id=MODEL
         )
     assert result["covered_identity_suffixes"] == [SUFFIX]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("stored_model", "stored_revision", "covered"),
+    [
+        ("org/model@release-a", "release-a", True),
+        ("org/model@release-b", "release-b", False),
+        (MODEL, "main", False),
+    ],
+)
+async def test_coverage_keeps_explicit_revision_identities_distinct(
+    stored_model: str, stored_revision: str, covered: bool
+) -> None:
+    """Only reuse results for the explicitly selected non-main model identity.
+
+    Args:
+        stored_model: Model identity in the canonical result.
+        stored_revision: Producer revision metadata in the canonical result.
+        covered: Whether the result belongs to the requested revision identity.
+    """
+    canonical = record()
+    canonical["model_info"] = {"id": stored_model, "revision": stored_revision}
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=canonical))
+    ) as client:
+        result = await read_coverage(
+            http=client, identity_suffixes=[SUFFIX], model_id="org/model@release-a"
+        )
+    assert result["covered_identity_suffixes"] == ([SUFFIX] if covered else [])
 
 
 @pytest.mark.anyio

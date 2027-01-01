@@ -512,6 +512,32 @@ def test_resolve_dataset_id_handles_canonical_expanded_identities() -> None:
     ] == ["repo::dan::test", "repo::dan::test::__task_2__"]
 
 
+def test_resolve_dataset_id_selects_a_single_task_entry() -> None:
+    """A task-index selector names one task entry, even when others share its split."""
+    configs = {}
+    for name in [
+        "repo::dan::test::__task_0__",
+        "repo::dan::test::__task_1__",
+        "repo::deu::test",
+    ]:
+        dataset_config = copy.copy(DALA_CONFIG)
+        dataset_config.name = name
+        dataset_config.source = "repo::dan"
+        configs[name] = dataset_config
+
+    for name in ["repo::dan::test::__task_0__", "repo::dan::test::__task_1__"]:
+        assert [
+            config.name
+            for config in _resolve_dataset_id(
+                dataset_id=name, all_dataset_configs=configs
+            )
+        ] == [name]
+    with pytest.raises(KeyError):
+        _resolve_dataset_id(
+            dataset_id="repo::dan::test::__task_2__", all_dataset_configs=configs
+        )
+
+
 def test_targeted_dataset_omits_the_canary() -> None:
     """Selecting a dataset does not silently widen the run with the canary."""
     selected = prepare_dataset_configs(

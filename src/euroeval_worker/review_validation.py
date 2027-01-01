@@ -25,7 +25,13 @@ from leaderboards.result_identity import (
 from .languages import language_group
 from .review_models import JsonObject, ReviewError, ReviewReport, ValidatedRecord
 from .review_storage import BucketStore, content_digest
-from .types import PROTOCOL_VERSION, parse_identity_suffixes
+from .types import (
+    PROTOCOL_VERSION,
+    InvalidBenchmarkOutcome,
+    invalid_benchmark_outcome_from_dict,
+    parse_identity_suffixes,
+    validate_plan_accounting,
+)
 
 
 def validate_manifest(manifest: JsonObject, store: BucketStore) -> ReviewReport:
@@ -58,6 +64,8 @@ def validate_manifest(manifest: JsonObject, store: BucketStore) -> ReviewReport:
     for field in ("worker_version", "image_digest", "created_at"):
         _required_string(manifest, field)
     expected_sets = _validate_scope_snapshot(manifest=manifest)
+    invalid_outcomes = _validate_invalid_benchmarks(manifest=manifest)
+    invalid_suffixes = tuple(outcome.identity_suffix for outcome in invalid_outcomes)
     expected_scope = manifest.get("expected_scope", {})
     if not isinstance(expected_scope, dict):
         raise ReviewError("expected_scope must be an object")
@@ -138,7 +146,7 @@ def validate_manifest(manifest: JsonObject, store: BucketStore) -> ReviewReport:
         },
         store=store,
     )
-    actual_set = set(actual_suffixes) | set(canonical_covered)
+    actual_set = set(actual_suffixes) | set(canonical_covered) | set(invalid_suffixes)
     matched = _match_actual_scope(expected_sets=expected_sets, actual_set=actual_set)
     canary_instruction = manifest.get("contamination_canary")
     canary_required = (
@@ -148,11 +156,17 @@ def validate_manifest(manifest: JsonObject, store: BucketStore) -> ReviewReport:
     expected_canary_count = 1 if canary_required else 0
     if (
         matched is None
-        or len(actual_suffixes) + len(canonical_covered) != len(actual_set)
+        or not ordinary_actual
         or len(canary_actual) != expected_canary_count
     ):
         raise ReviewError("Manifest expected and actual canonical identities differ")
-    expected = _expected_identities(value=list(matched), model_id=model_id)
+    expected = _expected_scored_identities(
+        plan=matched,
+        scored=actual_suffixes,
+        reused=canonical_covered,
+        invalid=invalid_suffixes,
+        model_id=model_id,
+    )
     canonical_identities = (
         _expected_identities(value=canonical_covered, model_id=model_id)
         if canonical_covered
@@ -218,6 +232,7 @@ def validate_manifest(manifest: JsonObject, store: BucketStore) -> ReviewReport:
         euroeval_version=euroeval_version,
         provenance=provenance,
         expected_identities=expected,
+        invalid_benchmarks=invalid_outcomes,
         records=records,
         canonical_observations=(),
         plan_fingerprint="",
@@ -273,6 +288,70 @@ def _parse_suffixes(value: object, context: str) -> tuple[str, ...]:
     ):
         raise ReviewError(f"{context} cannot include contamination canaries")
     return suffixes
+
+
+def _expected_scored_identities(
+    plan: tuple[str, ...],
+    scored: tuple[str, ...],
+    reused: list[str],
+    invalid: tuple[str, ...],
+    model_id: str,
+) -> tuple[ResultIdentity, ...]:
+    """Require exact plan accounting and return only identities backed by scores.
+
+    Args:
+        plan:
+            Frozen runtime plan or matched historical scope alternative.
+        scored:
+            Uploaded and reused staged ordinary result identities.
+        reused:
+            Independently verified canonical coverage identities.
+        invalid:
+            Validated failure claims, never reusable result evidence.
+        model_id:
+            Model identifier shared by all planned results.
+
+    Returns:
+        Planned identities backed by scored records, in plan order.
+
+    Raises:
+        ReviewError:
+            If the outcomes overlap, omit work, or collide at a canonical path.
+    """
+    try:
+        validate_plan_accounting(
+            plan=plan, scored=scored, reused=reused, invalid=invalid
+        )
+    except ValueError as error:
+        raise ReviewError(f"Manifest plan accounting: {error}") from error
+    identities = _expected_identities(value=list(plan), model_id=model_id)
+    raise_on_identity_collisions(identities=identities)
+    return tuple(
+        identity
+        for identity, suffix in zip(identities, plan, strict=True)
+        if suffix not in invalid
+    )
+
+
+def raise_on_identity_collisions(identities: c.Iterable[ResultIdentity]) -> None:
+    """Reject distinct identities that sanitise to one canonical path.
+
+    Args:
+            identities:
+                Canonical identities whose serialized paths must be unique.
+
+    Raises:
+            ReviewError:
+                If two identities map to the same canonical path.
+    """
+    seen: list[ResultIdentity] = []
+    for identity in identities:
+        for previous in seen:
+            try:
+                raise_on_collision(previous, identity)
+            except ValueError as error:
+                raise ReviewError(str(error)) from error
+        seen.append(identity)
 
 
 def _failed_instance_count(content: bytes) -> int:
@@ -470,7 +549,7 @@ def _match_actual_scope(
 
     Args:
         expected_sets: Structurally validated embedded scope alternatives.
-        actual_set: Uploaded, reused and canonical-covered ordinary identities.
+        actual_set: Scored, reused, canonical-covered and invalid ordinary identities.
 
     Returns:
         The matching alternative, or None when required work is missing.
@@ -610,6 +689,41 @@ def _validate_covered_records(
             raise ReviewError(
                 f"Covered canonical EuroEval version is incompatible: {path}"
             )
+
+
+def _validate_invalid_benchmarks(
+    manifest: JsonObject,
+) -> tuple[InvalidBenchmarkOutcome, ...]:
+    """Decode failure claims without promoting them to result evidence.
+
+    Args:
+        manifest:
+            Submission containing optional invalid outcomes and a frozen runtime plan.
+
+    Returns:
+        Canonical, distinct ordinary failure claims in manifest order.
+
+    Raises:
+        ReviewError:
+            If claims are malformed, duplicated, canaries, or lack a runtime plan.
+    """
+    value = manifest.get("invalid_benchmarks", [])
+    if not isinstance(value, list):
+        raise ReviewError("Manifest invalid_benchmarks must be a list")
+    try:
+        outcomes = tuple(
+            invalid_benchmark_outcome_from_dict(value=item) for item in value
+        )
+    except ValueError as error:
+        raise ReviewError(f"Manifest invalid_benchmarks: {error}") from error
+    if outcomes:
+        _parse_suffixes(
+            value=[outcome.identity_suffix for outcome in outcomes],
+            context="Invalid benchmark identities",
+        )
+        if "applicable_identity_suffixes" not in manifest:
+            raise ReviewError("Invalid benchmarks require a frozen runtime plan")
+    return outcomes
 
 
 def _validate_result_entry(
@@ -1095,24 +1209,3 @@ def manifest_summary(manifest: JsonObject) -> tuple[str, int, str, str]:
     if isinstance(issue, bool) or not isinstance(issue, int) or issue <= 0:
         raise ReviewError("Manifest issue_number must be a positive integer")
     return submission_id, issue, contributor, language
-
-
-def raise_on_identity_collisions(identities: c.Iterable[ResultIdentity]) -> None:
-    """Reject distinct identities that sanitise to one canonical path.
-
-    Args:
-            identities:
-                Canonical identities whose serialized paths must be unique.
-
-    Raises:
-            ReviewError:
-                If two identities map to the same canonical path.
-    """
-    seen: list[ResultIdentity] = []
-    for identity in identities:
-        for previous in seen:
-            try:
-                raise_on_collision(previous, identity)
-            except ValueError as error:
-                raise ReviewError(str(error)) from error
-        seen.append(identity)

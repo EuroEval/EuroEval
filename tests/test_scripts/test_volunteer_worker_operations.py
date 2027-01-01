@@ -370,6 +370,60 @@ def test_apply_requires_explicit_component_and_confirmation(
     assert not called
 
 
+def test_default_smoke_fails_when_plan_route_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The default smoke detects a missing runtime-plan endpoint.
+
+    Args:
+        monkeypatch:
+            Replace outbound requests with harmless method-guard responses.
+    """
+    requested: list[str] = []
+
+    def respond(
+        url: str,
+        *,
+        method: str = "GET",
+        headers: dict[str, str] | None = None,
+        body: bytes | None = None,
+    ) -> operations.HttpResult:
+        """Model registered worker routes except the missing plan route.
+
+        Args:
+            url:
+                Requested route URL.
+            method (optional):
+                HTTP method. Defaults to GET.
+            headers (optional):
+                Request headers.
+            body (optional):
+                Request body.
+
+        Returns:
+            Response for a method guard, missing endpoint, or protected probe.
+        """
+        requested.append(f"{method} {url}")
+        if url.endswith("/plan"):
+            return operations.HttpResult(404, b'{"detail":"Not Found"}')
+        if method == "GET":
+            return operations.HttpResult(
+                405,
+                b'{"protocol_version":"volunteer-worker/v1",'
+                b'"error":"Method not allowed"}',
+            )
+        if method == "OPTIONS":
+            return operations.HttpResult(204, b"")
+        if url.endswith("/claim"):
+            return operations.HttpResult(401, b'{"error":"authentication failed"}')
+        return operations.HttpResult(503, b'{"error":"missing configuration"}')
+
+    monkeypatch.setattr(operations, "request_http", respond)
+    assert operations.main(["smoke"]) == 1
+    assert "OPTIONS https://api.euroeval.com/api/worker/plan" in requested
+    assert "OPTIONS https://api.euroeval.com/api/worker/canary-corpus" in requested
+
+
 def test_docker_inspection_preserves_safe_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

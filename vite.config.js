@@ -27,6 +27,7 @@ export default defineConfig(async ({ command }) => {
     ? await prepareLeaderboardData({
         root: __dirname,
         publishedOrigin:
+          process.env.EUROEVAL_USE_PUBLISHED_DATA === "1" ||
           process.env.CF_PAGES === "1"
             ? "https://euroeval.com/leaderboard-data/"
             : undefined,

@@ -13,7 +13,7 @@ from src.scripts import collect_evaluation_results, generate_leaderboards
 def test_category_manifest_uses_visibility_rule(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The frontend manifest exposes the shared threshold decision.
+    """The frontend manifest exposes every non-empty leaderboard.
 
     Args:
         tmp_path:
@@ -24,10 +24,10 @@ def test_category_manifest_uses_visibility_rule(
     output_dir = tmp_path / "csv"
     output_dir.mkdir()
     _write_simplified_leaderboard(
-        path=output_dir / "hidden_chat_simplified.csv", num_entries=99
+        path=output_dir / "hidden_chat_simplified.csv", num_entries=0
     )
     _write_simplified_leaderboard(
-        path=output_dir / "shown_chat_simplified.csv", num_entries=100
+        path=output_dir / "shown_chat_simplified.csv", num_entries=1
     )
     monkeypatch.setattr(generate_leaderboards, "OUTPUT_DIR", output_dir)
     monkeypatch.setattr(generate_leaderboards, "REPO_ROOT", tmp_path)
@@ -58,11 +58,13 @@ def _write_simplified_leaderboard(path: Path, num_entries: int) -> None:
             )
 
 
-@pytest.mark.parametrize(("num_entries", "expected"), [(99, False), (100, True)])
-def test_leaderboard_should_be_shown_at_ranked_entry_threshold(
+@pytest.mark.parametrize(
+    ("num_entries", "expected"), [(0, False), (1, True), (99, True), (100, True)]
+)
+def test_leaderboard_should_be_shown_when_nonempty(
     tmp_path: Path, num_entries: int, expected: bool
 ) -> None:
-    """A leaderboard is shown if and only if it has at least 100 ranked rows.
+    """A leaderboard is shown whenever it has any ranked rows.
 
     Args:
         tmp_path:
@@ -106,11 +108,11 @@ def test_verification_prunes_all_files_for_hidden_leaderboard(
     hidden_stem = output_dir / "hidden_chat"
     shown_csv = output_dir / "shown_chat_simplified.csv"
     _write_simplified_leaderboard(
-        path=hidden_stem.with_name("hidden_chat_simplified.csv"), num_entries=99
+        path=hidden_stem.with_name("hidden_chat_simplified.csv"), num_entries=0
     )
     hidden_stem.with_suffix(".csv").write_text("invalid\n", encoding="utf-8")
     hidden_stem.with_suffix(".json").write_text("{}\n", encoding="utf-8")
-    _write_simplified_leaderboard(path=shown_csv, num_entries=100)
+    _write_simplified_leaderboard(path=shown_csv, num_entries=1)
     monkeypatch.setattr(collect_evaluation_results, "REPO_ROOT", tmp_path)
 
     assert collect_evaluation_results.verify_leaderboards()

@@ -6,6 +6,9 @@ import typing as t
 from collections import defaultdict
 
 import numpy as np
+import torch
+import torch.nn.functional as F
+from transformers.modeling_outputs import ModelOutput
 from transformers.tokenization_utils_base import (
     PreTrainedTokenizerBase,
     TruncationStrategy,
@@ -81,6 +84,115 @@ class QuestionAnsweringTrainer(Trainer):
         # Set the label names
         self.label_names = ["start_positions", "end_positions"]
 
+        # `compute_loss` computes per-batch mean QA cross-entropy without using
+        # `num_items_in_batch`, so `Trainer.training_step` must scale by
+        # `current_gradient_accumulation_steps`.
+        self.model_accepts_loss_kwargs = False
+
+    def compute_loss(
+        self,
+        model: "nn.Module",
+        inputs: dict[str, torch.Tensor | t.Any],
+        return_outputs: bool = False,
+        num_items_in_batch: torch.Tensor | int | None = None,
+    ) -> torch.Tensor | tuple[torch.Tensor, t.Any]:
+        """Compute padding-invariant question answering loss.
+
+        Masks padding positions (``attention_mask == 0``) to ``-inf`` before computing
+        start/end cross-entropy in ``float32`` so padding tokens cannot contribute to
+        the softmax denominator or parameter gradients. Delegates to the base
+        ``Trainer.compute_loss`` when ``attention_mask``, ``start_positions``, or
+        ``end_positions`` are absent.
+
+        Args:
+            model:
+                The question-answering model to evaluate.
+            inputs:
+                Mapping of input tensors for the current batch. Not mutated in place.
+            return_outputs (optional):
+                Whether to return ``(loss, outputs)`` instead of only ``loss``.
+                Defaults to False.
+            num_items_in_batch (optional):
+                Batch item count passed by ``Trainer``; forwarded only when delegating
+                to ``super().compute_loss``. Defaults to None.
+
+        Returns:
+            The scalar loss tensor, or ``(loss, outputs)`` when ``return_outputs`` is
+            True with ``outputs`` carrying the computed loss and padding-masked
+            ``start_logits`` and ``end_logits``.
+        """
+        attention_mask = inputs.get("attention_mask")
+        start_positions = inputs.get("start_positions")
+        end_positions = inputs.get("end_positions")
+        if attention_mask is None or start_positions is None or end_positions is None:
+            return super().compute_loss(
+                model=model,
+                inputs=inputs,
+                return_outputs=return_outputs,
+                num_items_in_batch=num_items_in_batch,
+            )
+
+        model_inputs = {
+            key: value
+            for key, value in inputs.items()
+            if key not in {"start_positions", "end_positions"}
+        }
+        outputs = model(**model_inputs)
+
+        if isinstance(outputs, dict):
+            start_logits = outputs["start_logits"]
+            end_logits = outputs["end_logits"]
+        else:
+            start_logits = outputs[0]
+            end_logits = outputs[1]
+
+        pad_mask = attention_mask == 0
+        masked_start_logits = start_logits.masked_fill(
+            mask=pad_mask, value=float("-inf")
+        )
+        masked_end_logits = end_logits.masked_fill(mask=pad_mask, value=float("-inf"))
+
+        if start_positions.ndim > 1:
+            start_positions = start_positions.squeeze(-1)
+        if end_positions.ndim > 1:
+            end_positions = end_positions.squeeze(-1)
+
+        ignored_index = masked_start_logits.size(1)
+        start_positions = start_positions.clamp(min=0, max=ignored_index)
+        end_positions = end_positions.clamp(min=0, max=ignored_index)
+
+        start_loss = F.cross_entropy(
+            input=masked_start_logits.float(),
+            target=start_positions,
+            ignore_index=ignored_index,
+        )
+        end_loss = F.cross_entropy(
+            input=masked_end_logits.float(),
+            target=end_positions,
+            ignore_index=ignored_index,
+        )
+        loss = (start_loss + end_loss) / 2
+
+        if return_outputs:
+            if isinstance(outputs, dict):
+                updated_outputs: dict[str, t.Any] = {
+                    "loss": loss,
+                    "start_logits": masked_start_logits,
+                    "end_logits": masked_end_logits,
+                }
+                for key, value in outputs.items():
+                    if key not in updated_outputs:
+                        updated_outputs[key] = value
+                if isinstance(outputs, ModelOutput):
+                    outputs = type(outputs)(**updated_outputs)
+                else:
+                    outputs = updated_outputs
+            else:
+                outputs = (loss, masked_start_logits, masked_end_logits, *outputs[2:])
+            return loss, outputs
+
+        return loss
+
     def evaluate(  # ty: ignore[invalid-method-override]
         self,
         eval_dataset: "Dataset | dict[str, Dataset] | None" = None,
@@ -112,24 +224,27 @@ class QuestionAnsweringTrainer(Trainer):
         # Temporarily disable metric computation, we will do it in the loop here.
         compute_metrics = self.compute_metrics
         self.compute_metrics = None
+        need_predictions = orig_eval_dataset is not None and eval_dataset is not None
         try:
             output = self.evaluation_loop(
                 eval_dataloader,
                 description="Evaluation",
-                prediction_loss_only=True if compute_metrics is None else None,
+                prediction_loss_only=(
+                    True if (compute_metrics is None or not need_predictions) else None
+                ),
                 ignore_keys=ignore_keys,
                 metric_key_prefix=metric_key_prefix,
             )
         finally:
             self.compute_metrics = compute_metrics
 
-        predictions = output.predictions
-        assert isinstance(predictions, tuple)
-
         metrics = output.metrics
         assert metrics is not None
 
-        if orig_eval_dataset is not None and eval_dataset is not None:
+        if need_predictions:
+            predictions = output.predictions
+            assert isinstance(predictions, tuple)
+            assert orig_eval_dataset is not None
             preds_and_labels = postprocess_predictions_and_labels(
                 predictions=t.cast("tuple[np.ndarray, ...]", predictions),
                 dataset=orig_eval_dataset,
@@ -355,6 +470,7 @@ def find_best_answer(
             max_answer_length=max_answer_length,
             num_best_logits=num_best_logits,
             min_null_score=min_null_score,
+            attention_mask=features.get("attention_mask"),
         )
         valid_answers.extend(valid_answers_for_feature)
 
@@ -377,6 +493,7 @@ def find_valid_answers(
     max_answer_length: int,
     num_best_logits: int,
     min_null_score: float,
+    attention_mask: c.Sequence[int] | None = None,
 ) -> c.Sequence[dict]:
     """Find the valid answers from the start and end indexes.
 
@@ -397,14 +514,41 @@ def find_valid_answers(
             O(`num_best_logits` ^ 2) time.
         min_null_score:
             The minimum score an answer can have.
+        attention_mask (optional):
+            Attention mask aligned with the feature's tokens. Positions with value 0
+            (and any logits beyond ``len(offset_mapping)``) are masked to ``-inf``
+            before selecting the top ``num_best_logits`` candidates. Defaults to None.
 
     Returns:
         A list of the valid answers, each being a dictionary with keys "text" and
         "score", the score being the sum of the start and end logits.
     """
-    # Fetch the top-k predictions for the start- and end token indices
-    start_indexes = np.argsort(start_logits)[-1 : -num_best_logits - 1 : -1].tolist()
-    end_indexes = np.argsort(end_logits)[-1 : -num_best_logits - 1 : -1].tolist()
+    feature_length = len(offset_mapping)
+    masked_start_logits = _mask_qa_logits_array(
+        logits=start_logits,
+        feature_length=feature_length,
+        attention_mask=attention_mask,
+    )
+    masked_end_logits = _mask_qa_logits_array(
+        logits=end_logits, feature_length=feature_length, attention_mask=attention_mask
+    )
+
+    # Fetch the top-k predictions for the start- and end token indices, excluding any
+    # masked (-inf) padding positions.
+    start_indexes = [
+        index
+        for index in np.argsort(masked_start_logits)[
+            -1 : -num_best_logits - 1 : -1
+        ].tolist()
+        if not np.isneginf(masked_start_logits[index])
+    ]
+    end_indexes = [
+        index
+        for index in np.argsort(masked_end_logits)[
+            -1 : -num_best_logits - 1 : -1
+        ].tolist()
+        if not np.isneginf(masked_end_logits[index])
+    ]
 
     # We loop over all combinations of starting and ending indexes for valid answers
     valid_answers = list()
@@ -440,7 +584,7 @@ def find_valid_answers(
             # Compute the score of the answer, being the sum of the start and end
             # logits. Intuitively, this indicates how likely the answer is to be
             # correct, and allows us to pick the best valid answer.
-            score = start_logits[start_index] + end_logits[end_index]
+            score = masked_start_logits[start_index] + masked_end_logits[end_index]
 
             # Add the answer to the list of valid answers, if the score is greater
             # than the minimum null score
@@ -502,6 +646,41 @@ def _answer_text_from_offsets(
     return context[start_char:end_char]
 
 
+def _mask_qa_logits_array(
+    logits: np.ndarray, feature_length: int, attention_mask: c.Sequence[int] | None
+) -> np.ndarray:
+    """Return a copy of QA logits with padding and right-padded tail masked to ``-inf``.
+
+    Args:
+        logits:
+            One-dimensional array of start or end logits for a single feature.
+        feature_length:
+            Number of tokens belonging to the unpadded/original feature
+            (``len(offset_mapping)``).
+        attention_mask:
+            Optional attention mask aligned with the feature's tokens.
+
+    Returns:
+        A floating-point copy of ``logits`` with all positions at index
+        ``>= feature_length`` and any position where ``attention_mask == 0`` (or
+        beyond ``len(attention_mask)``) set to ``-np.inf``.
+    """
+    logits_array = np.asarray(logits)
+    float_dtype = (
+        logits_array.dtype
+        if np.issubdtype(logits_array.dtype, np.floating)
+        else np.float32
+    )
+    masked = np.array(logits_array, dtype=float_dtype, copy=True)
+    masked[feature_length:] = -np.inf
+    if attention_mask is not None:
+        mask_array = np.asarray(attention_mask)
+        valid_len = min(len(masked), len(mask_array))
+        masked[:valid_len][mask_array[:valid_len] == 0] = -np.inf
+        masked[valid_len:] = -np.inf
+    return masked
+
+
 def extract_labels_from_generation(
     input_batch: dict[str, list], model_output: "GenerativeModelOutput"
 ) -> c.Sequence[t.Any]:
@@ -526,7 +705,9 @@ def extract_labels_from_generation(
 
 
 def prepare_test_examples(
-    examples: "BatchEncoding", tokeniser: "PreTrainedTokenizer"
+    examples: "BatchEncoding",
+    tokeniser: "PreTrainedTokenizer",
+    padding: bool | str = "max_length",
 ) -> "BatchEncoding":
     """Prepare test examples.
 
@@ -535,6 +716,8 @@ def prepare_test_examples(
             Dictionary of test examples.
         tokeniser:
             The tokeniser used to preprocess the examples.
+        padding (optional):
+            Padding strategy passed to the tokeniser. Defaults to ``"max_length"``.
 
     Returns:
         The prepared test examples.
@@ -587,7 +770,7 @@ def prepare_test_examples(
         stride=stride,
         return_overflowing_tokens=True,
         return_offsets_mapping=True,
-        padding="max_length",
+        padding=padding,
     )
 
     # Since one example might give us several features if it has a long context, we
@@ -621,7 +804,9 @@ def prepare_test_examples(
 
 
 def prepare_train_examples(
-    examples: "BatchEncoding", tokeniser: "PreTrainedTokenizer"
+    examples: "BatchEncoding",
+    tokeniser: "PreTrainedTokenizer",
+    padding: bool | str = "max_length",
 ) -> "BatchEncoding":
     """Prepare the features for training.
 
@@ -630,6 +815,8 @@ def prepare_train_examples(
             The examples to prepare.
         tokeniser:
             The tokeniser to use to prepare the examples.
+        padding (optional):
+            Padding strategy passed to the tokeniser. Defaults to ``"max_length"``.
 
     Returns:
         The prepared examples.
@@ -682,7 +869,7 @@ def prepare_train_examples(
         stride=stride,
         return_overflowing_tokens=True,
         return_offsets_mapping=True,
-        padding="max_length",
+        padding=padding,
     )
 
     # Since one example might give us several features if it has a long context, we

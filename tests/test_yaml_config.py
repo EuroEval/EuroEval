@@ -1602,6 +1602,40 @@ languages:
         assert config is not None
         assert config.languages[0].code == "da"
 
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("prompt_template", "123"),
+            ("instruction_prompt", "{a: 1}"),
+            ("input_column", "[question, context]"),
+            ("test_split", "2024"),
+        ],
+    )
+    def test_parse_string_field_non_string_not_allowed(
+        self, tmp_path: Path, field: str, value: str
+    ) -> None:
+        """Non-string values are rejected for every string field.
+
+        Args:
+            tmp_path:
+                Temporary directory for YAML fixtures.
+            field:
+                String field name under test.
+            value:
+                YAML value supplied to the field.
+        """
+        yaml_file = _write_yaml(
+            tmp_path,
+            f"""\
+task: classification
+languages:
+  - en
+{field}: {value}
+""",
+        )
+        config = load_dataset_config_from_yaml(yaml_file)
+        assert config is None
+
     def test_promote_field_spec_fields_multiple_tasks_uses_first(
         self, tmp_path: Path
     ) -> None:

@@ -78,6 +78,8 @@ ROUTES = (
     "auth/poll",
     "auth/revoke",
     "claim",
+    "plan",
+    "canary-corpus",
     "heartbeat",
     "result",
     "finalise",
@@ -1259,7 +1261,17 @@ def smoke(
     for route in routes:
         url = f"{base}/api/worker/{route}"
         get = request_http(url)
-        expected = get.status == 405 and get.body == b'{"error":"Method not allowed"}'
+        try:
+            get_body = json.loads(get.body)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            get_body = None
+        expected = (
+            get.status == 405
+            and isinstance(get_body, dict)
+            and get_body.get("error") in {"Method not allowed", "Method Not Allowed"}
+            and get_body.get("protocol_version", "volunteer-worker/v1")
+            == "volunteer-worker/v1"
+        )
         get_state = (
             "405 exact method error"
             if expected

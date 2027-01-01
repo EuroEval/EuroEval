@@ -1,0 +1,25 @@
+name: Volunteer worker API routes
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/euroeval_api/**"
+      - "src/scripts/volunteer_worker_operations.py"
+      - ".github/workflows/worker-api-routes.yaml"
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  production-routes:
+    name: Check production worker routes
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+      - name: Probe production worker routes
+        run: PYTHONPATH=src python src/scripts/volunteer_worker_operations.py smoke

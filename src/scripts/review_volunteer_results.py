@@ -294,9 +294,12 @@ def render_model_review(reports: list[ReviewReport]) -> None:
     change_summary, _ = _describe_changes(reports=reports)
     contributors = ", ".join(sorted({r.contributor for r in reports}))
     versions = ", ".join(sorted({r.euroeval_version for r in reports}))
-    expected = sum(len(report.expected_identities) for report in reports)
+    invalid = [item for report in reports for item in report.invalid_benchmarks]
+    expected = sum(len(report.expected_identities) for report in reports) + len(invalid)
     dataset_text = f"{len(records)}/{expected} dataset results"
     failure_text = f"{len(flagged)} datasets with ≥10% failures"
+    if invalid:
+        failure_text += f" | {len(invalid)} terminal invalid benchmarks"
     if unknown:
         failure_text += f" ({len(unknown)} unknown)"
     lines = [
@@ -320,6 +323,14 @@ def render_model_review(reports: list[ReviewReport]) -> None:
             )
         logger.info("│ %s │", padded)
     logger.info("└%s┘", "─" * (width + 2))
+    if invalid:
+        logger.info("%s terminal invalid benchmarks (worker-reported)", len(invalid))
+    for outcome in invalid:
+        logger.info(
+            "Worker-reported invalid benchmark %s: %s",
+            outcome.identity_suffix,
+            outcome.reason,
+        )
 
 
 def style_status(text: str, *, success: bool) -> str:

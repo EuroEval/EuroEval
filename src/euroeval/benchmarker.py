@@ -11,7 +11,6 @@ import typing as t
 from dataclasses import replace
 from pathlib import Path
 from shutil import rmtree
-from time import sleep
 
 from huggingface_hub import snapshot_download
 from torch.distributed import destroy_process_group
@@ -377,6 +376,8 @@ class Benchmarker:
         ]
         | None = None,
         on_result: c.Callable[[BenchmarkResult], None] | None = None,
+        on_invalid_benchmark: c.Callable[[ResultIdentity, InvalidBenchmark], None]
+        | None = None,
     ) -> c.Sequence[BenchmarkResult]:
         """Benchmarks models on datasets.
 
@@ -462,6 +463,9 @@ class Benchmarker:
                 propagate and stop the benchmark after model resource cleanup.
                 The hook may return additional completed identities to skip before
                 evaluation; returning None leaves completion unchanged.
+            on_invalid_benchmark (optional):
+                Called for an InvalidBenchmark outcome with its planned identity and
+                exception. If supplied, invalid outcomes do not stop strict runs.
             on_result (optional):
                 User-supplied hook called immediately after each new evaluation
                 completes. Receives its ``BenchmarkResult``, including its
@@ -538,6 +542,9 @@ class Benchmarker:
                 If both `task` and `dataset` are specified.
             InvalidModel:
                 If a model cannot be loaded and error raising is enabled.
+            InvalidBenchmark:
+                If a benchmark fails without a terminal-outcome callback, or its
+                failure represents an infrastructure outage.
         """
         if task is not None and dataset is not None:
             raise ValueError("Only one of `task` and `dataset` can be specified.")
@@ -806,16 +813,38 @@ class Benchmarker:
                         )
                         model_skipped += 1
                         continue
-                    output_or_err = self._benchmark_single(
-                        model=loaded_model,
-                        model_config=model_config,
-                        dataset_config=dataset_config,
-                        benchmark_config=mode_config,
-                        num_finished_benchmarks=(
-                            model_finished + model_skipped + model_errored
-                        ),
-                        num_total_benchmarks=len(pending_benchmarks),
-                    )
+                    try:
+                        output_or_err = self._benchmark_single(
+                            model=loaded_model,
+                            model_config=model_config,
+                            dataset_config=dataset_config,
+                            benchmark_config=mode_config,
+                            num_finished_benchmarks=(
+                                model_finished + model_skipped + model_errored
+                            ),
+                            num_total_benchmarks=len(pending_benchmarks),
+                        )
+                    except InvalidBenchmark as error:
+                        if on_invalid_benchmark is None or isinstance(
+                            error.__cause__, HuggingFaceHubDown
+                        ):
+                            raise
+                        on_invalid_benchmark(
+                            planned_identities[(shot_mode, dataset_config.name)], error
+                        )
+                        model_errored += 1
+                        continue
+                    if (
+                        isinstance(output_or_err, InvalidBenchmark)
+                        and on_invalid_benchmark is not None
+                        and not isinstance(output_or_err.__cause__, HuggingFaceHubDown)
+                    ):
+                        on_invalid_benchmark(
+                            planned_identities[(shot_mode, dataset_config.name)],
+                            output_or_err,
+                        )
+                        model_errored += 1
+                        continue
                     model_finished, model_skipped, model_errored, should_break = (
                         self._handle_benchmark_result(
                             result_or_error=output_or_err,
@@ -1288,6 +1317,7 @@ class Benchmarker:
             except InvalidBenchmark as e:
                 return e
 
+        hub_error: HuggingFaceHubDown | None = None
         for _ in range(num_attempts := 5):
             try:
                 # Set random seeds to enforce reproducibility of the randomly
@@ -1312,6 +1342,8 @@ class Benchmarker:
                     num_finished_benchmarks=num_finished_benchmarks,
                     num_total_benchmarks=num_total_benchmarks,
                 )
+
+                result_model_metadata = None
 
                 if dataset_config.task == SPEED:
                     scores = benchmark_speed(
@@ -1339,8 +1371,16 @@ class Benchmarker:
                             benchmark_config=benchmark_config,
                         )
                     else:
+                        result_model_metadata = (
+                            model.num_params,
+                            model.model_max_length,
+                            model.vocab_size,
+                            model.generative_type,
+                        )
+                        model_holder = [model]
+                        model = None
                         scores = finetune(
-                            model=model,
+                            model=model_holder.pop(),
                             datasets=prepared_datasets,
                             model_config=model_config,
                             dataset_config=dataset_config,
@@ -1376,15 +1416,23 @@ class Benchmarker:
                     evaluate_test_split=benchmark_config.evaluate_test_split,
                 )
                 metadata = _verified_model_metadata(model_id=model_config.model_id)
+                if result_model_metadata is None:
+                    assert model is not None
+                    result_model_metadata = (
+                        model.num_params,
+                        model.model_max_length,
+                        model.vocab_size,
+                        model.generative_type,
+                    )
                 record = BenchmarkResult(
                     dataset=dataset_config.name,
                     task=dataset_config.task.name,
                     languages=[language.code for language in dataset_config.languages],
                     model=model_id_to_be_stored,
                     results=results,
-                    num_model_parameters=model.num_params,
-                    max_sequence_length=model.model_max_length,
-                    vocabulary_size=model.vocab_size,
+                    num_model_parameters=result_model_metadata[0],
+                    max_sequence_length=result_model_metadata[1],
+                    vocabulary_size=result_model_metadata[2],
                     merge=model_config.merge,
                     generative=model_config.model_type == ModelType.GENERATIVE,
                     model_type=model_config.model_type.value,
@@ -1393,8 +1441,8 @@ class Benchmarker:
                     open=metadata.get("open"),
                     trained_from_scratch=metadata.get("trained_from_scratch"),
                     generative_type=(
-                        model.generative_type.value
-                        if model.generative_type is not None
+                        result_model_metadata[3].value
+                        if result_model_metadata[3] is not None
                         else None
                     ),
                     few_shot=few_shot,
@@ -1420,15 +1468,15 @@ class Benchmarker:
                 log(f"Results:\n{results}", level=logging.DEBUG)
                 return record
 
-            except HuggingFaceHubDown:
-                wait_time = 30
-                log(
-                    f"The Hugging Face Hub seems to be down. Retrying in {wait_time} "
-                    "seconds.",
-                    level=logging.DEBUG,
+            except HuggingFaceHubDown as error:
+                invalid_error = InvalidBenchmark(
+                    f"Failed to load dataset {dataset_config.name!r} because the "
+                    "Hugging Face Hub remained unavailable."
                 )
-                sleep(wait_time)
-                continue
+                if benchmark_config.raise_errors:
+                    raise invalid_error from error
+                invalid_error.__cause__ = error
+                return invalid_error
 
             except (InvalidBenchmark, InvalidModel) as e:
                 # If the model ID is not valid then raise an error
@@ -1449,10 +1497,15 @@ class Benchmarker:
                     raise e
                 return e
         else:
-            return InvalidBenchmark(
+            error = InvalidBenchmark(
                 f"Failed to benchmark model {model_config.model_id!r} on dataset "
                 f"{dataset_config.name!r} after {num_attempts} attempts."
             )
+            if hub_error is not None:
+                if benchmark_config.raise_errors:
+                    raise error from hub_error
+                error.__cause__ = hub_error
+            return error
 
     def _build_benchmark_config(self, **params) -> "BenchmarkConfig":
         """Build benchmark configuration from parameters.
@@ -1707,27 +1760,9 @@ class Benchmarker:
             # are cached in download-only mode.
             pass
         elif model_config.model_type is ModelType.ZERO_SHOT_CLASSIFIER:
-            if model_config.inference_backend is InferenceBackend.KEV:
-                from .benchmark_modules.kev import (  # noqa: PLC0415
-                    resolve_checkpoint_path,
-                )
-
-                resolve_checkpoint_path(
-                    model_id=model_config.model_id,
-                    revision=model_config.revision,
-                    cache_dir=model_config.model_cache_dir,
-                    token=get_hf_token(api_key=benchmark_config.api_key),
-                )
-            else:
-                from .benchmark_modules.zero_shot_classifier import (  # noqa: PLC0415
-                    _resolve_checkpoint_path,
-                )
-
-                _resolve_checkpoint_path(
-                    model_id=model_config.model_id,
-                    cache_dir=model_config.model_cache_dir,
-                    token=get_hf_token(api_key=benchmark_config.api_key),
-                )
+            self._download_model_only(
+                model_config=model_config, benchmark_config=benchmark_config
+            )
         # Skip download if the model is a local path
         elif not Path(model_config.model_id).exists():
             # Check if model is already cached before downloading

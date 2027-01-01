@@ -13,7 +13,7 @@ import collections.abc as c
 import cyrtranslit
 
 from .exceptions import InvalidBenchmark
-from .languages import BOSNIAN, SERBIAN, Language
+from .languages import BOSNIAN, MONTENEGRIN, SERBIAN, Language
 
 
 def _serbo_croatian_to_latin(text: str) -> str:
@@ -38,6 +38,7 @@ def _serbo_croatian_to_latin(text: str) -> str:
 TRANSLITERATION_FUNCTIONS: dict[Language, c.Callable[[str], str]] = {
     SERBIAN: _serbo_croatian_to_latin,
     BOSNIAN: _serbo_croatian_to_latin,
+    MONTENEGRIN: _serbo_croatian_to_latin,
 }
 
 

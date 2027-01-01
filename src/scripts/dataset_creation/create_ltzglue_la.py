@@ -13,12 +13,13 @@
 import logging
 
 import pandas as pd
-import requests
 from datasets import Dataset, DatasetDict
 
 if __package__:
+    from .dataset_downloads import download_json_records
     from .dataset_utils import preflight_private_upload
 else:
+    from dataset_downloads import download_json_records
     from dataset_utils import preflight_private_upload
 
 logging.basicConfig(level=logging.INFO)
@@ -40,9 +41,9 @@ MAX_TEST = 2048
 def main() -> None:
     """Create both LA binary and multi-class datasets."""
     logger.info("Downloading ltzGLUE-LA binary data from GitHub...")
-    bin_train = _download_split(BASE_URL_BIN, "train")
-    bin_val = _download_split(BASE_URL_BIN, "dev")
-    bin_test = _download_split(BASE_URL_BIN, "test")
+    bin_train = download_json_records(base_url=BASE_URL_BIN, split="train")
+    bin_val = download_json_records(base_url=BASE_URL_BIN, split="dev")
+    bin_test = download_json_records(base_url=BASE_URL_BIN, split="test")
 
     logger.info(
         f"Downloaded binary: {len(bin_train)} train, "
@@ -76,9 +77,9 @@ def main() -> None:
     logger.info("✓ Uploaded EuroEval/ltzglue-la-mini (binary)")
 
     logger.info("Downloading ltzGLUE-LA multi-class data from GitHub...")
-    mul_train = _download_split(BASE_URL_MULTI, "train")
-    mul_val = _download_split(BASE_URL_MULTI, "dev")
-    mul_test = _download_split(BASE_URL_MULTI, "test")
+    mul_train = download_json_records(base_url=BASE_URL_MULTI, split="train")
+    mul_val = download_json_records(base_url=BASE_URL_MULTI, split="dev")
+    mul_test = download_json_records(base_url=BASE_URL_MULTI, split="test")
 
     logger.info(
         f"Downloaded multi: {len(mul_train)} train, "
@@ -167,24 +168,6 @@ def _create_multi_df(data: list[dict]) -> pd.DataFrame:
             for item in data
         ]
     )
-
-
-def _download_split(base_url: str, split: str) -> list[dict]:
-    """Download a single split from GitHub.
-
-    Args:
-        base_url:
-            Base URL for the dataset.
-        split:
-            Split name (train, dev, test).
-
-    Returns:
-        List of records from the JSON file.
-    """
-    url = f"{base_url}/{split}.json"
-    response = requests.get(url, timeout=30)
-    response.raise_for_status()
-    return response.json()
 
 
 if __name__ == "__main__":

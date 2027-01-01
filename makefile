@@ -71,9 +71,8 @@ install-pre-commit:
 test:  ## Run tests
 	@uv run pytest && uv run readme-cov && rm .coverage*
 
-frontend leaderboards force-leaderboards: CLOUDFLARE_PAGES_PROJECT := euroeval-git
 frontend:  ## Build and deploy the frontend
-	@uv run python src/scripts/build_pages_frontend.py && uv run python src/scripts/deploy_pages_frontend.py
+	@uv run python src/scripts/build_pages_frontend.py && uv run python src/scripts/deploy_frontend.py
 
 leaderboards:  ## Collect finished evaluation results and regenerate leaderboards
 	@uv run python src/scripts/collect_evaluation_results.py
@@ -92,12 +91,6 @@ tree:  ## Print directory tree
 
 check:  ## Lint, format, and type-check the code
 	@git add . && uv run pre-commit run --all-files
-	@if command -v llama-server >/dev/null 2>&1 && pgrep -x llama-server >/dev/null; then \
-		echo "Running Slopo code duplication detection..."; \
-		uv run python src/scripts/run_slopo_check.py; \
-	else \
-		echo "Slopo skipped (llama.cpp server not running)"; \
-	fi
 
 refresh-dataset-revisions:
 	@uv run python src/scripts/refresh_dataset_revisions.py

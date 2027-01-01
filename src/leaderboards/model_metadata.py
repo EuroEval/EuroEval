@@ -89,8 +89,24 @@ def add_missing_entries(
         model_additional["generative_type"] = _get_generative_type(
             record=record, cache=cache
         )
-    if "merge" not in model_additional:
-        model_additional["merge"] = is_merge(record=record, cache=cache)
+    model_id = split_model_id(
+        model_id=plain_model_id(_model_id_from_record(record=record))
+    ).model_id
+    stored_merge = model_additional.get("merge")
+    if stored_merge is True or stored_merge == "true":
+        cache.merge[model_id] = True
+    if stored_merge is not True and stored_merge != "true":
+        if model_id not in cache.merge_checked:
+            if cache.merge.get(model_id) is not True:
+                cache.merge.pop(model_id, None)
+                is_merge(record=record, cache=cache)
+            cache.merge_checked.add(model_id)
+        if model_id in cache.merge:
+            model_additional["merge"] = cache.merge[model_id]
+        else:
+            model_additional["merge"] = is_merge(record=record, cache=cache)
+    else:
+        model_additional["merge"] = True
 
     if "commercially_licensed" not in model_additional:
         model_additional["commercially_licensed"] = is_commercially_licensed(
@@ -106,7 +122,7 @@ def add_missing_entries(
         )
     if "model_url" not in model_additional or model_additional["model_url"] is None:
         model_additional["model_url"] = _generate_model_url_with_cache(
-            model_id=plain_model_id(get_model_name(record=record)), cache=cache
+            model_id=_model_id_from_record(record=record), cache=cache
         )
     model_additional["release_date"] = _get_release_date(record=record, cache=cache)
     _add_numeric_metadata(record=record, additional=model_additional, cache=cache)
@@ -178,13 +194,15 @@ def _generate_model_url_with_cache(model_id: str, cache: Cache) -> str | None:
     Returns:
         The model URL, or None if no URL could be generated.
     """
+    removal_identity = model_id
     model_id = split_model_id(model_id=plain_model_id(model_id)).model_id
     if model_id in cache.model_url:
         return cache.model_url[model_id]
 
     model_url = generate_model_url(model_id=model_id)
     if model_url is None and ask_user_to_remove_model(model_id=model_id):
-        _remove_model_results(model_id=model_id)
+        _remove_model_results(model_id=removal_identity)
+        cache.removed_models.add(removal_identity)
     cache.model_url[model_id] = model_url
     return model_url
 
@@ -199,7 +217,7 @@ def _remove_model_results(model_id: str) -> None:
         model_id:
             The model id whose result directory should be removed.
     """
-    model_dir = RESULTS_DIR / sanitise_model_dir_name(plain_model_id(model_id))
+    model_dir = RESULTS_DIR / sanitise_model_dir_name(model_id)
     shutil.rmtree(model_dir, ignore_errors=True)
     logger.info(f"Removed result directory {model_dir.name} for {model_id}.")
 
@@ -286,7 +304,7 @@ def _model_id_from_record(record: dict) -> str:
     Returns:
         The model id, with any surrounding anchor tag stripped.
     """
-    model_id = get_model_name(record)
+    model_id = record.get("model_info", {}).get("id") or get_model_name(record)
     if model_id.startswith("<a href="):
         model_id_match = re.search(r">(.+?)<", model_id)
         if model_id_match:
@@ -337,7 +355,7 @@ def _get_release_date(record: dict, cache: Cache) -> str | None:
         return existing
 
     model_id = split_model_id(
-        model_id=plain_model_id(get_model_name(record=record))
+        model_id=plain_model_id(_model_id_from_record(record=record))
     ).model_id
     if model_id in cache.release_date:
         cached = cache.release_date[model_id]
@@ -513,7 +531,7 @@ def _infer_commercial_from_hf_licence(
 
 
 def is_merge(record: dict, cache: Cache) -> bool:
-    """Determines if a model is a merged model.
+    """Determines if a model or any ancestor is a merged model.
 
     Args:
         record:
@@ -522,37 +540,64 @@ def is_merge(record: dict, cache: Cache) -> bool:
             The cache.
 
     Returns:
-        Whether the model is a merged model.
+        Whether the model or any model in its ancestry is a merged model.
     """
     model_id = split_model_id(
         model_id=plain_model_id(_model_id_from_record(record=record))
     ).model_id
-
     if model_id in cache.merge:
         return cache.merge[model_id]
-
-    # Fresh models do not appear on the model hub, so we assume they are not merge
-    # models
     if model_id.startswith("fresh"):
         cache.merge[model_id] = False
         return False
 
-    # Fetch model info from the model hub, and assume that it is not a merged model if
-    # the model is not found
+    local_tags = record.get("model_info", {}).get("tags", [])
+    if any(
+        tag in {"merge", "mergekit"} or tag.startswith("base_model:merge:")
+        for tag in local_tags
+    ):
+        cache.merge[model_id] = True
+        return True
     api = HfApi()
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", category=UserWarning)
-            model_info = api.model_info(repo_id=model_id)
-    except (RepositoryNotFoundError, HFValidationError):
-        cache.merge[model_id] = False
-        return False
-
-    # A model is a merge model if it has merge-related tags
-    merge_tags = ["merge", "mergekit"]
-    has_merge_tag = any(tag in (model_info.tags or []) for tag in merge_tags)
-    cache.merge[model_id] = has_merge_tag
-    return has_merge_tag
+    pending = [model_id]
+    visited: set[str] = set()
+    while pending:
+        current = pending.pop()
+        if current in visited:
+            continue
+        visited.add(current)
+        if cache.merge.get(current) is True:
+            cache.merge[model_id] = True
+            return True
+        if current in cache.merge_parents:
+            pending.extend(cache.merge_parents[current])
+            continue
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", category=UserWarning)
+                info = api.model_info(repo_id=current)
+        except (RepositoryNotFoundError, HFValidationError):
+            cache.merge_parents[current] = []
+            continue
+        tags = set(info.tags or [])
+        card_data = info.card_data
+        relation = (
+            getattr(card_data, "base_model_relation", None) if card_data else None
+        )
+        if relation == "merge" or any(
+            tag == "merge" or tag == "mergekit" or tag.startswith("base_model:merge:")
+            for tag in tags
+        ):
+            cache.merge[current] = True
+            cache.merge[model_id] = True
+            return True
+        parents = getattr(card_data, "base_model", None) if card_data else None
+        if isinstance(parents, str):
+            parents = [parents]
+        cache.merge_parents[current] = list(parents or [])
+        pending.extend(parent for parent in parents or [] if parent not in visited)
+    cache.merge[model_id] = False
+    return False
 
 
 def is_open(record: dict, cache: Cache) -> bool:

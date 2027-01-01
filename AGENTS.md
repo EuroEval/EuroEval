@@ -5,6 +5,13 @@ robust evaluation of language models on European tasks. Can evaluate encoders, b
 decoders and instruction tuned decoders. The repo contains both the evaluation
 framework, frontend, and leaderboard generation.
 
+## Git workflow
+
+- Create a feature branch before making changes; do not work directly on `main`.
+- Commit all intended changes to the feature branch before finishing the task.
+- Do not leave staged, unstaged, or untracked task changes on `main`, or leave
+  uncommitted task changes on a feature branch. Preserve unrelated user changes.
+
 ## Project Overview
 
 ### Evaluation Framework
@@ -15,18 +22,19 @@ Python package with config in `pyproject.toml` and source code in `src/euroeval`
 
 Vue.js + Typescript + Vite frontend with configs in the repo root (e.g., `package.json`,
 `vite.config.ts`, `tsconfig.json`) and source code in `src/frontend`. Deployment is
-handled with Vercel. Manage all JavaScript packages and scripts with pnpm; do not use
+handled on Sparkie. Manage all JavaScript packages and scripts with pnpm; do not use
 npm, npx, or another package manager. The repository pins pnpm in `package.json` and
 commits `pnpm-lock.yaml`. Install with `pnpm install --frozen-lockfile`; run scripts
 with `pnpm run <script>` and package binaries with `pnpm exec <command>`.
 
-To build and deploy the frontend to production, run `make frontend`. This builds the
-project with `vercel build --prod` and deploys it with
-`vercel deploy --prebuilt --prod`.
+With explicit production permission, run `make frontend` to publish a verified
+static build on Sparkie over SSH. Set `EUROEVAL_USE_PUBLISHED_DATA=1` for a
+code-only build without local leaderboard output. See
+[ADR 0016](docs/adr/0016-website-compose.md) for deployment and rollback.
 
 ### Production API deployment
 
-The Sparkie API and Redis are managed by `compose.api.yaml`. Use
+The Sparkie website, API and Redis are managed by `compose.api.yaml` as one project. Use
 `src/scripts/api_compose.py` and the private server-side runtime override, never manual
 container recreation. Read the local-deployment section of
 `VOLUNTEER_WORKER_OPERATIONS.md` before changing the deployment or advertised worker

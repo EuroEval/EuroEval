@@ -81,6 +81,22 @@ class TestCacheFromResultsDir:
         assert "model/b" in cache.commercially_licensed
         assert cache.commercially_licensed["model/b"] is True
 
+    @pytest.mark.parametrize("values", [(False, "true"), ("false", True)])
+    def test_merge_evidence_is_monotonic_across_record_order(
+        self, tmp_path: Path, values: tuple[object, object]
+    ) -> None:
+        """Positive merge evidence wins over stale negative records."""
+        model_dir = tmp_path / "test_model"
+        model_dir.mkdir()
+        for index, value in enumerate(values):
+            record = _make_eee_record(model_id="test/model", model_name="test/model")
+            record["model_info"]["additional_details"]["merge"] = value
+            (model_dir / f"ds{index}__test__zeroshot.json").write_text(
+                json.dumps(record)
+            )
+        cache = Cache.from_results_dir(results_dir=tmp_path)
+        assert cache.merge["test/model"] is True
+
     def test_null_release_date_does_not_shadow_known_one(self, tmp_path: Path) -> None:
         """A stored null must not outweigh a date recorded elsewhere.
 

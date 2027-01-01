@@ -10,9 +10,10 @@ from euroeval.data_models import BenchmarkResult, DatasetConfig, ResultIdentity
 from euroeval.dataset_configs import get_all_dataset_configs
 from euroeval.eee_utils import benchmark_result_to_eee_dict
 from euroeval.enums import ModelType, ShotMode
+from euroeval.exceptions import InvalidBenchmark
 from euroeval.languages import get_all_languages, get_correct_language_codes
 
-from .types import EEERecord, Lease, canonical_json
+from .types import EEERecord, InvalidBenchmarkOutcome, Lease, canonical_json
 
 
 def official_dataset_configs(language: str, model_type: str) -> list[DatasetConfig]:
@@ -66,6 +67,7 @@ class Evaluator(t.Protocol):
         on_plan: t.Callable[[t.Sequence[str]], t.Sequence[ResultIdentity] | None]
         | None = None,
         on_result: t.Callable[[EEERecord], None] | None = None,
+        on_invalid_benchmark: t.Callable[[InvalidBenchmarkOutcome], None] | None = None,
         completed_identities: set[str] | None = None,
     ) -> list[EEERecord]:
         """Evaluate one language and write isolated JSONL output.
@@ -79,6 +81,8 @@ class Evaluator(t.Protocol):
                 Receives the complete applicable identity plan.
             on_result (optional):
                 Receives each durably written result.
+            on_invalid_benchmark (optional):
+                Receives invalid ordinary evaluations, never canary failures.
             completed_identities (optional):
                 Previously completed suffixes to omit from evaluation.
 
@@ -120,6 +124,7 @@ class EuroEvalEvaluator(Evaluator):
         on_plan: t.Callable[[t.Sequence[str]], t.Sequence[ResultIdentity] | None]
         | None = None,
         on_result: t.Callable[[EEERecord], None] | None = None,
+        on_invalid_benchmark: t.Callable[[InvalidBenchmarkOutcome], None] | None = None,
         completed_identities: set[str] | None = None,
     ) -> list[EEERecord]:
         """Run validation-only EuroEval with remote code disabled.
@@ -136,6 +141,8 @@ class EuroEvalEvaluator(Evaluator):
                 Receives the complete applicable identity plan.
             on_result (optional):
                 Receives each durably written result.
+            on_invalid_benchmark (optional):
+                Receives invalid ordinary evaluations, never canary failures.
             completed_identities (optional):
                 Previously completed suffixes to omit from evaluation.
 
@@ -232,6 +239,33 @@ class EuroEvalEvaluator(Evaluator):
                         ]
                     )
 
+            def report_invalid(
+                identity: ResultIdentity, error: InvalidBenchmark
+            ) -> None:
+                """Adapt a failed ordinary evaluation to a bounded protocol outcome.
+
+                Args:
+                    identity:
+                        Identity of the evaluation that cannot produce a score.
+                    error:
+                        Diagnostic failure from the benchmarker.
+                """
+                if on_invalid_benchmark is not None:
+                    on_invalid_benchmark(
+                        InvalidBenchmarkOutcome(
+                            identity_suffix=json.dumps(
+                                [
+                                    identity.dataset,
+                                    identity.validation_split,
+                                    identity.few_shot,
+                                ],
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                            ),
+                            reason=(str(error).strip() or type(error).__name__)[:512],
+                        )
+                    )
+
             results = benchmarker.benchmark(
                 model=lease.model_id,
                 task=None,
@@ -249,6 +283,11 @@ class EuroEvalEvaluator(Evaluator):
                 completed_identities=completed_results,
                 on_plan=report_plan if on_plan is not None else None,
                 on_result=checkpoint,
+                **(
+                    {"on_invalid_benchmark": report_invalid}
+                    if on_invalid_benchmark is not None
+                    else {}
+                ),
             )
             for result in results:
                 checkpoint(result)

@@ -340,6 +340,61 @@ A huge thank you to all the contributors who have helped make this project a suc
         alt="Contributor avatar for ZiyanZhuang"
     />
 </a>
+<a href="https://github.com/sarankumar1325">
+    <img
+        src="https://avatars.githubusercontent.com/u/120080287"
+        width=50
+        alt="Contributor avatar for sarankumar1325"
+    />
+</a>
+
+<a href="https://github.com/bassam-111">
+    <img
+        src="https://avatars.githubusercontent.com/u/164427828"
+        width=50
+        alt="Contributor avatar for bassam-111"
+    />
+</a>
+
+<a href="https://github.com/BirgerMoell">
+    <img
+        src="https://avatars.githubusercontent.com/u/1704131"
+        width=50
+        alt="Contributor avatar for BirgerMoell"
+    />
+</a>
+
+<a href="https://github.com/zuraiz-anjum">
+    <img
+        src="https://avatars.githubusercontent.com/u/218670708"
+        width=50
+        alt="Contributor avatar for zuraiz-anjum"
+    />
+</a>
+
+<a href="https://github.com/hassaanch23">
+    <img
+        src="https://avatars.githubusercontent.com/u/125120351"
+        width=50
+        alt="Contributor avatar for hassaanch23"
+    />
+</a>
+
+<a href="https://github.com/Honorllq">
+    <img
+        src="https://avatars.githubusercontent.com/u/96655721"
+        width=50
+        alt="Contributor avatar for Honorllq"
+    />
+</a>
+
+<a href="https://github.com/alialrikabi313">
+    <img
+        src="https://avatars.githubusercontent.com/u/180556501"
+        width=50
+        alt="Contributor avatar for alialrikabi313"
+    />
+</a>
 
 ### Contribute to EuroEval
 

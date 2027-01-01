@@ -125,6 +125,7 @@ def test_make_publish_rejects_development_metadata_before_mutations(
     package.mkdir()
     original = f'[project]\nname = "EuroEval"\nversion = "{version}"\n'
     (tmp_path / "pyproject.toml").write_text(original, encoding="utf-8")
+    shutil.copytree(source / "src/euroeval_shared", tmp_path / "src/euroeval_shared")
     for directory in ("build", "dist"):
         (tmp_path / directory).mkdir()
         (tmp_path / directory / "sentinel").write_text("keep", encoding="utf-8")
@@ -176,7 +177,7 @@ def test_publish_wrapper_orders_all_stages_and_stops_on_release_failure(
         "#!/bin/sh\n"
         'case "$*" in *get_project_version*) echo 18.4.0; exit 0 ;; esac\n'
         'echo "uv $*" >> "$COMMAND_LOG"\n'
-        'case "$*" in *build_pages_frontend.py*|*deploy_pages_frontend.py*) '
+        'case "$*" in *build_pages_frontend.py*|*deploy_frontend.py*) '
         '[ "$FAIL_FRONTEND" != yes ] || exit 1 ;; esac\n'
         'if [ "$1" = publish ]; then\n'
         '  echo "package $(grep name pyproject.toml)" >> "$COMMAND_LOG"\n'
@@ -213,7 +214,7 @@ def test_publish_wrapper_orders_all_stages_and_stops_on_release_failure(
     )
     dev = next(i for i, line in enumerate(commands) if "--add-dev" in line)
     frontend = next(
-        i for i, line in enumerate(commands) if "deploy_pages_frontend.py" in line
+        i for i, line in enumerate(commands) if "deploy_frontend.py" in line
     )
     assert euro < scandeval < release < frontend < dev
     assert not any("sync-production-version" in line for line in commands)
@@ -233,7 +234,7 @@ def test_publish_wrapper_orders_all_stages_and_stops_on_release_failure(
     assert failed.returncode != 0
     failure_commands = log.read_text(encoding="utf-8")
     assert "--add-dev" not in failure_commands
-    assert "deploy_pages_frontend.py" not in failure_commands
+    assert "deploy_frontend.py" not in failure_commands
     assert "Published!" not in failed.stdout
 
     log.unlink()
@@ -336,6 +337,7 @@ def test_scandeval_make_target_builds_wheel_with_both_cli_modules(
     shutil.copy(source / "LICENSE", tmp_path / "LICENSE")
     shutil.copytree(source / "src/euroeval", tmp_path / "src/euroeval")
     shutil.copytree(source / "src/euroeval_worker", tmp_path / "src/euroeval_worker")
+    shutil.copytree(source / "src/euroeval_shared", tmp_path / "src/euroeval_shared")
     (tmp_path / "src/scripts").mkdir()
     shutil.copy(
         source / "src/scripts/versioning.py", tmp_path / "src/scripts/versioning.py"
@@ -456,6 +458,10 @@ def test_scandeval_make_target_builds_wheel_with_both_cli_modules(
             "-c",
             "import importlib.metadata as m; "
             "assert m.version('ScandEval') == '1.2.3'; "
+            "from euroeval_shared import resolve_model_metadata; "
+            "assert resolve_model_metadata(pipeline_tag=None, "
+            "config={'architectures': ['LlamaForCausalLM'], "
+            "'model_type': 'llama'}).model_type == 'generative'; "
             "assert not any(d.metadata['Name'].lower() == 'euroeval' "
             "for d in m.distributions())",
         ],

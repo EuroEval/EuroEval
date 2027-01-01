@@ -40,6 +40,127 @@ jobs:
 
       - name: Run pre-commit hooks
         uses: pre-commit/action@v3.0.1
+        env:
+          SKIP: slopo
+
+  slopo:
+    timeout-minutes: 90
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install uv and set up Python
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Restore Jina GGUF model
+        id: jina-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: .cache/jina
+          key: jina-code-embeddings-0.5b-IQ4_XS-v1
+
+      - name: Restore Slopo database
+        id: slopo-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: .slopo/check-*/slopo.db*
+          key: slopo-db-v1-linux-${{ hashFiles('slopo.conf.yaml', '.pre-commit-config.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            slopo-db-v1-linux-${{ hashFiles('slopo.conf.yaml', '.pre-commit-config.yaml') }}-
+
+      - name: Download Jina GGUF model
+        if: steps.jina-cache.outputs.cache-hit != 'true'
+        env:
+          HF_TOKEN: ${{ secrets.HUGGINGFACE_API_KEY }}
+        run: |
+          uvx --from huggingface-hub hf download \
+            jinaai/jina-code-embeddings-0.5b-GGUF \
+            jina-code-embeddings-0.5b-IQ4_XS.gguf \
+            --local-dir .cache/jina
+
+      - name: Save Jina GGUF model
+        if: steps.jina-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: .cache/jina
+          key: jina-code-embeddings-0.5b-IQ4_XS-v1
+
+      - name: Start llama.cpp embedding server
+        run: |
+          docker run -d --name llama-server --network host \
+            -v "$PWD/.cache/jina:/models:ro" \
+            ghcr.io/ggml-org/llama.cpp:server \
+            --embedding -m /models/jina-code-embeddings-0.5b-IQ4_XS.gguf \
+            --port 8080 --ctx-size 32768 --pooling last
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --max-time 2 http://localhost:8080/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs llama-server
+          exit 1
+
+      - name: Install Slopo pre-commit environment
+        run: uvx pre-commit install-hooks
+
+      - name: Run Slopo pre-commit hook
+        timeout-minutes: 80
+        run: |
+          set -o pipefail
+          docker logs --follow llama-server > >(tee llama-server.log) 2>&1 &
+          log_tail_pid=$!
+          trap 'kill "$log_tail_pid" 2>/dev/null || true; wait "$log_tail_pid" 2>/dev/null || true' EXIT
+          uvx pre-commit run slopo --all-files
+
+      - name: Validate Slopo database for caching
+        id: slopo-db
+        if: always() && !cancelled()
+        run: |
+          python - <<'PY'
+          import os
+          import sqlite3
+          from pathlib import Path
+
+          databases = list(Path(".slopo").glob("check-*/slopo.db"))
+          valid = bool(databases)
+          for database in databases:
+              try:
+                  connection = sqlite3.connect(database=database)
+                  try:
+                      valid = valid and connection.execute("PRAGMA quick_check").fetchall() == [("ok",)]
+                  finally:
+                      connection.close()
+              except sqlite3.Error:
+                  valid = False
+          with Path(os.environ["GITHUB_OUTPUT"]).open(mode="a") as output:
+              print(f"valid={str(valid).lower()}", file=output)
+          PY
+
+      - name: Save Slopo database
+        if: always() && !cancelled() && steps.slopo-db.outputs.valid == 'true' && steps.slopo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: .slopo/check-*/slopo.db*
+          key: slopo-db-v1-linux-${{ hashFiles('slopo.conf.yaml', '.pre-commit-config.yaml') }}-${{ github.sha }}
+
+      - name: Preserve Slopo diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: slopo-diagnostics
+          path: |
+            llama-server.log
+            .slopo/check-*/report/
+            .slopo-check-*/report/
+          include-hidden-files: true
+          if-no-files-found: ignore
 
   pytest-linux:
     if: github.event_name == 'push' || github.event.pull_request.draft == false

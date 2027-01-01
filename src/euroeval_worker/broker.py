@@ -20,6 +20,7 @@ from .types import (
     Claim,
     EEERecord,
     HardwareReport,
+    InvalidBenchmarkOutcome,
     Lease,
     auth_poll_from_dict,
     auth_start_from_dict,
@@ -173,6 +174,7 @@ class BrokerClient:
         lease_id: str,
         *,
         applicable_identity_suffixes: tuple[str, ...] | None = None,
+        invalid_benchmarks: tuple[InvalidBenchmarkOutcome, ...] = (),
     ) -> str:
         """Mark all records for a lease as accepted and return its identifier.
 
@@ -183,6 +185,8 @@ class BrokerClient:
                 Identifier of the lease to finalise.
             applicable_identity_suffixes:
                 Selected result identities, when known.
+            invalid_benchmarks:
+                Invalid ordinary evaluations, omitted from the payload when empty.
 
         Returns:
             The broker submission identifier.
@@ -199,6 +203,15 @@ class BrokerClient:
                 **(
                     {"applicable_identity_suffixes": list(applicable_identity_suffixes)}
                     if applicable_identity_suffixes is not None
+                    else {}
+                ),
+                **(
+                    {
+                        "invalid_benchmarks": [
+                            item.to_dict() for item in invalid_benchmarks
+                        ]
+                    }
+                    if invalid_benchmarks
                     else {}
                 ),
             },
