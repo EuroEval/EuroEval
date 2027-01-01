@@ -56,7 +56,10 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 - Tool-calling accuracy now counts malformed model outputs as failed calls even when
   running Python with `-O` or when a prediction exceeds the JSON decoder's nesting or
-  integer length limits.
+  integer length limits. This was contributed by @Honorllq ✨
+- The `math` metric no longer stalls on answers with a long run of whitespace. An answer
+  with 1,000 spaces took about a second to score, and one with 4,000 over a minute. This
+  was contributed by @hassaanch23 ✨
 - Retry transient Hugging Face dataset outages with bounded backoff for up to 10.5 minutes,
   while classifying missing datasets and credential failures as invalid benchmarks.
 - An `eval.yaml` with a non-string value in a string field (such as `prompt_template`,
@@ -112,6 +115,9 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - JSON extraction from generated output, used by token classification, logic puzzles
   and LLM-as-a-judge, now skips brace-delimited text that is not a JSON dictionary
   (such as a placeholder in the reasoning) instead of giving up on the sample.
+  This was contributed by @sarankumar1325 ✨
+- Keep keyword argument names in the cache keys of `cache_arguments()`, so calls
+  such as `f(a=1)` and `f(b=1)` no longer share a cached result.
   This was contributed by @sarankumar1325 ✨
 
 ## [v18.6.0] - 2026-12-10
