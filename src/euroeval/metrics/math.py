@@ -526,6 +526,10 @@ _COMMAND = re.compile(r"\\([A-Za-z]+)")
 
 _TOKEN = re.compile(r"[-+]?\w+")
 
+# `\frac12` is a half: without braces, LaTeX reads one character per argument. A sign
+# is read together with the character after it, so `\frac-12` is minus a half.
+_FRACTION_TOKEN = re.compile(r"[-+]?[^\W_]")
+
 _POWER = re.compile(r"\s*\^")
 
 _BARE_POWER = re.compile(r"\s*([-+]?\w+)")
@@ -764,8 +768,11 @@ def _build(tree: ast.Expression) -> sympy.Expr:
             if len(node.id) > _MAX_SYMBOL_CHARS:
                 raise MathParseError("symbol name is too long")
             return _CONSTANTS.get(node.id, sympy.Symbol(node.id))
+        if isinstance(node, ast.Set) and len(node.elts) == 1:
+            # LaTeX braces only group, as in `-{5}`; a set has escaped braces
+            return build(node.elts[0])
         if isinstance(node, ast.UnaryOp):
-            operand = build(node.operand)
+            operand = _operand(node.operand, build)
             if isinstance(node.op, ast.USub):
                 return -operand
             if isinstance(node.op, ast.UAdd):
@@ -778,7 +785,7 @@ def _build(tree: ast.Expression) -> sympy.Expr:
                 raise MathParseError("unsupported function call")
             if len(node.args) != 1 or node.keywords:
                 raise MathParseError("function takes exactly one argument")
-            return _FUNCTIONS[node.func.id](build(node.args[0]))
+            return _FUNCTIONS[node.func.id](_operand(node.args[0], build))
         return _structure(node, build)
 
     return build(tree)
@@ -803,9 +810,7 @@ def _binary(node: ast.BinOp, build: t.Callable[[ast.AST], sympy.Expr]) -> sympy.
     Raises:
         MathParseError: If the operator is not arithmetic.
     """
-    left, right = build(node.left), build(node.right)
-    if isinstance(left, sympy.Tuple) or isinstance(right, sympy.Tuple):
-        raise MathParseError("a sequence is not an arithmetic operand")
+    left, right = _operand(node.left, build), _operand(node.right, build)
     if isinstance(node.op, ast.Add):
         return sympy.Add(left, right)
     if isinstance(node.op, ast.Sub):
@@ -822,6 +827,27 @@ def _binary(node: ast.BinOp, build: t.Callable[[ast.AST], sympy.Expr]) -> sympy.
     if isinstance(node.op, ast.Mod):
         return sympy.Mod(left, right)
     raise MathParseError("unsupported operator")
+
+
+def _operand(node: ast.AST, build: t.Callable[[ast.AST], sympy.Expr]) -> sympy.Expr:
+    """Build a node that arithmetic is done on.
+
+    Args:
+    node:
+        Syntax-tree node to process.
+    build:
+        Callback that builds a syntax-tree node as a SymPy expression.
+
+    Returns:
+        The value the node denotes.
+
+    Raises:
+        MathParseError: If the node is a sequence.
+    """
+    operand = build(node)
+    if isinstance(operand, sympy.Tuple):
+        raise MathParseError("a sequence is not an arithmetic operand")
+    return operand
 
 
 def _constant(node: ast.Constant) -> sympy.Expr:
@@ -1016,6 +1042,9 @@ def _exponent_size(node: ast.expr) -> float | None:
         return abs(float(node.value))
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
         return _exponent_size(node.operand)
+    if isinstance(node, ast.Set) and len(node.elts) == 1:
+        # Braces around a value only group it
+        return _exponent_size(node.elts[0])
     if isinstance(node, ast.BinOp) and isinstance(
         node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod)
     ):
@@ -1207,8 +1236,8 @@ def _rewrite(text: str, depth: int) -> str | None:
         name = match.group(1)
         after = match.end()
         if name in ("frac", "dfrac", "tfrac", "cfrac"):
-            numerator, after = _argument(text, after)
-            denominator, after = _argument(text, after)
+            numerator, after = _argument(text, after, token=_FRACTION_TOKEN)
+            denominator, after = _argument(text, after, token=_FRACTION_TOKEN)
             if numerator is None or denominator is None:
                 return None
             left, right = (
@@ -1270,7 +1299,9 @@ def _rewrite(text: str, depth: int) -> str | None:
     return re.sub(r"\s+", " ", rewritten) if depth == 0 else rewritten
 
 
-def _argument(text: str, position: int) -> tuple[str | None, int]:
+def _argument(
+    text: str, position: int, token: re.Pattern[str] = _TOKEN
+) -> tuple[str | None, int]:
     """Read one LaTeX argument, either braced or a single token.
 
     Args:
@@ -1278,6 +1309,8 @@ def _argument(text: str, position: int) -> tuple[str | None, int]:
         Text to process.
     position:
         Starting index in the source text.
+    token (optional):
+        Pattern of an argument without braces. Defaults to a whole number or name.
 
     Returns:
         The argument and the position after it, or None and where reading stopped.
@@ -1289,7 +1322,7 @@ def _argument(text: str, position: int) -> tuple[str | None, int]:
     if text[position] == "{":
         content, end = _balanced(text, position)
         return content, end
-    match = _TOKEN.match(text, position)
+    match = token.match(text, position)
     if match is None:
         return None, position
     if match.group(0)[:1] in "+-" and len(match.group(0)) > 2:
