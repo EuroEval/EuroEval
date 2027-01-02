@@ -531,13 +531,11 @@ _POWER = re.compile(r"\s*\^")
 _BARE_POWER = re.compile(r"\s*([-+]?\w+)")
 
 # An integer ending the text, unless it is part of a decimal, an exponent or a longer
-# number. The sign in `10^-2`, `2**-3` and `1e-5` belongs to the exponent.
-_WHOLE_PART = re.compile(
-    r"(^|(?<!\^)(?<!\*\*)(?<!\d[eE])[-+]|(?<!\*)\*|[/,(\[{])\s*(\d+)\s*$"
-)
+# number. The sign in `1e-5` belongs to the exponent.
+_WHOLE_PART = re.compile(r"(^|(?<!\d[eE])[-+]|(?<!\*)\*|[/,(\[{])\s*(\d+)\s*$")
 
-# Another factor right after a fraction, which makes the whole term a product
-_NEXT_FACTOR = re.compile(r"\s*(?:[\^(]|\*\*|\\sqrt|\\[dtc]?frac)")
+# A signed exponent ending the text, such as `10^-2` or `2 ** -3`
+_SIGNED_EXPONENT = re.compile(r"(?:\^|\*\*)\s*[-+]\s*\d+\s*$")
 
 _HEADS = r"(?:pi|E|oo|sqrt|abs|exp|log|ln|sin|cos|tan)"
 
@@ -557,6 +555,13 @@ _LAYOUT = re.compile(
 )
 
 _TEXTISH = re.compile(r"\\(?:text|textrm|mathrm|mbox|mathsf|mathbb|mathcal)\s*")
+
+# Another factor right after a fraction, which makes the whole term a product. A text
+# command such as `\mathrm{3}` is rewritten to `(3)`, and an empty one to a space.
+_NEXT_FACTOR = re.compile(
+    rf"(?:\s|{_TEXTISH.pattern}\{{\s*\}})*"
+    rf"(?:[\^(]|\*\*|\\sqrt|\\[dtc]?frac|{_TEXTISH.pattern}(?!\{{\s*\}}))"
+)
 
 _PLAIN_IN_TEXT = re.compile(r"^[\d\s.,+\-*/=:%]+$")
 
@@ -1217,6 +1222,7 @@ def _rewrite(text: str, depth: int) -> str | None:
             if (
                 numerator.strip().isdecimal()
                 and denominator.strip().isdecimal()
+                and _SIGNED_EXPONENT.search(out[-1]) is None
                 and _NEXT_FACTOR.match(text, after) is None
             ):
                 # `2\frac{1}{2}` is the mixed number 2.5 rather than a product.

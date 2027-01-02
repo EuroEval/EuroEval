@@ -238,7 +238,10 @@ class TestSymbolicEquivalence:
             (r"2.5\frac{1}{2}", "1.25"),
             (r"2^2\frac{1}{2}", "2"),
             (r"10^-2\frac{1}{2}", "0.005"),
+            (r"10^ -2\frac{1}{2}", "0.005"),
+            (r"10^\, -2\frac{1}{2}", "0.005"),
             (r"2**3\frac{1}{2}", "4"),
+            (r"2 ** -3\frac{1}{2}", "0.0625"),
             (r"1e-5\frac{1}{2}", "0.000005"),
             (r"\sqrt 4\frac{1}{2}", "1"),
             (r"2\frac{\pi}{4}", r"\frac{\pi}{2}"),
@@ -246,6 +249,11 @@ class TestSymbolicEquivalence:
             (r"2\frac{1}{2}^2", "0.5"),
             (r"2\frac{1}{2}\frac{1}{3}", r"\frac{1}{3}"),
             (r"2\frac{1}{2}\sqrt[3]{8}", "2"),
+            # A text command around a number is a factor, and an empty one is a space
+            (r"2\frac{1}{2}\mathrm{3}", "3"),
+            (r"2\frac{1}{2} \text 3", "3"),
+            (r"2\frac{1}{2}\text{ }(4)", "4"),
+            (r"2\frac{1}{2}\text{ }", "2.5"),
         ],
     )
     def test_expressions_equal_their_values(self, left: str, right: str) -> None:
@@ -267,6 +275,7 @@ class TestSymbolicEquivalence:
             (r"\frac{1}{2}", "0.51"),
             (r"2\frac{1}{2}", "1"),
             (r"1 234\frac{1}{2}", "234.5"),
+            (r"2\frac{1}{2}\mathrm{3}", "7.5"),
             ("1,000", "1001"),
             ("99999999999", "100000000000"),
             ("123456789012", "123456789013"),
