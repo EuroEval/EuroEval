@@ -63,6 +63,8 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - The `math` metric now reads an integer in front of a fraction as a mixed number, so
   `2\frac{1}{2}` is 2.5. It was read as the product 1, so correct answers were scored as
   wrong and an answer of `1` was accepted. This was contributed by @hassaanch23 ✨
+- The `math` metric preserves multiplication after signed exponents, including repeated
+  unary signs and scientific notation with a trailing decimal point in the mantissa.
 - Retry transient Hugging Face dataset outages with bounded backoff for up to 10.5 minutes,
   while classifying missing datasets and credential failures as invalid benchmarks.
 - An `eval.yaml` with a non-string value in a string field (such as `prompt_template`,

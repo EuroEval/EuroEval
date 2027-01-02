@@ -532,10 +532,12 @@ _BARE_POWER = re.compile(r"\s*([-+]?\w+)")
 
 # An integer ending the text, unless it is part of a decimal, an exponent or a longer
 # number. The sign in `1e-5` belongs to the exponent.
-_WHOLE_PART = re.compile(r"(^|(?<!\d[eE])[-+]|(?<!\*)\*|[/,(\[{])\s*(\d+)\s*$")
+_WHOLE_PART = re.compile(
+    r"(^|(?<!\d[eE])(?<!\d\.[eE])[-+]|(?<!\*)\*|[/,(\[{])\s*(\d+)\s*$"
+)
 
 # A signed exponent ending the text, such as `10^-2` or `2 ** -3`
-_SIGNED_EXPONENT = re.compile(r"(?:\^|\*\*)\s*[-+]\s*\d+\s*$")
+_SIGNED_EXPONENT = re.compile(r"(?:\^|\*\*)\s*(?:[-+]\s*)+\d+\s*$")
 
 _HEADS = r"(?:pi|E|oo|sqrt|abs|exp|log|ln|sin|cos|tan)"
 

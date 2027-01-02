@@ -420,6 +420,28 @@ def test_metric_mean_and_empty_input() -> None:
     assert _score([], []) is None
 
 
+@pytest.mark.parametrize(
+    ("expression", "value"),
+    [
+        (r"4**--2\frac{1}{2}", "8"),
+        (r"1.e-3\frac{1}{2}", "0.0005"),
+        (r"1.e+3\frac{1}{2}", "500"),
+    ],
+)
+def test_metric_preserves_products_after_signed_exponents(
+    expression: str, value: str
+) -> None:
+    """A fraction after a signed exponent stays a product, not a mixed number.
+
+    Args:
+        expression:
+            The expression containing a signed exponent followed by a fraction.
+        value:
+            The expected value of the product.
+    """
+    assert _score([rf"\boxed{{{expression}}}"], [value]) == 1.0
+
+
 @pytest.mark.parametrize("prediction", ["x=" * 400 + "5", "1e999999999%"])
 def test_metric_scores_adversarial_predictions(prediction: str) -> None:
     """Adversarial decimal and assignment inputs still produce a score.
