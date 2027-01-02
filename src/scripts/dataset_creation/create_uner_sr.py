@@ -48,13 +48,11 @@ def main() -> None:
     val_size = 256
     test_size = 2048
 
-    final_val_df = val_df.sample(n=val_size, random_state=4242).reset_index(drop=True)
+    final_val_df = val_df.sample(n=val_size, random_state=4242)
     remaining_val_samples = val_df[~val_df.index.isin(final_val_df.index)]
     test_df = pd.concat([test_df, remaining_val_samples], ignore_index=True)
 
-    final_train_df = train_df.sample(n=train_size, random_state=4242).reset_index(
-        drop=True
-    )
+    final_train_df = train_df.sample(n=train_size, random_state=4242)
     remaining_train_samples = train_df[~train_df.index.isin(final_train_df.index)]
 
     n_missing_test_samples = test_size - len(test_df)

@@ -46,25 +46,29 @@ def main() -> None:
     upper_bound = MAX_NUM_CHARS_IN_ARTICLE
     train_df = train_df[text_lengths.between(lower_bound, upper_bound)]
 
+    # The source contains several summaries of the same article, so only keep one of
+    # them to avoid overlap between the splits
+    train_df = train_df.drop_duplicates(subset=["text"])
+
     # Create validation split from train data
     val_size = 256
     val_df = train_df.sample(n=val_size, random_state=4242)
-    val_df = val_df.reset_index(drop=True)
 
     # Remove validation samples from train data and reset index
     remaining_train = train_df.drop(val_df.index.tolist()).reset_index(drop=True)
+    val_df = val_df.reset_index(drop=True)
 
     # Create test split from remaining train data
-    test_size = 2048
+    test_size = 1024
     test_df = remaining_train.sample(
         n=min(test_size, len(remaining_train)), random_state=4242
     )
-    test_df = test_df.reset_index(drop=True)
 
     # Remove test samples from train data
     remaining_train = remaining_train.drop(test_df.index.tolist()).reset_index(
         drop=True
     )
+    test_df = test_df.reset_index(drop=True)
 
     # Create final train split
     train_size = 1024

@@ -36,6 +36,9 @@ def main() -> None:
     # Fix columns
     df = df.rename(columns={"content": "text", "sentiment": "label"})
     df = df[["text", "label"]]
+
+    # Remove repeated sentences to avoid overlap between the splits
+    df = df.drop_duplicates(subset=["text"])
     assert isinstance(df, pd.DataFrame)
 
     # Make splits
@@ -47,10 +50,12 @@ def main() -> None:
     df = create_uniform_label_distribution(df=df)
 
     # Sample final splits
-    final_test_df = df.sample(n=test_size, random_state=42).reset_index(drop=True)
+    final_test_df = df.sample(n=test_size, random_state=42)
     df = df[~df.index.isin(final_test_df.index)]
-    final_val_df = df.sample(n=val_size, random_state=42).reset_index(drop=True)
+    final_val_df = df.sample(n=val_size, random_state=42)
     df = df[~df.index.isin(final_val_df.index)]
+    final_test_df = final_test_df.reset_index(drop=True)
+    final_val_df = final_val_df.reset_index(drop=True)
     assert isinstance(df, pd.DataFrame)
     final_train_df = df.sample(n=train_size, random_state=42).reset_index(drop=True)
 
