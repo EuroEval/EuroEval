@@ -45,12 +45,11 @@ def main() -> None:
     val_size = 256
     test_size = 2048
 
-    train_df_final = train_df_uniform.sample(
-        n=train_size, random_state=4242
-    ).reset_index(drop=True)
+    train_df_final = train_df_uniform.sample(n=train_size, random_state=4242)
     train_df_remaining = train_df_uniform[
         ~train_df_uniform.index.isin(train_df_final.index)
     ]
+    train_df_final = train_df_final.reset_index(drop=True)
 
     test_df_final = train_df_remaining.sample(
         n=test_size, random_state=4242

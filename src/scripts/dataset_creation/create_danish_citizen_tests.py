@@ -79,7 +79,7 @@ def main() -> None:
     test_df = citizenship_test_df
     for year in sorted(permanent_residence_test_df.year.unique(), reverse=True):
         year_df = permanent_residence_test_df.query("year == @year")
-        test_df = pd.concat([test_df, year_df], ignore_index=True)
+        test_df = pd.concat([test_df, year_df])
         if len(test_df) >= test_size:
             break
     permanent_residence_test_df.drop(
@@ -92,7 +92,7 @@ def main() -> None:
     val_df = pd.DataFrame()
     for year in sorted(permanent_residence_test_df.year.unique(), reverse=True):
         year_df = permanent_residence_test_df.query("year == @year")
-        val_df = pd.concat([val_df, year_df], ignore_index=True)
+        val_df = pd.concat([val_df, year_df])
         if len(val_df) >= val_size:
             break
     permanent_residence_test_df.drop(
