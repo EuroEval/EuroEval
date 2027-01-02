@@ -795,27 +795,6 @@ class MathParseError(ValueError):
     """Raised when a candidate cannot be turned into a value."""
 
 
-def _operand(node: ast.AST, build: t.Callable[[ast.AST], sympy.Expr]) -> sympy.Expr:
-    """Build a node that arithmetic is done on.
-
-    Args:
-    node:
-        Syntax-tree node to process.
-    build:
-        Callback that builds a syntax-tree node as a SymPy expression.
-
-    Returns:
-        The value the node denotes.
-
-    Raises:
-        MathParseError: If the node is a sequence.
-    """
-    operand = build(node)
-    if isinstance(operand, sympy.Tuple):
-        raise MathParseError("a sequence is not an arithmetic operand")
-    return operand
-
-
 def _binary(node: ast.BinOp, build: t.Callable[[ast.AST], sympy.Expr]) -> sympy.Expr:
     """Apply an arithmetic operator to two built operands.
 
@@ -848,6 +827,27 @@ def _binary(node: ast.BinOp, build: t.Callable[[ast.AST], sympy.Expr]) -> sympy.
     if isinstance(node.op, ast.Mod):
         return sympy.Mod(left, right)
     raise MathParseError("unsupported operator")
+
+
+def _operand(node: ast.AST, build: t.Callable[[ast.AST], sympy.Expr]) -> sympy.Expr:
+    """Build a node that arithmetic is done on.
+
+    Args:
+    node:
+        Syntax-tree node to process.
+    build:
+        Callback that builds a syntax-tree node as a SymPy expression.
+
+    Returns:
+        The value the node denotes.
+
+    Raises:
+        MathParseError: If the node is a sequence.
+    """
+    operand = build(node)
+    if isinstance(operand, sympy.Tuple):
+        raise MathParseError("a sequence is not an arithmetic operand")
+    return operand
 
 
 def _constant(node: ast.Constant) -> sympy.Expr:
