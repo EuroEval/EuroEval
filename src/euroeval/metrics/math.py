@@ -556,12 +556,8 @@ _LAYOUT = re.compile(
 
 _TEXTISH = re.compile(r"\\(?:text|textrm|mathrm|mbox|mathsf|mathbb|mathcal)\s*")
 
-# Another factor right after a fraction, which makes the whole term a product. A text
-# command such as `\mathrm{3}` is rewritten to `(3)`, and an empty one to a space.
-_NEXT_FACTOR = re.compile(
-    rf"(?:\s|{_TEXTISH.pattern}\{{\s*\}})*"
-    rf"(?:[\^(]|\*\*|\\sqrt|\\[dtc]?frac|{_TEXTISH.pattern}(?!\{{\s*\}}))"
-)
+# Another factor right after a fraction, which makes the whole term a product
+_NEXT_FACTOR = re.compile(r"\s*(?:[\^(]|\*\*|sqrt)")
 
 _PLAIN_IN_TEXT = re.compile(r"^[\d\s.,+\-*/=:%]+$")
 
@@ -1202,6 +1198,7 @@ def _rewrite(text: str, depth: int) -> str | None:
     if depth > _MAX_RECURSION or len(text) > _MAX_CANDIDATE_CHARS:
         return None
     out: list[str] = []
+    integer_fractions: set[int] = set()
     position = 0
     while match := _COMMAND.search(text, position):
         out.append(text[position : match.start()])
@@ -1219,16 +1216,8 @@ def _rewrite(text: str, depth: int) -> str | None:
             if left is None or right is None:
                 return None
             fraction = f"(({left})/({right}))"
-            if (
-                numerator.strip().isdecimal()
-                and denominator.strip().isdecimal()
-                and _SIGNED_EXPONENT.search(out[-1]) is None
-                and _NEXT_FACTOR.match(text, after) is None
-            ):
-                # `2\frac{1}{2}` is the mixed number 2.5 rather than a product.
-                out[-1], is_mixed = _WHOLE_PART.subn(r"\1(\2+", out[-1])
-                if is_mixed:
-                    fraction += ")"
+            if numerator.strip().isdecimal() and denominator.strip().isdecimal():
+                integer_fractions.add(len(out))
             out.append(fraction)
         elif name == "sqrt":
             index, after = _optional_argument(text, after)
@@ -1262,7 +1251,20 @@ def _rewrite(text: str, depth: int) -> str | None:
             return None
         position = after
     out.append(text[position:])
-    rewritten = "".join(out)
+    rewritten = ""
+    for index, part in enumerate(out):
+        if (
+            index in integer_fractions
+            and _SIGNED_EXPONENT.search(rewritten) is None
+            and _NEXT_FACTOR.match("".join(out[index + 1 :])) is None
+        ):
+            # `2\frac{1}{2}` is the mixed number 2.5 rather than a product. Its
+            # neighbours are checked once rewritten, as `\text{3}` becomes `(3)` and
+            # `\text{ }` a space.
+            rewritten, is_mixed = _WHOLE_PART.subn(r"\1(\2+", rewritten)
+            if is_mixed:
+                part += ")"
+        rewritten += part
     return re.sub(r"\s+", " ", rewritten) if depth == 0 else rewritten
 
 

@@ -254,6 +254,13 @@ class TestSymbolicEquivalence:
             (r"2\frac{1}{2} \text 3", "3"),
             (r"2\frac{1}{2}\text{ }(4)", "4"),
             (r"2\frac{1}{2}\text{ }", "2.5"),
+            (r"2\frac{1}{2}\text { }", "2.5"),
+            (r"2\frac{1}{2}\textrm{ }", "2.5"),
+            (r"2\frac{1}{2}\textrm { }(4)", "4"),
+            (r"2\frac{1}{2}\textrm {3}", "3"),
+            (r"2\text{ }\frac{1}{2}", "2.5"),
+            (r"2^\text{ }3\frac{1}{2}", "4"),
+            (r"10^\text{ }-2\frac{1}{2}", "0.005"),
         ],
     )
     def test_expressions_equal_their_values(self, left: str, right: str) -> None:
