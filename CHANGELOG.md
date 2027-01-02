@@ -60,6 +60,9 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - The `math` metric no longer stalls on answers with a long run of whitespace. An answer
   with 1,000 spaces took about a second to score, and one with 4,000 over a minute. This
   was contributed by @hassaanch23 ✨
+- The `math` metric now reads fractions without braces, such as `\frac43`, and braces
+  around a value. Correct answers were scored as wrong, and an answer such as `-{5}`
+  crashed the evaluation. This was contributed by @hassaanch23 ✨
 - The `math` metric now reads an integer in front of a fraction as a mixed number, so
   `2\frac{1}{2}` is 2.5. It was read as the product 1, so correct answers were scored as
   wrong and an answer of `1` was accepted. This was contributed by @hassaanch23 ✨

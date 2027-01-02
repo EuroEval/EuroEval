@@ -213,6 +213,23 @@ class TestSymbolicEquivalence:
             (r"\frac{1}{2}", "0.5"),
             (r"\dfrac{2}{4}", "0.5"),
             (r"-\frac{1}{4}", "-0.25"),
+            # Without braces, each argument of a fraction is one character
+            (r"\frac43", r"\frac{4}{3}"),
+            (r"\frac 59", "5/9"),
+            (r"\dfrac1{12}", r"\frac{1}{12}"),
+            (r"\frac xy", r"\frac{x}{y}"),
+            (r"2\frac12", "2.5"),
+            (r"\frac12 + \frac14", "0.75"),
+            # Braces group a value
+            ("-{5}", "-5"),
+            (r"-{\frac{1}{2}}", "-0.5"),
+            (r"2 \cdot {3}", "6"),
+            (r"\frac{{5}}{{2}}", "2.5"),
+            (r"\sqrt{{4}}", "2"),
+            ("{x}^{2}", "x^2"),
+            ("x^{{2}}", "x^2"),
+            ("2^{{10}}", "1024"),
+            ("10^{-{2}}", "0.01"),
             (r"2\pi", "6.283185307179586"),
             (r"\sqrt{4}", "2"),
             (r"\sqrt{8}", r"2\sqrt{2}"),
@@ -283,6 +300,9 @@ class TestSymbolicEquivalence:
             (r"2\frac{1}{2}", "1"),
             (r"1 234\frac{1}{2}", "234.5"),
             (r"2\frac{1}{2}\mathrm{3}", "7.5"),
+            (r"\frac{1}12", r"\frac{1}{12}"),
+            (r"\{5\}", "5"),
+            ("5", r"\{5\}"),
             ("1,000", "1001"),
             ("99999999999", "100000000000"),
             ("123456789012", "123456789013"),
@@ -317,6 +337,9 @@ class TestWords:
         """Structured answers are compared as themselves, never added or powered."""
         assert not _answer_matches("(1,2)^2", "(1,4)")
         assert not _answer_matches("(1,2)-(1/2)", "1")
+        assert not _answer_matches("-()", "1")
+        assert not _answer_matches("-[5]", "-5")
+        assert not _answer_matches(r"\sqrt{()}", "1")
         assert _answer_matches("(1, 2)", "(1, 2)")
 
     @pytest.mark.parametrize(
