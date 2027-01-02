@@ -4,7 +4,7 @@ import typing as t
 
 import pytest
 
-from leaderboards.record_fields import deduplicate_records
+from leaderboards.record_fields import deduplicate_records, get_total_scores
 
 
 def test_deduplicate_collapses_generative_flag_variants() -> None:
@@ -222,3 +222,25 @@ def test_deduplicate_preserves_first_metadata_variant() -> None:
 
     assert len(deduped) == 1
     assert deduped[0] is rich
+
+
+@pytest.mark.parametrize(
+    "invalid", [True, False, "bad", "NaN", float("inf"), "-Infinity", [], {}, 10**400]
+)
+def test_get_total_scores_skips_invalid_values(invalid: object) -> None:
+    """Keep valid metrics when another score cannot be used.
+
+    Args:
+        invalid:
+            Malformed or non-finite score from a result record.
+    """
+    results = [
+        {"evaluation_name": "test_mcc", "score_details": {"score": "-0.75"}},
+        {"evaluation_name": "test_f1", "score_details": {"score": 0}},
+        {"evaluation_name": "bad", "score_details": {"score": invalid}},
+    ]
+    assert get_total_scores(record={"evaluation_results": results}) == {
+        "test_mcc": -0.75,
+        "test_f1": 0.0,
+    }
+    assert get_total_scores(record={"evaluation_results": results[-1:]}) is None

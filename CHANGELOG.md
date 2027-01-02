@@ -54,6 +54,12 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Tool-calling accuracy now counts malformed model outputs as failed calls even when
+  running Python with `-O` or when a prediction exceeds the JSON decoder's nesting or
+  integer length limits. This was contributed by @Honorllq ✨
+- The `math` metric no longer stalls on answers with a long run of whitespace. An answer
+  with 1,000 spaces took about a second to score, and one with 4,000 over a minute. This
+  was contributed by @hassaanch23 ✨
 - The `math` metric now reads an integer in front of a fraction as a mixed number, so
   `2\frac{1}{2}` is 2.5. It was read as the product 1, so correct answers were scored as
   wrong and an answer of `1` was accepted. This was contributed by @hassaanch23 ✨
@@ -65,6 +71,10 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
   dataset with the default value. This was contributed by @avalyset ✨
 - Normalize ChrF predictions and references to NFC before scoring so canonically
   equivalent Unicode text receives the same score without removing accents.
+- The IFEval constraints that ask for an answer in Spanish, French or Catalan in all
+  capital letters now detect the language on the lowercased answer. The language detector
+  takes most all-caps text in these languages for English, German or Portuguese, so
+  correct answers were scored as wrong. This was contributed by @alialrikabi313 ✨
 - Free-text answers to multiple choice questions, such as "Answer: c", are now parsed as
   the letter they contain, instead of as the first letter of the answer ("a"). This
   applies when neither logprobs nor a JSON label is available.
@@ -112,6 +122,9 @@ project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 - JSON extraction from generated output, used by token classification, logic puzzles
   and LLM-as-a-judge, now skips brace-delimited text that is not a JSON dictionary
   (such as a placeholder in the reasoning) instead of giving up on the sample.
+  This was contributed by @sarankumar1325 ✨
+- Keep keyword argument names in the cache keys of `cache_arguments()`, so calls
+  such as `f(a=1)` and `f(b=1)` no longer share a cached result.
   This was contributed by @sarankumar1325 ✨
 
 ## [v18.6.0] - 2026-12-10

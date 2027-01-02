@@ -372,6 +372,30 @@ A huge thank you to all the contributors who have helped make this project a suc
     />
 </a>
 
+<a href="https://github.com/hassaanch23">
+    <img
+        src="https://avatars.githubusercontent.com/u/125120351"
+        width=50
+        alt="Contributor avatar for hassaanch23"
+    />
+</a>
+
+<a href="https://github.com/Honorllq">
+    <img
+        src="https://avatars.githubusercontent.com/u/96655721"
+        width=50
+        alt="Contributor avatar for Honorllq"
+    />
+</a>
+
+<a href="https://github.com/alialrikabi313">
+    <img
+        src="https://avatars.githubusercontent.com/u/180556501"
+        width=50
+        alt="Contributor avatar for alialrikabi313"
+    />
+</a>
+
 ### Contribute to EuroEval
 
 We welcome contributions to EuroEval! Whether you're fixing bugs, adding features, or
