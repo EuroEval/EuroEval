@@ -8,9 +8,9 @@ divided by 100, expressions are evaluated and compared as values, and anything
 left over uses normalised case-folded text equality.
 
 Evaluating an expression needs no LaTeX grammar, only a rewrite: the forms
-benchmark answers use -- fractions, roots, powers, products, thousands
-grouping, percentages, implicit products like ``2\pi`` -- are turned into plain
-arithmetic, parsed with :mod:`ast` under limits that keep SymPy honest, and
+benchmark answers use -- fractions, mixed numbers, roots, powers, products,
+thousands grouping, percentages, implicit products like ``2\pi`` -- are turned into
+plain arithmetic, parsed with :mod:`ast` under limits that keep SymPy honest, and
 compared with the rules Inspect AI uses. SymPy itself arrives through torch, so
 this costs no dependency, whereas the ANTLR grammar behind Inspect's own LaTeX
 parsing would. Anything the rewrite cannot render faithfully reports itself
@@ -530,6 +530,13 @@ _POWER = re.compile(r"\s*\^")
 
 _BARE_POWER = re.compile(r"\s*([-+]?\w+)")
 
+# An integer ending the text, unless it is part of a decimal, an exponent or a longer
+# number. The sign in `1e-5` belongs to the exponent.
+_WHOLE_PART = re.compile(r"(^|(?<!\d[eE])[-+]|(?<!\*)\*|[/,(\[{])\s*(\d+)\s*$")
+
+# A signed exponent ending the text, such as `10^-2` or `2 ** -3`
+_SIGNED_EXPONENT = re.compile(r"(?:\^|\*\*)\s*[-+]\s*\d+\s*$")
+
 _HEADS = r"(?:pi|E|oo|sqrt|abs|exp|log|ln|sin|cos|tan)"
 
 _UNSUPPORTED = re.compile(
@@ -548,6 +555,9 @@ _LAYOUT = re.compile(
 )
 
 _TEXTISH = re.compile(r"\\(?:text|textrm|mathrm|mbox|mathsf|mathbb|mathcal)\s*")
+
+# Another factor right after a fraction, which makes the whole term a product
+_NEXT_FACTOR = re.compile(r"\s*(?:[\^(]|\*\*|sqrt)")
 
 _PLAIN_IN_TEXT = re.compile(r"^[\d\s.,+\-*/=:%]+$")
 
@@ -1188,6 +1198,7 @@ def _rewrite(text: str, depth: int) -> str | None:
     if depth > _MAX_RECURSION or len(text) > _MAX_CANDIDATE_CHARS:
         return None
     out: list[str] = []
+    integer_fractions: set[int] = set()
     position = 0
     while match := _COMMAND.search(text, position):
         out.append(text[position : match.start()])
@@ -1204,7 +1215,10 @@ def _rewrite(text: str, depth: int) -> str | None:
             )
             if left is None or right is None:
                 return None
-            out.append(f"(({left})/({right}))")
+            fraction = f"(({left})/({right}))"
+            if numerator.strip().isdecimal() and denominator.strip().isdecimal():
+                integer_fractions.add(len(out))
+            out.append(fraction)
         elif name == "sqrt":
             index, after = _optional_argument(text, after)
             radicand, after = _argument(text, after)
@@ -1237,7 +1251,20 @@ def _rewrite(text: str, depth: int) -> str | None:
             return None
         position = after
     out.append(text[position:])
-    rewritten = "".join(out)
+    rewritten = ""
+    for index, part in enumerate(out):
+        if (
+            index in integer_fractions
+            and _SIGNED_EXPONENT.search(rewritten) is None
+            and _NEXT_FACTOR.match("".join(out[index + 1 :])) is None
+        ):
+            # `2\frac{1}{2}` is the mixed number 2.5 rather than a product. Its
+            # neighbours are checked once rewritten, as `\text{3}` becomes `(3)` and
+            # `\text{ }` a space.
+            rewritten, is_mixed = _WHOLE_PART.subn(r"\1(\2+", rewritten)
+            if is_mixed:
+                part += ")"
+        rewritten += part
     return re.sub(r"\s+", " ", rewritten) if depth == 0 else rewritten
 
 
